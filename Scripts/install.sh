@@ -4,7 +4,7 @@ cd "$(dirname "$0")/.."
 app="SuperGem Desktop.app"
 id="com.khodyrev.supergemdesktop"
 dest="$HOME/Applications"
-source_app=".build/$app"
+source_app="dist/$app"
 codesign --verify --deep --strict "$source_app"
 if [[ $(plutil -extract CFBundleIdentifier raw "$source_app/Contents/Info.plist") != "$id" ]]; then
     echo "Expected a release build." >&2

@@ -2,28 +2,78 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 configuration=${1:-release}
+if (( $# > 1 )); then
+    echo "Use debug or release" >&2
+    exit 2
+fi
 case "$configuration" in
-    release) name="SuperGem Desktop" ;;
-    debug) name="SuperGem Desktop Debug" ;;
+    release)
+        name="SuperGem Desktop"
+        id=com.khodyrev.supergemdesktop
+        output=dist
+        ;;
+    debug)
+        name="SuperGem Desktop Debug"
+        id=com.khodyrev.supergemdesktop.debug
+        output=.build
+        ;;
     *) echo "Use debug or release" >&2; exit 2 ;;
 esac
+app="$output/$name.app"
+
+check_destination() {
+    if [[ -L "$output" ]] || { [[ -e "$output" ]] && [[ ! -d "$output" ]]; }; then
+        echo "Expected a project directory at $PWD/$output." >&2
+        exit 1
+    fi
+    if [[ ! -e "$app" && ! -L "$app" ]]; then
+        return
+    fi
+    local plist="$app/Contents/Info.plist"
+    if [[ -L "$app" || ! -d "$app" || -L "$app/Contents" || -L "$plist" || ! -f "$plist" ]] ||
+        [[ $(plutil -extract CFBundleIdentifier raw "$plist" 2>/dev/null) != "$id" ]]; then
+        echo "Another item already uses $PWD/$app." >&2
+        exit 1
+    fi
+}
+
+check_destination
 export SDKROOT="$(xcrun --sdk macosx --show-sdk-path)"
 ./Scripts/bootstrap.sh
 # Swift Build can link the executable with the deployment target as its SDK,
 # putting AppKit in compatibility mode. Pass the real SDK to the linker.
 minimum=$(plutil -extract LSMinimumSystemVersion raw Resources/Info.plist)
 sdk=$(xcrun --sdk macosx --show-sdk-version)
-swift build -c "$configuration" -j "${JOBS:-5}" --sdk "$SDKROOT" \
+build_args=(-c "$configuration" --sdk "$SDKROOT" --disable-automatic-resolution)
+swift build "${build_args[@]}" -j "${JOBS:-5}" \
     -Xlinker -platform_version -Xlinker macos -Xlinker "$minimum" -Xlinker "$sdk"
-bin=$(swift build -c "$configuration" --show-bin-path)
-app=".build/$name.app"
-stage=$(mktemp -d .build/bundle.XXXXXX)
-trap 'rm -rf "$stage"' EXIT
+bin=$(swift build "${build_args[@]}" --show-bin-path)
+
+mkdir -p "$output"
+stage=$(mktemp -d "$output/.supergem-package.XXXXXXXX")
+lock="$output/.supergem-package.lock"
+locked=false
+published=false
+cleanup() {
+    if [[ -d "$stage/Previous.app" && $published == false ]]; then
+        if [[ -e "$app" || -L "$app" ]] || ! mv -h "$stage/Previous.app" "$app"; then
+            echo "The previous build is at $PWD/$stage/Previous.app." >&2
+        fi
+    fi
+    if [[ $published == true || ! -d "$stage/Previous.app" ]]; then
+        rm -rf "$stage"
+    fi
+    if [[ $locked == true ]]; then
+        rmdir "$lock"
+    fi
+}
+trap cleanup EXIT
+trap 'exit 1' HUP INT TERM
 contents="$stage/$name.app/Contents"
 mkdir -p "$contents"/{MacOS,Resources,Frameworks}
 cp Resources/Info.plist "$contents"
 if [[ $configuration == debug ]]; then
-    plutil -replace CFBundleIdentifier -string com.khodyrev.supergemdesktop.debug "$contents/Info.plist"
+    plutil -replace CFBundleIdentifier -string "$id" "$contents/Info.plist"
     plutil -replace CFBundleName -string "$name" "$contents/Info.plist"
     plutil -replace CFBundleDisplayName -string "$name" "$contents/Info.plist"
 fi
@@ -62,6 +112,15 @@ iconutil -c icns "$icons" -o "$contents/Resources/AppIcon.icns"
 codesign --force --sign "${SIGN_IDENTITY:--}" --timestamp=none "$framework"
 codesign --force --sign "${SIGN_IDENTITY:--}" --timestamp=none "$stage/$name.app"
 codesign --verify --deep --strict "$stage/$name.app"
-rm -rf "$app"
-mv "$stage/$name.app" "$app"
-echo "$app"
+if ! mkdir "$lock" 2>/dev/null; then
+    echo "Could not acquire the packaging lock at $PWD/$lock." >&2
+    exit 1
+fi
+locked=true
+check_destination
+if [[ -d "$app" ]]; then
+    mv -h "$app" "$stage/Previous.app"
+fi
+mv -h "$stage/$name.app" "$app"
+published=true
+echo "$PWD/$app"

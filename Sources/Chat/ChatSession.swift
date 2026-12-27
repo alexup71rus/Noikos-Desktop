@@ -54,6 +54,26 @@ fileprivate struct StudioAdapterFileStamp: Equatable, Sendable {
     }
 }
 
+private struct StudioAdapterDirectoryIdentity: Equatable, Sendable {
+    let device: dev_t
+    let inode: ino_t
+
+    init?(_ url: URL) {
+        var info = stat()
+        guard ModelFolders.accessible(url), url.withUnsafeFileSystemRepresentation({ lstat($0, &info) }) == 0,
+              info.st_mode & S_IFMT == S_IFDIR else { return nil }
+        device = info.st_dev
+        inode = info.st_ino
+    }
+}
+
+private struct StudioAdapterLocation: Equatable, Sendable {
+    let modelID: String
+    let baseURL: URL
+    let directory: URL
+    let directoryIdentity: StudioAdapterDirectoryIdentity
+}
+
 private final class StudioAdapterMonitor {
     private let source: DispatchSourceFileSystemObject
 
@@ -89,6 +109,7 @@ private actor StudioAdapterIndex {
 
     private var baseURL: URL?
     private var baseStamp: StudioAdapterFileStamp?
+    private var baseChecksum: String?
     private var base: StudioAdapter.Base?
     private var checks: [URL: Check] = [:]
     #endif
@@ -100,9 +121,10 @@ private actor StudioAdapterIndex {
             checks.removeAll()
             return []
         }
-        if url != baseURL || stamp != baseStamp {
+        if url != baseURL || stamp != baseStamp || checksum != baseChecksum {
             baseURL = url
             baseStamp = stamp
+            baseChecksum = checksum
             base = try? StudioAdapter.inspectBase(at: url, checksum: checksum)
             checks.removeAll()
         }
@@ -313,7 +335,8 @@ final class ChatSession: ObservableObject {
     @Published private(set) var items: [ChatItem] = []
     @Published private(set) var busy = false
     @Published private(set) var hasUnavailableHistory = false
-    @Published private var studioAdapterSnapshot: (modelID: String, adapters: [ModelStudioAdapter])?
+    @Published private var studioAdapterSnapshot: (location: StudioAdapterLocation, adapters: [ModelStudioAdapter])?
+    @Published private var importingStudioAdapter = false
     @Published private var improvingSkill = false
     @Published var approval: ToolApproval?
     @Published var skillDraft: SkillDraft?
@@ -368,7 +391,8 @@ final class ChatSession: ObservableObject {
         #endif
     }
     var studioAdapters: [ModelStudioAdapter] {
-        guard let snapshot = studioAdapterSnapshot, snapshot.modelID == studioAdapterModel?.id else { return [] }
+        guard let model = studioAdapterModel, let snapshot = studioAdapterSnapshot,
+              snapshot.location == studioAdapterLocation(for: model) else { return [] }
         return snapshot.adapters
     }
     var selectedStudioAdapter: ModelStudioAdapter? {
@@ -376,7 +400,7 @@ final class ChatSession: ObservableObject {
         let selection = adapterPreferences(for: model).selection
         return studioAdapters.first { $0.id == selection }
     }
-    var localGenerationActive: Bool { busy || improvingSkill }
+    var localGenerationActive: Bool { busy || improvingSkill || importingStudioAdapter }
     var studioAdapterControlsDisabled: Bool { localGenerationActive }
     private var runtime: SkillRuntime { SkillRuntime(hub: hub, library: skills, active: active) }
     var modelSupportsTools: Bool { catalog.current?.family.supportsTools ?? true }
@@ -398,9 +422,10 @@ final class ChatSession: ObservableObject {
     let engine: any ChatInference
     private let defaults: UserDefaults
     private let store: ChatStore?
-    private let studioAdapterDirectory: URL
+    private let studioAdapterDirectoryOverride: URL?
+    private var studioAdapterDirectory: URL { studioAdapterDirectoryOverride ?? catalog.adapterDirectory }
     private let studioAdapterIndex = StudioAdapterIndex()
-    private var studioAdapterDirectoryMonitor: StudioAdapterMonitor?
+    private var studioAdapterDirectoryMonitor: (url: URL, identity: StudioAdapterDirectoryIdentity, monitor: StudioAdapterMonitor)?
     private var studioAdapterFileMonitors: [StudioAdapterMonitor] = []
     private var studioAdapterRefresh: Task<Void, Never>?
     private var releasePreviousCompute: Task<Void, Never>?
@@ -418,11 +443,11 @@ final class ChatSession: ObservableObject {
 
     init(catalog: ModelCatalog, skills: SkillLibrary, hub: ToolHub,
          engine: any ChatInference = LocalEngine(), defaults: UserDefaults = .standard, store: ChatStore? = nil,
-         studioAdapterDirectory: URL = ModelStudioAdapter.directory) {
+         studioAdapterDirectory: URL? = nil) {
         self.engine = engine
         self.defaults = defaults
         self.store = store
-        self.studioAdapterDirectory = studioAdapterDirectory
+        self.studioAdapterDirectoryOverride = studioAdapterDirectory
         self.toolsEnabled = defaults.object(forKey: "chat.tools") as? Bool ?? true
         self.catalog = catalog
         self.skills = skills
@@ -471,11 +496,16 @@ final class ChatSession: ObservableObject {
                 if let selectedSkill, !isSkillAvailable(selectedSkill) { self.selectedSkill = nil }
                 self.objectWillChange.send()
             }.store(in: &observers)
-        catalog.$selection.combineLatest(catalog.$installed.map { $0.map(\.id) })
+        catalog.$selection.combineLatest(catalog.$installed.map { $0.map(\.localURL) })
             .removeDuplicates { $0 == $1 }
-            .sink { [weak self] _ in self?.refreshStudioAdapters() }
+            .sink { [weak self] _ in self?.invalidateStudioAdapters() }
             .store(in: &observers)
-        monitorStudioAdapterDirectory()
+        if studioAdapterDirectoryOverride == nil {
+            catalog.$adapterDirectory.dropFirst().sink { [weak self] _ in
+                self?.studioAdapterDirectoryMonitor = nil
+                self?.invalidateStudioAdapters()
+            }.store(in: &observers)
+        }
     }
 
     func syncModel() {
@@ -568,8 +598,8 @@ final class ChatSession: ObservableObject {
             throw SuperGemError("Дождитесь окончания генерации и повторите удаление.")
         }
         let id = adapter.id
-        guard let model = studioAdapterModel, studioAdapters.contains(adapter),
-              StudioAdapterFileStamp(adapter.url) == adapter.stamp else {
+        guard let model = studioAdapterModel, let location = studioAdapterLocation(for: model),
+              studioAdapters.contains(adapter), StudioAdapterFileStamp(adapter.url) == adapter.stamp else {
             refreshStudioAdapters()
             throw SuperGemError("Список LoRA изменился. Выберите адаптер заново.")
         }
@@ -583,14 +613,15 @@ final class ChatSession: ObservableObject {
         if legacyAdapter(for: model)?.filename == id {
             defaults.removeObject(forKey: "studio.adapter." + model.sha256)
         }
-        studioAdapterSnapshot = (model.id, studioAdapters.filter { $0.id != id })
+        studioAdapterSnapshot = (location, studioAdapters.filter { $0.id != id })
         refreshStudioAdapters()
     }
 
     private func activeAdapter(for model: ModelFile?) throws -> LocalAdapter? {
         guard let model, model.id == studioAdapterModel?.id,
               adapterPreferences(for: model).selection != nil else { return nil }
-        guard studioAdapterSnapshot?.modelID == model.id else {
+        guard let location = studioAdapterLocation(for: model) else { return nil }
+        guard studioAdapterSnapshot?.location == location else {
             throw SuperGemError("Проверяю LoRA выбранной модели. Повторите отправку через несколько секунд.")
         }
         guard let adapter = selectedStudioAdapter else { return nil }
@@ -601,12 +632,32 @@ final class ChatSession: ObservableObject {
         return LocalAdapter(url: adapter.url, scale: studioAdapterStrength(adapter.id), expectedSHA256: adapter.checksum)
     }
 
+    private func studioAdapterLocation(for model: ModelFile) -> StudioAdapterLocation? {
+        let directory = studioAdapterDirectory
+        guard let identity = StudioAdapterDirectoryIdentity(directory) else { return nil }
+        return StudioAdapterLocation(modelID: model.id, baseURL: catalog.installedWeightURL(model),
+                                     directory: directory, directoryIdentity: identity)
+    }
+
     private func monitorStudioAdapterDirectory() {
-        guard studioAdapterDirectoryMonitor == nil else { return }
-        try? FileManager.default.createDirectory(at: studioAdapterDirectory, withIntermediateDirectories: true)
-        studioAdapterDirectoryMonitor = StudioAdapterMonitor(url: studioAdapterDirectory) { [weak self] in
-            self?.refreshStudioAdapters()
+        let directory = studioAdapterDirectory
+        if studioAdapterDirectoryOverride != nil || catalog.usingDefaultAdapters {
+            try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         }
+        guard let identity = StudioAdapterDirectoryIdentity(directory) else {
+            studioAdapterDirectoryMonitor = nil
+            return
+        }
+        if let current = studioAdapterDirectoryMonitor, current.url == directory, current.identity == identity { return }
+        studioAdapterDirectoryMonitor = StudioAdapterMonitor(url: directory) { [weak self] in
+            self?.invalidateStudioAdapters()
+        }.map { (directory, identity, $0) }
+    }
+
+    private func invalidateStudioAdapters() {
+        studioAdapterSnapshot = nil
+        studioAdapterFileMonitors = []
+        refreshStudioAdapters()
     }
 
     func refreshStudioAdapters() {
@@ -616,15 +667,59 @@ final class ChatSession: ObservableObject {
 
     func importAdapter(_ urls: [URL]) async throws -> String {
         #if canImport(llama)
+        guard !studioAdapterControlsDisabled, !catalog.importingAdapter else {
+            throw SuperGemError("Дождитесь окончания генерации или импорта LoRA.")
+        }
         guard let model = studioAdapterModel else {
             throw SuperGemError("Сначала выберите скачанную модель GGUF, для которой создана LoRA.")
         }
-        let url = catalog.installedWeightURL(model)
-        let folder = studioAdapterDirectory
+        monitorStudioAdapterDirectory()
+        guard let location = studioAdapterLocation(for: model) else {
+            throw SuperGemError("Папка адаптеров LoRA недоступна.")
+        }
+        importingStudioAdapter = true
+        catalog.importingAdapter = true
+        defer {
+            catalog.importingAdapter = false
+            importingStudioAdapter = false
+            refreshStudioAdapters()
+        }
         let title = try await Task.detached(priority: .userInitiated) {
-            try AdapterImport.install(urls, baseURL: url, checksum: model.sha256, directory: folder)
+            let files = FileManager.default
+            let staging = files.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+            try files.createDirectory(at: staging, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+            defer { try? files.removeItem(at: staging) }
+            let title = try AdapterImport.install(urls, baseURL: location.baseURL, checksum: location.modelID, directory: staging)
+            let result = try files.contentsOfDirectory(at: staging, includingPropertiesForKeys: nil)
+            guard result.count == 1, let file = result.first else {
+                throw SuperGemError("Не удалось подготовить файл LoRA.")
+            }
+            let destination = location.directory.appendingPathComponent(file.lastPathComponent)
+            let data = try StudioAdapter.read(from: file)
+            guard StudioAdapterDirectoryIdentity(location.directory) == location.directoryIdentity else {
+                throw SuperGemError("Папка адаптеров LoRA изменилась или недоступна.")
+            }
+            var existing = stat()
+            if destination.withUnsafeFileSystemRepresentation({ lstat($0, &existing) }) == 0 {
+                guard StudioAdapterFileStamp(destination) != nil,
+                      (try? StudioAdapter.read(from: destination)) == data else {
+                    throw SuperGemError("Файл назначения LoRA уже занят.")
+                }
+            } else {
+                let temporary = location.directory.appendingPathComponent(".\(UUID().uuidString).partial")
+                defer {
+                    if StudioAdapterDirectoryIdentity(location.directory) == location.directoryIdentity {
+                        try? files.removeItem(at: temporary)
+                    }
+                }
+                try data.write(to: temporary, options: .withoutOverwriting)
+                guard StudioAdapterDirectoryIdentity(location.directory) == location.directoryIdentity else {
+                    throw SuperGemError("Папка адаптеров LoRA изменилась или недоступна.")
+                }
+                try files.moveItem(at: temporary, to: destination)
+            }
+            return title
         }.value
-        refreshStudioAdapters()
         return "«\(title)» доступна для \(model.displayName). Выберите её в настройках генерации."
         #else
         throw SuperGemError("В этой сборке нет движка GGUF.")
@@ -643,46 +738,35 @@ final class ChatSession: ObservableObject {
             guard !studioAdapterControlsDisabled else { return }
             studioAdaptersNeedRefresh = false
             monitorStudioAdapterDirectory()
-            guard let model = studioAdapterModel else {
+            guard let model = studioAdapterModel, let location = studioAdapterLocation(for: model),
+                  let candidates = studioAdapterCandidates(for: model, directory: location.directory) else {
                 studioAdapterFileMonitors = []
                 studioAdapterSnapshot = nil
                 return
             }
-            guard let candidates = studioAdapterCandidates(for: model) else { return }
             // A direct USB copy may keep writing after the directory entry first appears.
             studioAdapterFileMonitors = candidates.compactMap { candidate in
                 StudioAdapterMonitor(url: candidate.url) { [weak self] in self?.refreshStudioAdapters() }
             }
-            let adapters = await studioAdapterIndex.scan(candidates, baseURL: catalog.installedWeightURL(model),
-                                                         checksum: model.sha256)
-            guard !studioAdapterControlsDisabled, studioAdapterModel?.id == model.id, !studioAdaptersNeedRefresh else {
+            let adapters = await studioAdapterIndex.scan(candidates, baseURL: location.baseURL, checksum: model.sha256)
+            guard !studioAdapterControlsDisabled, let current = studioAdapterModel,
+                  studioAdapterLocation(for: current) == location, !studioAdaptersNeedRefresh else {
                 studioAdaptersNeedRefresh = true
                 return
             }
-            // A USB transfer can remove an adapter or leave a partial file during a copy.
-            // Only confirmed absence should forget the selection and strength.
-            let files = Set(candidates.map { $0.url.lastPathComponent })
-            var preferences = adapterPreferences(for: model)
-            let missing = preferences.selection.map { !files.contains($0) } ?? false
-            if missing || !files.isSuperset(of: preferences.strengths.keys) {
-                if missing { preferences.selection = nil }
-                preferences.strengths = preferences.strengths.filter { files.contains($0.key) }
-                saveAdapterPreferences(preferences, for: model)
-            }
-            if let legacy = legacyAdapter(for: model), !files.contains(legacy.filename) {
-                defaults.removeObject(forKey: "studio.adapter." + model.sha256)
-            }
-            if studioAdapterSnapshot?.modelID != model.id || studioAdapterSnapshot?.adapters != adapters {
-                studioAdapterSnapshot = (model.id, adapters)
+            // A model's selection follows the adapter's content-based filename across folders.
+            // Absence from the active folder can also mean the disk was disconnected.
+            if studioAdapterSnapshot?.location != location || studioAdapterSnapshot?.adapters != adapters {
+                studioAdapterSnapshot = (location, adapters)
             }
         }
     }
 
-    private func studioAdapterCandidates(for model: ModelFile) -> [StudioAdapterIndex.Candidate]? {
+    private func studioAdapterCandidates(for model: ModelFile, directory: URL) -> [StudioAdapterIndex.Candidate]? {
         let legacy = legacyAdapter(for: model)
         let prefix = model.sha256 + "."
         guard let files = try? FileManager.default.contentsOfDirectory(
-            at: studioAdapterDirectory, includingPropertiesForKeys: nil, options: [.skipsHiddenFiles]
+            at: directory, includingPropertiesForKeys: nil, options: [.skipsHiddenFiles]
         ) else { return nil }
         return files.compactMap { url in
             let filename = url.lastPathComponent

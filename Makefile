@@ -4,10 +4,10 @@ export JOBS
 export SDKROOT := $(shell xcrun --sdk macosx --show-sdk-path)
 
 build:
-	./Scripts/package.sh release
+	./build.sh
 
 run: build
-	open ".build/SuperGem Desktop.app"
+	open "dist/SuperGem Desktop.app"
 
 debug:
 	./Scripts/package.sh debug

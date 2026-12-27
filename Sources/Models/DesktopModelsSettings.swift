@@ -1,5 +1,4 @@
 import SwiftUI
-import UniformTypeIdentifiers
 
 @MainActor
 struct DesktopModelsSettings: View {
@@ -16,13 +15,11 @@ struct DesktopModelsSettings: View {
         }
     }
     @State private var source: Source
-    @State private var choosingFile = false
 
     init(catalog: ModelCatalog) {
         self.catalog = catalog
         _source = State(initialValue: catalog.isRemote ? .cloud : .local)
     }
-    @State private var projectorTarget: ModelFile?
     @State private var confirmation: Confirmation?
 
     private enum Confirmation {
@@ -65,36 +62,18 @@ struct DesktopModelsSettings: View {
             Form {
                 switch source {
                 case .local:
+                    ModelFolderSettings(catalog: catalog)
                     installedModels
                     transfers
                 case .cloud:
                     DesktopCloudModelsSection(catalog: catalog)
                 case .download:
+                    ModelFolderSettings(catalog: catalog)
                     transfers
                     DesktopHuggingFaceSection(catalog: catalog)
                 }
             }
             .formStyle(.grouped)
-        }
-        .fileImporter(isPresented: $choosingFile, allowedContentTypes: [UTType(filenameExtension: "gguf") ?? .data]) { result in
-            let model = projectorTarget
-            projectorTarget = nil
-            switch result {
-            case .success(let url):
-                Task {
-                    let scoped = url.startAccessingSecurityScopedResource()
-                    defer { if scoped { url.stopAccessingSecurityScopedResource() } }
-                    do {
-                        if let model { try await catalog.setProjector(url, for: model) }
-                        else { try await catalog.importModel(url) }
-                    } catch is CancellationError {
-                    } catch {
-                        catalog.error = error.localizedDescription
-                    }
-                }
-            case .failure(let error):
-                catalog.error = error.localizedDescription
-            }
         }
         .confirmationDialog(confirmation?.title ?? "", isPresented: Binding(
             get: { confirmation != nil },
@@ -114,7 +93,7 @@ struct DesktopModelsSettings: View {
             if case .trashReference(let model) = action {
                 Text("В Корзину попадёт исходный файл GGUF. Другие приложения потеряют к нему доступ. Модуль зрения останется на диске.\n\n\(model.localURL.path)")
             } else if case .deleteAllDownloads = action {
-                Text("Удалятся скачанные модели, модули зрения и незавершённые загрузки. Подключённые файлы GGUF, чаты и облачные настройки сохранятся.")
+                Text("Удалятся модели, модули зрения и незавершённые загрузки из выбранной папки. Подключённые файлы GGUF и чаты сохранятся.\n\n\(catalog.directory.path)")
             }
         }
         .alert("Не удалось выполнить действие", isPresented: Binding(
@@ -174,8 +153,21 @@ struct DesktopModelsSettings: View {
     }
 
     private func chooseFile(projectorFor model: ModelFile?) {
-        projectorTarget = model
-        choosingFile = true
+        let picker = NSOpenPanel()
+        picker.showsHiddenFiles = true
+        picker.canChooseDirectories = false
+        picker.message = model == nil ? "Выберите файл .gguf или веса GGUF из папки blobs в Ollama." : "Выберите совместимый модуль зрения GGUF."
+        picker.prompt = "Подключить"
+        guard picker.runModal() == .OK, let url = picker.url else { return }
+        Task {
+            let scoped = url.startAccessingSecurityScopedResource()
+            defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+            do {
+                if let model { try await catalog.setProjector(url, for: model) }
+                else { try await catalog.importModel(url) }
+            } catch is CancellationError {
+            } catch { catalog.error = error.localizedDescription }
+        }
     }
 
     private func installedRow(_ model: ModelFile) -> some View {
@@ -216,10 +208,12 @@ struct DesktopModelsSettings: View {
                         Divider()
                         Button("Убрать из списка") { catalog.remove(model) }
                             .disabled(catalog.importingFilename != nil)
-                        Button("Переместить в Корзину…", role: .destructive) {
-                            confirmation = .trashReference(model)
+                        if !ReferencedGGUF.isBlob(model.localURL) {
+                            Button("Переместить в Корзину…", role: .destructive) {
+                                confirmation = .trashReference(model)
+                            }
+                            .disabled(!model.isAvailable || catalog.importingFilename != nil)
                         }
-                        .disabled(!model.isAvailable || catalog.importingFilename != nil)
                     } else {
                         Button("Удалить файлы…", role: .destructive) { confirmation = .deleteModel(model) }
                             .disabled(catalog.downloading != nil)
@@ -264,7 +258,7 @@ struct DesktopModelsSettings: View {
 
     private func modelInfo(_ model: ModelFile) -> String {
         var items = [model.formattedInstalledSize]
-        items.append(model.isReferenced ? "Файл на диске" : "Хранится в приложении")
+        items.append(model.isReferenced ? "Файл на диске" : "Папка загрузок")
         if let capabilities = catalog.installedCapabilities(model) {
             if let context = capabilities.maxContext {
                 let limit = min(GenerationSettings.windows.last ?? 16384, context)

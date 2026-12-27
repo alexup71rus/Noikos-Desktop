@@ -200,13 +200,25 @@ struct ReferencedGGUF: Codable, Hashable, Sendable {
         }
     }
 
+    static func isBlob(_ url: URL) -> Bool {
+        let name = url.lastPathComponent
+        return name.hasPrefix("sha256-") && ModelAsset.validSHA256(String(name.dropFirst(7)))
+    }
+
     init(_ url: URL) throws {
-        guard url.isFileURL, url.pathExtension.lowercased() == "gguf" else {
-            throw SuperGemError("Выберите файл с расширением .gguf.")
-        }
         let url = url.resolvingSymlinksInPath().standardizedFileURL
+        guard url.isFileURL, url.pathExtension.lowercased() == "gguf" || Self.isBlob(url) else {
+            throw SuperGemError("Выберите файл .gguf или файл весов GGUF из папки blobs.")
+        }
         self.url = url
         identity = try Identity(url)
+        if Self.isBlob(url) {
+            let handle = try FileHandle(forReadingFrom: url)
+            defer { try? handle.close() }
+            guard try handle.read(upToCount: 4) == ModelAsset.Format.gguf.header else {
+                throw ModelIntegrityError.invalidFormat(.gguf)
+            }
+        }
         bookmark = try? url.bookmarkData(options: .minimalBookmark, includingResourceValuesForKeys: nil, relativeTo: nil)
     }
 

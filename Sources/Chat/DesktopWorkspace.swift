@@ -26,7 +26,7 @@ final class DesktopWorkspace: ObservableObject {
     let hub: ToolHub
     let engine: any ChatInference
     private let directory: URL
-    private let adapters: URL
+    private let adapters: URL?
     private let defaults: UserDefaults
     private let selectionKey = "conversation.selected"
     private var drafts: [UUID: Draft] = [:]
@@ -45,7 +45,7 @@ final class DesktopWorkspace: ObservableObject {
 
     init(models: ModelCatalog, skills: SkillLibrary, hub: ToolHub, engine: any ChatInference = LocalEngine(),
          directory: URL = DesktopPaths.root.appending(path: "Conversations"),
-         adapters: URL = ModelStudioAdapter.directory, defaults: UserDefaults = .standard) {
+         adapters: URL? = nil, defaults: UserDefaults = .standard) {
         self.models = models
         self.skills = skills
         self.hub = hub

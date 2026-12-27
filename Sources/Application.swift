@@ -79,6 +79,12 @@ final class ApplicationController: NSObject, NSApplicationDelegate, ObservableOb
             button.setAccessibilityLabel("SuperGem")
         }
         workspace.$tab.sink { [weak self] tab in self?.watch(tab.chat) }.store(in: &observations)
+        let volumes = NSWorkspace.shared.notificationCenter
+        volumes.publisher(for: NSWorkspace.didMountNotification)
+            .merge(with: volumes.publisher(for: NSWorkspace.didUnmountNotification))
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in self?.workspace.models.refreshDirectories() }
+            .store(in: &observations)
         localServer.launch()
         NotificationCenter.default.publisher(for: NSApplication.didChangeScreenParametersNotification)
             .sink { [weak self] _ in self?.resizePanel() }.store(in: &observations)

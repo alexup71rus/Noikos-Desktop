@@ -10,14 +10,24 @@ struct PausedModelDownload: Identifiable {
 
 struct ModelDownloadStaging {
     let modelDirectory: URL
+    let createRoot: Bool
+
+    init(modelDirectory: URL, createRoot: Bool = true) {
+        self.modelDirectory = modelDirectory
+        self.createRoot = createRoot
+    }
     private var root: URL { modelDirectory.appendingPathComponent(".staging", isDirectory: true) }
     private let files = FileManager.default
 
     func prepare(_ model: ModelFile) throws {
         guard Self.valid(model) else { throw SuperGemError("Неверные данные загрузки модели.") }
         let folder = directory(for: model)
-        for directory in [modelDirectory, root, folder] {
-            try files.createDirectory(at: directory, withIntermediateDirectories: true)
+        if createRoot { try files.createDirectory(at: modelDirectory, withIntermediateDirectories: true) }
+        guard ModelFolders.accessible(modelDirectory) else { throw SuperGemError("Папка моделей недоступна.") }
+        for directory in [root, folder] {
+            if !files.fileExists(atPath: directory.path) {
+                try files.createDirectory(at: directory, withIntermediateDirectories: false)
+            }
             guard Self.isDirectory(directory) else { throw SuperGemError("Папка загрузки модели недоступна.") }
         }
         let metadata = manifest(in: folder)
@@ -28,7 +38,15 @@ struct ModelDownloadStaging {
             }
             if stored == model { return }
         }
-        try JSONEncoder().encode(model).write(to: metadata, options: .atomic)
+        // Stage on the selected volume even when macOS cannot allocate a replacement directory.
+        let temporary = folder.appendingPathComponent(".model-\(UUID().uuidString).tmp")
+        let data = try JSONEncoder().encode(model)
+        try data.write(to: temporary, options: .withoutOverwriting)
+        if rename(temporary.path, metadata.path) != 0 {
+            let code = errno
+            try? files.removeItem(at: temporary)
+            throw POSIXError(POSIXErrorCode(rawValue: code) ?? .EIO)
+        }
     }
 
     func partialURL(for model: ModelFile, sha256: String) -> URL {
@@ -63,13 +81,8 @@ struct ModelDownloadStaging {
                     guard Self.isDirectory(folder) else {
                         throw SuperGemError("Папка загрузки «\(folder.lastPathComponent)» недоступна.")
                     }
-                    for part in try files.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)
-                    where part.pathExtension == "partial"
-                        && ModelAsset.validSHA256(part.deletingPathExtension().lastPathComponent) {
-                        try removeRegularFile(part)
-                    }
-                    try removeRegularFile(manifest(in: folder))
-                    if try files.contentsOfDirectory(atPath: folder.path).isEmpty { try files.removeItem(at: folder) }
+                    guard let model = storedModel(in: folder), model.id == folder.lastPathComponent else { continue }
+                    try discard(model)
                 } catch {
                     failures.append(error.localizedDescription)
                 }
@@ -79,17 +92,6 @@ struct ModelDownloadStaging {
             failures.append(error.localizedDescription)
         }
         return failures
-    }
-
-    private func removeRegularFile(_ url: URL) throws {
-        do {
-            let values = try url.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey])
-            guard values.isRegularFile == true, values.isSymbolicLink != true else {
-                throw SuperGemError("Путь «\(url.lastPathComponent)» занят.")
-            }
-            try files.removeItem(at: url)
-        } catch let error as CocoaError where error.code == .fileNoSuchFile || error.code == .fileReadNoSuchFile {
-        }
     }
 
     func restore() -> [PausedModelDownload] {

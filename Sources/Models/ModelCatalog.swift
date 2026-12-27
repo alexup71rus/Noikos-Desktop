@@ -171,8 +171,18 @@ final class ModelCatalog: ObservableObject {
     private var transferID: UUID?
     private var inspection: Task<Void, Never>?
     private let defaults: UserDefaults
-    private let directory: URL
-    private let staging: ModelDownloadStaging
+    @Published private(set) var directory: URL
+    @Published private(set) var adapterDirectory: URL
+    @Published var importingAdapter = false {
+        didSet { if !importingAdapter && refreshPending { refreshDirectories() } }
+    }
+    private let defaultDirectory: URL
+    private var staging: ModelDownloadStaging
+    var usingDefaultModels: Bool { directory.path == defaultDirectory.path }
+    var usingDefaultAdapters: Bool { adapterDirectory.path == ModelStudioAdapter.directory.path }
+    var changingFoldersAllowed: Bool { downloading == nil && importingFilename == nil && !importingAdapter }
+    var directoryOffline: Bool { !usingDefaultModels && !ModelFolders.accessible(directory) }
+    private var refreshPending = false
     private var downloaded: [ModelFile] = []
     private var references: [ModelFile] = []
     static let remote = "external"
@@ -200,26 +210,15 @@ final class ModelCatalog: ObservableObject {
     init(defaults: UserDefaults = .standard, directory: URL = ModelFile.directory,
          credential: ProviderCredential = .keychain) {
         self.defaults = defaults
-        self.directory = directory
+        defaultDirectory = directory
+        let active = ModelFolders.saved(.models, in: defaults) ?? directory
+        self.directory = active
+        adapterDirectory = ModelFolders.saved(.adapters, in: defaults) ?? ModelStudioAdapter.directory
         self.credential = credential
-        staging = ModelDownloadStaging(modelDirectory: directory)
+        staging = ModelDownloadStaging(modelDirectory: active, createRoot: active.path == directory.path)
         providerState = SavedProviderState.open(defaults: defaults, credential: credential)
         selection = defaults.string(forKey: "selectedModel") ?? ""
-        let index = defaults.data(forKey: "modelIndex").flatMap {
-            try? JSONDecoder().decode([ModelFile].self, from: $0)
-        } ?? []
-        if ModelDownloadStaging.isDirectory(directory) {
-            downloaded = (index + ModelFile.knownModels).filter {
-                ModelDownloadStaging.valid($0) && $0.weight.isInstalled(in: directory)
-            }.map { model in
-                var model = model
-                model.installedDirectory = directory
-                return model
-            }
-            var seen = Set<String>()
-            downloaded = downloaded.filter { seen.insert($0.id).inserted }
-            paused = staging.restore()
-        }
+        readDownloads()
         let storedReferences = defaults.data(forKey: "referencedModelIndex").flatMap {
             try? JSONDecoder().decode([ModelFile].self, from: $0)
         } ?? []
@@ -233,11 +232,93 @@ final class ModelCatalog: ObservableObject {
             return model
         }
         updateInstalled()
-        if !isRemote && !installed.contains(where: { $0.id == selection }) {
+        if !isRemote && !directoryOffline && !installed.contains(where: { $0.id == selection })
+            && !index("modelIndex").contains(where: { $0.id == selection }) {
             selection = installed.first(where: \.isAvailable)?.id ?? ""
         }
         if references != storedReferences { saveReferences() }
         refreshCapabilities()
+    }
+
+    private func index(_ key: String) -> [ModelFile] {
+        defaults.data(forKey: key).flatMap { try? JSONDecoder().decode([ModelFile].self, from: $0) } ?? []
+    }
+
+    // Remember downloaded metadata by digest even if the user later moves a library to another disk.
+    private func remember(_ models: [ModelFile]) {
+        var seen = Set<String>()
+        let records = (models + index("modelMetadata")).filter {
+            ModelDownloadStaging.valid($0) && seen.insert($0.id + ":" + ($0.projector?.sha256 ?? "")).inserted
+        }.map { model in
+            var value = model
+            value.installedDirectory = nil
+            return value
+        }
+        if let data = try? JSONEncoder().encode(records) { defaults.set(data, forKey: "modelMetadata") }
+    }
+
+    private func readDownloads() {
+        downloaded = []
+        paused = []
+        guard ModelFolders.accessible(directory) else { return }
+        var positions: [String: Int] = [:]
+        for var model in index("modelIndex") + index("modelMetadata") + ModelFile.knownModels {
+            guard ModelDownloadStaging.valid(model), model.weight.isInstalled(in: directory) else { continue }
+            model.installedDirectory = directory
+            if let index = positions[model.id] {
+                if downloaded[index].projectorURL == nil && model.projectorURL != nil { downloaded[index] = model }
+            } else {
+                positions[model.id] = downloaded.count
+                downloaded.append(model)
+            }
+        }
+        paused = staging.restore()
+    }
+
+    func chooseDirectory(_ url: URL?, for role: ModelFolders.Role) throws {
+        guard changingFoldersAllowed else {
+            throw SuperGemError("Приостановите загрузку или дождитесь проверки файлов.")
+        }
+        let fallback = role == .models ? defaultDirectory : ModelStudioAdapter.directory
+        let next = try url.map(ModelFolders.validate) ?? fallback
+        if role == .models {
+            remember(index("modelIndex") + downloaded)
+            directory = next
+            staging = ModelDownloadStaging(modelDirectory: next, createRoot: usingDefaultModels)
+            incompleteCleanup = false
+        } else {
+            adapterDirectory = next
+        }
+        defaults.set(next.path == fallback.path ? nil : next.path, forKey: role.rawValue)
+        refreshDirectories()
+    }
+
+    func refreshDirectories() {
+        guard changingFoldersAllowed else { refreshPending = true; return }
+        refreshPending = false
+        inspection?.cancel()
+        profiles = [:]
+        inspectionErrors = [:]
+        readDownloads()
+        let restored = references.map { model in
+            var model = model
+            model.referencedWeight = model.referencedWeight?.restored()
+            model.referencedProjector = model.referencedProjector?.restored()
+            return model
+        }
+        if references != restored { references = restored; saveReferences() }
+        updateInstalled()
+        if !directoryOffline { save() }
+        if selection.isEmpty, let first = installed.first(where: \.isAvailable) { selection = first.id }
+        else { selectionChanged.send() }
+        refreshCapabilities()
+        let folder = adapterDirectory
+        adapterDirectory = folder
+    }
+
+    private func finishImport() {
+        importingFilename = nil
+        if refreshPending { refreshDirectories() }
     }
 
     func installedCapabilities(_ model: ModelFile) -> ModelCapabilities? {
@@ -503,7 +584,7 @@ final class ModelCatalog: ObservableObject {
     func importModel(_ url: URL, projector: URL? = nil) async throws {
         guard importingFilename == nil else { throw SuperGemError("Дождитесь проверки открытого файла GGUF.") }
         importingFilename = url.lastPathComponent
-        defer { importingFilename = nil }
+        defer { finishImport() }
         let previous = references
         let job = Task.detached(priority: .userInitiated) {
             let weight = try ReferencedGGUF(url)
@@ -536,7 +617,7 @@ final class ModelCatalog: ObservableObject {
             throw SuperGemError("Сначала откройте файл модели GGUF.")
         }
         importingFilename = url?.lastPathComponent ?? model.file
-        defer { importingFilename = nil }
+        defer { finishImport() }
         let weightURL = model.localURL
         let job = Task.detached(priority: .userInitiated) { [model] in
             let reference = try url.map(ReferencedGGUF.init)
@@ -572,6 +653,10 @@ final class ModelCatalog: ObservableObject {
 
     func download(_ choice: ModelFile) {
         guard transfer == nil else { return }
+        guard !directoryOffline else {
+            error = "Папка моделей недоступна. Подключите диск или выберите другую папку."
+            return
+        }
         guard ModelDownloadStaging.valid(choice) else {
             error = "Неверные данные загрузки модели."
             return
@@ -585,6 +670,10 @@ final class ModelCatalog: ObservableObject {
         guard !missing.isEmpty else {
             if incumbent != model { finishInstallation(model) }
             updatePaused(model)
+            return
+        }
+        guard missing.allSatisfy({ !FileManager.default.fileExists(atPath: $0.localURL(in: directory).path) }) else {
+            error = "Файл с тем же именем уже есть в папке моделей. Проверьте его перед загрузкой."
             return
         }
         let id = UUID()
@@ -608,6 +697,7 @@ final class ModelCatalog: ObservableObject {
                 isCancelling = false
                 isPausing = false
                 transferPart = ""
+                if refreshPending { refreshDirectories() }
             }
             do {
                 try Task.checkCancellation()
@@ -615,7 +705,7 @@ final class ModelCatalog: ObservableObject {
                 let size = missing.reduce(Int64.zero) { $0 + $1.size }
                 let offsets = missing.map { staging.savedBytes(for: $0, in: model) }
                 let saved = offsets.reduce(0, +)
-                try Self.prepareStorage(in: directory, expectedBytes: size - saved)
+                try Self.prepareStorage(in: directory, expectedBytes: size - saved, excludeFromBackup: usingDefaultModels)
                 var completed: Int64 = 0
                 for (index, asset) in missing.enumerated() {
                     try Task.checkCancellation()
@@ -700,7 +790,7 @@ final class ModelCatalog: ObservableObject {
             return
         }
         // The reference or the file itself may have changed while the dialog was open.
-        guard let weight = model.referencedWeight,
+        guard let weight = model.referencedWeight, !ReferencedGGUF.isBlob(weight.url),
               references.contains(where: { $0.id == model.id && $0.referencedWeight == weight }),
               weight.isAvailable else {
             error = "Файл модели изменился или недоступен. Проверьте его расположение."
@@ -726,7 +816,8 @@ final class ModelCatalog: ObservableObject {
             saveReferences()
         } else {
             // A transfer can share its projector with an installed model.
-            guard downloading == nil, ModelDownloadStaging.isDirectory(directory),
+            guard downloading == nil, ModelFolders.accessible(directory),
+                  model.installedDirectory == nil || model.installedDirectory?.path == directory.path,
                   let stored = downloaded.first(where: { $0.id == model.id }) else { return }
             do {
                 try deleteManaged(stored.weight)
@@ -749,9 +840,11 @@ final class ModelCatalog: ObservableObject {
             error = "Дождитесь окончания загрузки или проверки файла GGUF."
             return
         }
-        let index = defaults.data(forKey: "modelIndex").flatMap {
-            try? JSONDecoder().decode([ModelFile].self, from: $0)
-        } ?? []
+        guard !directoryOffline else {
+            error = "Папка моделей недоступна. Подключите диск и обновите список."
+            return
+        }
+        let index = index("modelIndex")
         // A digest-shaped filename alone cannot identify a downloaded copy on macOS.
         let models = (downloaded + index + paused.map(\.model) + ModelFile.knownModels).filter(ModelDownloadStaging.valid)
         let externalFiles = references.flatMap { [$0.referencedWeight, $0.referencedProjector].compactMap { $0 } }
@@ -778,6 +871,7 @@ final class ModelCatalog: ObservableObject {
             }
             failures.append(contentsOf: staging.discardAll())
         } catch let error as CocoaError where error.code == .fileNoSuchFile || error.code == .fileReadNoSuchFile {
+            if !usingDefaultModels { self.error = "Папка моделей недоступна."; return }
         } catch {
             // An inaccessible model folder may still contain all its downloads.
             self.error = error.localizedDescription
@@ -805,7 +899,7 @@ final class ModelCatalog: ObservableObject {
         if references.contains(where: { $0.localURL == url || $0.referencedProjector?.url == url }) { return }
         do {
             let values = try url.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey])
-            guard values.isRegularFile == true, values.isSymbolicLink != true else {
+            guard values.isRegularFile == true, values.isSymbolicLink != true, asset.isInstalled(in: directory) else {
                 throw SuperGemError("Путь «\(url.lastPathComponent)» занят.")
             }
             try FileManager.default.removeItem(at: url)
@@ -837,6 +931,7 @@ final class ModelCatalog: ObservableObject {
     private func save(pending: ModelFile? = nil) {
         var items = downloaded.filter { $0.id != pending?.id }
         if let pending { items.append(pending) }
+        remember(items + index("modelIndex"))
         defaults.set(try? JSONEncoder().encode(items), forKey: "modelIndex")
     }
 
@@ -844,11 +939,13 @@ final class ModelCatalog: ObservableObject {
         defaults.set(try? JSONEncoder().encode(references), forKey: "referencedModelIndex")
     }
 
-    nonisolated private static func prepareStorage(in directory: URL, expectedBytes: Int64) throws {
+    nonisolated private static func prepareStorage(in directory: URL, expectedBytes: Int64, excludeFromBackup: Bool) throws {
         var folder = directory
-        var values = URLResourceValues()
-        values.isExcludedFromBackup = true
-        try folder.setResourceValues(values)
+        if excludeFromBackup {
+            var values = URLResourceValues()
+            values.isExcludedFromBackup = true
+            try folder.setResourceValues(values)
+        }
         if expectedBytes > 0,
            let available = try? folder.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey]).volumeAvailableCapacityForImportantUsage,
            available < expectedBytes + 100_000_000 { throw SuperGemError("Недостаточно места для загрузки модели.") }
@@ -862,14 +959,10 @@ final class ModelCatalog: ObservableObject {
     nonisolated private static func commit(_ staging: [(ModelAsset, URL)], in directory: URL) throws {
         for (asset, temp) in staging where !asset.isInstalled(in: directory) {
             let destination = asset.localURL(in: directory)
-            if let values = try? destination.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey]) {
-                guard values.isRegularFile == true, values.isSymbolicLink != true else {
-                    throw SuperGemError("Путь к файлу модели уже занят.")
-                }
-                _ = try FileManager.default.replaceItemAt(destination, withItemAt: temp)
-            } else {
-                try FileManager.default.moveItem(at: temp, to: destination)
+            guard ModelFolders.accessible(directory), !FileManager.default.fileExists(atPath: destination.path) else {
+                throw SuperGemError("Папка недоступна или файл модели уже существует. Проверьте папку моделей.")
             }
+            try FileManager.default.moveItem(at: temp, to: destination)
         }
     }
 
