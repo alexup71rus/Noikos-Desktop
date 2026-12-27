@@ -4,6 +4,7 @@ import XCTest
 
 @MainActor
 private final class TestMicrophone: DialogueInput {
+    var microphoneUID = ""
     var events = [(TinyASREvent) -> Void]()
     var languages = [String]()
     var manual = false
@@ -38,6 +39,7 @@ private final class TestSpeaker: DialogueOutput {
 
 @MainActor
 private final class FakeLiveSession: LiveConversation {
+    var microphoneUID = ""
     var started = false
     var post: ((LiveConversationEvent) -> Void)?
     func start(key: String, voice: String, language: String, role: String, onEvent: @escaping (LiveConversationEvent) -> Void) async throws {
@@ -88,6 +90,25 @@ private actor DelayedVoiceEngine: ChatInference {
 
 @MainActor
 final class VoiceDialogueTests: XCTestCase {
+    func testBluetoothProfileChangeRecoversTheUnfinishedPhrase() {
+        typealias Profile = VoiceAudioRoute.BluetoothOutput
+        let handsFree = Profile(device: 85, latency: 240, rate: 48000)
+        let stereo = Profile(device: 85, latency: 7680, rate: 48000)
+        XCTAssertTrue(handsFree.changedProfile(to: stereo))
+        XCTAssertTrue(stereo.changedProfile(to: .init(device: 85, latency: 7680, rate: 24000)))
+        XCTAssertFalse(stereo.changedProfile(to: .init(device: 85, latency: 7600, rate: 48000)))
+        XCTAssertFalse(stereo.changedProfile(to: .init(device: 92, latency: 240, rate: 48000)))
+        XCTAssertFalse(stereo.changedProfile(to: nil))
+        var progress = SpeechPlaybackProgress(profile: handsFree, offset: 0, speed: 1.1, started: 100)
+        XCTAssertTrue(progress.finishedEarly(duration: 5.5, now: 102))
+        XCTAssertFalse(progress.finishedEarly(duration: 5.5, now: 105))
+        progress.confirmed = 2.2
+        XCTAssertEqual(progress.resumeAt, 1.705, accuracy: 0.001)
+        let retry = SpeechPlaybackProgress(profile: stereo, offset: progress.resumeAt, speed: 1.1, started: 103)
+        XCTAssertEqual(retry.resumeAt, progress.resumeAt)
+        XCTAssertFalse(retry.finishedEarly(duration: 5.5, now: 106.5))
+    }
+
     @MainActor func testLiveVoicePreviewCancelsOnChangeAndDoesNotMutateLocalVoice() async throws {
         let data = try ChatFixture()
         defer { data.close() }
@@ -349,9 +370,11 @@ final class VoiceDialogueTests: XCTestCase {
         let mic = TestMicrophone(), output = TestSpeaker(), live = FakeLiveSession()
         let call = VoiceDialogue(input: mic, output: output, defaults: data.defaults, live: live)
         call.usesGPTLive = true
+        call.microphoneUID = "builtin-test"
         call.liveVoice = "pearl"
         call.begin(in: workspace)
         try await data.wait { call.stage == .listening && live.started }
+        XCTAssertEqual(live.microphoneUID, "builtin-test")
         XCTAssertTrue(call.automatic)
         live.post?(.subtitle("Привет", reply: false))
         XCTAssertEqual(call.caption, .init(text: "Привет", reply: false))
@@ -392,9 +415,12 @@ final class VoiceDialogueTests: XCTestCase {
         workspace.chat.toolsEnabled = false
         let tiny = TestMicrophone(), system = TestMicrophone(), speaker = TestSpeaker()
         let call = VoiceDialogue(input: tiny, output: speaker, defaults: data.defaults, systemInput: system)
+        XCTAssertEqual(call.microphoneUID, "")
+        call.microphoneUID = "builtin-test"
         call.recognizer = .system
         call.begin(in: workspace)
         try await data.wait { system.recording }
+        XCTAssertEqual(system.microphoneUID, "builtin-test")
         XCTAssertTrue(tiny.events.isEmpty)
         XCTAssertEqual(call.symbol, "mic.fill")
         system.events[0](.partial("Ты"))
@@ -404,7 +430,13 @@ final class VoiceDialogueTests: XCTestCase {
         call.recognizer = .tinyASR
         XCTAssertFalse(system.recording)
         XCTAssertEqual(call.symbol, "waveform")
-        XCTAssertEqual(VoiceDialogue(input: tiny, output: speaker, defaults: data.defaults).recognizer, .tinyASR)
+        let reopened = VoiceDialogue(input: tiny, output: speaker, defaults: data.defaults)
+        XCTAssertEqual(reopened.recognizer, .tinyASR)
+        XCTAssertEqual(reopened.microphoneUID, "builtin-test")
+        reopened.begin(in: workspace, activation: .shortcut)
+        try await data.wait { tiny.recording }
+        XCTAssertEqual(tiny.microphoneUID, "builtin-test")
+        reopened.end()
     }
 
     func testLongCaptionsKeepWordsAndTimingOrder() {
@@ -520,11 +552,15 @@ final class VoiceDialogueTests: XCTestCase {
         XCTAssertEqual(workspace.chat.items.last?.problem, "Нет подключения")
         XCTAssertFalse(microphone.recording)
         XCTAssertEqual(speaker.replies, [call.choice.sample])
-        call.begin(in: workspace)
+        call.begin(in: workspace, activation: .shortcut)
         try await data.wait { call.stage == .listening }
         microphone.events[1](.failure("Нет микрофона"))
         XCTAssertEqual(workspace.message, "Нет микрофона")
+        XCTAssertEqual(call.shortcutError, "Нет микрофона")
         XCTAssertFalse(call.active)
+        call.begin(in: workspace, activation: .shortcut)
+        XCTAssertNil(call.shortcutError)
+        call.end()
     }
 
     func testSpeakableContentAndCatalog() throws {

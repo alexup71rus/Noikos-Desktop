@@ -9,7 +9,7 @@ enum CompanionFrameRate: Int, CaseIterable {
 @MainActor
 final class DesktopCompanion: ObservableObject {
     nonisolated static let cloud = "cloud", arch = "arch"
-    static let heightRange: ClosedRange<Double> = 64...560
+    static let heightRange: ClosedRange<Double> = 64...800
     private let defaults: UserDefaults
     private let modelStore: CompanionModelStore
     private var window: NSPanel?
@@ -47,6 +47,18 @@ final class DesktopCompanion: ObservableObject {
         }
     }
     var hasCustomHeight: Bool { customHeight != nil }
+    @Published private var physicsByModel: [String: Float] {
+        didSet { defaults.set(physicsByModel, forKey: "companion.physics") }
+    }
+    var physicsStrength: Float {
+        get { physicsByModel[selection] ?? 1 }
+        set {
+            guard character?.hasPhysics == true, newValue.isFinite else { return }
+            let value = min(2, max(0, newValue))
+            guard physicsStrength != value else { return }
+            physicsByModel[selection] = value == 1 ? nil : value
+        }
+    }
     @Published var frameRate: CompanionFrameRate {
         didSet { defaults.set(frameRate.rawValue, forKey: "companion.fps") }
     }
@@ -87,6 +99,11 @@ final class DesktopCompanion: ObservableObject {
     init(defaults: UserDefaults = .standard, modelStore: CompanionModelStore = .init()) {
         self.defaults = defaults
         self.modelStore = modelStore
+        let strengths = defaults.dictionary(forKey: "companion.physics") ?? [:]
+        physicsByModel = strengths.compactMapValues { entry -> Float? in
+            guard let value = entry as? Float, (0...2).contains(value) else { return nil }
+            return value
+        }
         frameRate = CompanionFrameRate(rawValue: defaults.integer(forKey: "companion.fps")) ?? .normal
         followsPointer = defaults.object(forKey: "companion.followsPointer") as? Bool ?? true
         animateIdle = defaults.object(forKey: "companion.animateIdle") as? Bool ?? true
@@ -135,7 +152,9 @@ final class DesktopCompanion: ObservableObject {
     func resetPosition() {
         defaults.removeObject(forKey: "companion.position")
         defaults.removeObject(forKey: "companion.positionOffset")
-        resize()
+        guard enabled else { return }
+        dismiss()
+        show()
     }
 
     func restore() {
@@ -167,8 +186,8 @@ final class DesktopCompanion: ObservableObject {
                 sprite = nil
                 selection = Self.arch
             default:
-                if let requested, let rows = requested.spriteRows {
-                    sprite = try CompanionSprite(pack: requested, url: modelStore.entryURL(requested), rows: rows)
+                if let requested, requested.spriteRows != nil {
+                    sprite = try CompanionSprite(pack: requested, url: modelStore.entryURL(requested))
                     character = nil
                     selection = requested.id
                 } else {
@@ -192,6 +211,11 @@ final class DesktopCompanion: ObservableObject {
             resize()
             react()
         } catch { self.error = error.localizedDescription }
+    }
+
+    func installedSpriteURL(_ pack: CompanionModelPack) -> URL? {
+        guard pack.spriteRows != nil, installedModels.contains(pack) else { return nil }
+        return modelStore.entryURL(pack)
     }
 
     func refreshModels() {
@@ -231,6 +255,7 @@ final class DesktopCompanion: ObservableObject {
         if selection == path { select(Self.cloud) }
         recent.removeAll { $0 == path }
         defaults.removeObject(forKey: Self.heightKey(for: path))
+        physicsByModel.removeValue(forKey: path)
         defaults.set(recent, forKey: "companion.recent")
     }
 
@@ -284,7 +309,9 @@ final class DesktopCompanion: ObservableObject {
     private func show() {
         loadPreview()
         if window == nil {
-            let panel = CompanionPanel(contentRect: .zero, styleMask: [.borderless, .nonactivatingPanel],
+            // Attaching the Live2D host to a zero-size panel can leave it transparent
+            // even after Metal starts presenting full-size frames.
+            let panel = CompanionPanel(contentRect: placement().frame, styleMask: [.borderless, .nonactivatingPanel],
                                        backing: .buffered, defer: true)
             panel.isReleasedWhenClosed = false
             panel.backgroundColor = .clear
@@ -308,8 +335,9 @@ final class DesktopCompanion: ObservableObject {
             host.sizingOptions = []
             host.toolTip = "Открыть чат • Правая кнопка — меню"
             panel.contentView = host
+        } else {
+            resize()
         }
-        resize()
         window?.orderFrontRegardless()
         refreshSubtitle()
     }
@@ -341,17 +369,22 @@ final class DesktopCompanion: ObservableObject {
 
     func resize() {
         guard let window else { return }
+        let (frame, screen) = placement()
+        if window.frame != frame { window.setFrame(frame, display: true) }
+        subtitles?.reposition(over: window, on: screen)
+    }
+
+    private func placement() -> (frame: CGRect, screen: NSScreen?) {
         let anchor = defaults.string(forKey: "companion.position").map(NSPointFromString)
         let savedScreen = anchor.flatMap { point in NSScreen.screens.first { $0.frame.contains(point) } }
-        guard let screen = savedScreen ?? NSScreen.main else { return }
+        let screen = savedScreen ?? NSScreen.main ?? NSScreen.screens.first
         // Positions saved before free dragging used the bottom centre.
         let offset = defaults.string(forKey: "companion.positionOffset").map(NSPointFromString) ?? CGPoint(x: 0.5, y: 0)
         let aspect = character?.aspect ?? sprite?.aspect
         let ratio = aspect.map { min(1.7, $0 + 0.1) } ?? 1.0
-        let frame = Self.frame(in: screen.visibleFrame, anchor: savedScreen == nil ? nil : anchor,
+        let frame = Self.frame(in: screen?.visibleFrame ?? .zero, anchor: savedScreen == nil ? nil : anchor,
                                height: height, aspect: ratio, offset: offset)
-        if window.frame != frame { window.setFrame(frame, display: true) }
-        subtitles?.reposition(over: window, on: screen)
+        return (frame, screen)
     }
 
     static func frame(in visible: CGRect, anchor: CGPoint?, height: Double, aspect: Double,
@@ -379,7 +412,7 @@ struct CompanionPortrait: View {
         if let model = companion.character {
             LiveCharacterView(character: model, phase: companion.phase, level: companion.level,
                               frameRate: companion.frameRate, followsPointer: companion.followsPointer,
-                              animateIdle: companion.animateIdle)
+                              animateIdle: companion.animateIdle, physicsStrength: companion.physicsStrength)
         } else if let sprite = companion.sprite {
             CompanionSpriteView(sprite: sprite, phase: companion.phase,
                                 frameInterval: companion.frameRate.interval, animateIdle: companion.animateIdle)

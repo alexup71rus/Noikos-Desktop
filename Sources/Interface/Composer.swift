@@ -273,7 +273,7 @@ struct Composer: View {
 
     private func dictate() {
         dialogue.stopPreview()
-        voice.toggle(in: workspace, language: dialogue.choice.language)
+        voice.toggle(in: workspace, language: dialogue.choice.language, microphoneUID: dialogue.microphoneUID)
     }
 
     @ViewBuilder private var control: some View {

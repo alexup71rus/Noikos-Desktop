@@ -213,6 +213,7 @@ private final class PreviewSocket: GPTLivePreviewSocketSession {
 
 @MainActor
 private final class PreviewAudio: GPTLiveAudioSession {
+    var microphoneUID = ""
     private(set) var didOpenPlayback = false
     private(set) var didStop = false
     private(set) var played: [Data] = []

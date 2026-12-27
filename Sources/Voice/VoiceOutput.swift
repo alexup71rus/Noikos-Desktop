@@ -110,9 +110,37 @@ enum SpokenText {
     }
 }
 
+struct SpeechPlaybackProgress {
+    let profile: VoiceAudioRoute.BluetoothOutput?
+    let offset: TimeInterval
+    let speed: Double
+    let started: TimeInterval
+    var confirmed: TimeInterval
+
+    init(profile: VoiceAudioRoute.BluetoothOutput?, offset: TimeInterval, speed: Double,
+         started: TimeInterval = ProcessInfo.processInfo.systemUptime) {
+        self.profile = profile
+        self.offset = offset
+        self.speed = speed
+        self.started = started
+        confirmed = offset
+    }
+
+    // AudioQueue can advance its clock through a lost Bluetooth transport and
+    // report success. Resume just before the last good sample, never a later phrase.
+    var resumeAt: TimeInterval { max(offset, confirmed - 0.45 * speed) }
+
+    func finishedEarly(duration: TimeInterval, now: TimeInterval) -> Bool {
+        offset + (now - started + 0.15) * speed < duration
+    }
+}
+
 @MainActor
 final class VoiceOutput: NSObject, DialogueOutput, AVSpeechSynthesizerDelegate, AVAudioPlayerDelegate {
+    private struct PlaybackInterrupted: Error { let offset: TimeInterval }
     private let library: VoiceLibrary
+    private var beforeCapture: VoiceAudioRoute.BluetoothOutput?
+    private var playback: SpeechPlaybackProgress?
     private lazy var synthesizer: AVSpeechSynthesizer = {
         let synth = AVSpeechSynthesizer()
         synth.delegate = self
@@ -132,6 +160,7 @@ final class VoiceOutput: NSObject, DialogueOutput, AVSpeechSynthesizerDelegate, 
     init(library: VoiceLibrary) { self.library = library }
 
     func prepare(_ choice: SpeechChoice) {
+        beforeCapture = VoiceAudioRoute.BluetoothOutput.current
         library.prepare(choice.voiceID)
     }
 
@@ -139,6 +168,9 @@ final class VoiceOutput: NSObject, DialogueOutput, AVSpeechSynthesizerDelegate, 
                onLevel: @escaping (Double) -> Void) async throws {
         stop()
         let id = generation
+        let expected = beforeCapture
+        beforeCapture = nil
+        let deadline = ContinuousClock.now.advanced(by: .milliseconds(2600))
         level = onLevel
         caption = onCaption
         defer { if generation == id { level = nil; caption = nil } }
@@ -163,20 +195,12 @@ final class VoiceOutput: NSObject, DialogueOutput, AVSpeechSynthesizerDelegate, 
                 try Task.checkCancellation()
                 guard id == generation else { throw CancellationError() }
                 pending = index + 1 < phrases.count ? generate(phrases[index + 1]) : nil
-                let player = try AVAudioPlayer(data: audio)
-                self.player = player
-                player.isMeteringEnabled = true
-                if choice.speed != 1 {
-                    player.enableRate = true
-                    player.rate = Float(choice.speed)
-                }
-                player.delegate = self
-                try await withCheckedThrowingContinuation { continuation in
-                    completion = continuation
-                    guard player.play() else { finish(SuperGemError("Не удалось воспроизвести ответ.")); return }
-                    startMeter()
-                }
+                if index == 0 { try await expected?.waitForPlayback(until: deadline) }
+                try await play(audio, speed: choice.speed, generation: id)
             } else {
+                if index == 0 { try await expected?.waitForPlayback(until: deadline) }
+                try Task.checkCancellation()
+                guard id == generation else { throw CancellationError() }
                 let voice = choice.voiceID.isEmpty ? AVSpeechSynthesisVoice(language: choice.locale)
                     : AVSpeechSynthesisVoice(identifier: choice.voiceID)
                 guard let voice else { throw SuperGemError("Голос недоступен. Выберите другой голос в настройках.") }
@@ -193,6 +217,39 @@ final class VoiceOutput: NSObject, DialogueOutput, AVSpeechSynthesizerDelegate, 
         }
     }
 
+    private func play(_ audio: Data, speed: Double, generation id: UUID) async throws {
+        var offset: TimeInterval = 0
+        for attempt in 0...2 {
+            try Task.checkCancellation()
+            guard id == generation else { throw CancellationError() }
+            let player = try AVAudioPlayer(data: audio)
+            player.isMeteringEnabled = true
+            if speed != 1 {
+                player.enableRate = true
+                player.rate = Float(speed)
+            }
+            if offset > 0 { player.currentTime = offset }
+            let profile = VoiceAudioRoute.BluetoothOutput.current
+            player.delegate = self
+            self.player = player
+            playback = SpeechPlaybackProgress(profile: profile, offset: offset, speed: speed)
+            do {
+                try await withCheckedThrowingContinuation { continuation in
+                    completion = continuation
+                    guard player.play() else { finish(PlaybackInterrupted(offset: offset)); return }
+                    startMeter()
+                }
+                return
+            } catch let interruption as PlaybackInterrupted {
+                guard attempt < 2, let profile, profile.device == VoiceAudioRoute.BluetoothOutput.current?.device else {
+                    throw SuperGemError("Воспроизведение прервано. Проверьте аудиовыход.")
+                }
+                offset = interruption.offset
+                try await Task.sleep(for: .milliseconds(220))
+            }
+        }
+    }
+
     private func startMeter() {
         meter = Task { [weak self] in
             while !Task.isCancelled {
@@ -204,6 +261,11 @@ final class VoiceOutput: NSObject, DialogueOutput, AVSpeechSynthesizerDelegate, 
 
     private func measure() {
         if let player {
+            if let profile = playback?.profile, profile.changedProfile(to: .current) {
+                finish(PlaybackInterrupted(offset: playback?.resumeAt ?? 0))
+                return
+            }
+            playback?.confirmed = player.currentTime
             displayCaption(at: player.currentTime / max(0.01, player.duration))
             player.updateMeters()
             let power = Double(player.averagePower(forChannel: 0))
@@ -223,7 +285,6 @@ final class VoiceOutput: NSObject, DialogueOutput, AVSpeechSynthesizerDelegate, 
 
     func stop() {
         generation = UUID()
-        player?.stop()
         if utterance != nil { synthesizer.stopSpeaking(at: .immediate) }
         finish(CancellationError())
         level = nil
@@ -233,7 +294,10 @@ final class VoiceOutput: NSObject, DialogueOutput, AVSpeechSynthesizerDelegate, 
     private func finish(_ error: Error? = nil) {
         meter?.cancel()
         meter = nil
+        player?.delegate = nil
+        if error != nil { player?.stop() }
         player = nil
+        playback = nil
         utterance = nil
         level?(0)
         let current = completion
@@ -261,7 +325,15 @@ final class VoiceOutput: NSObject, DialogueOutput, AVSpeechSynthesizerDelegate, 
     }
 
     nonisolated func audioPlayerDidFinishPlaying(_ player: AVAudioPlayer, successfully flag: Bool) {
-        ended(ObjectIdentifier(player), success: flag)
+        Task { @MainActor in
+            guard self.player === player, let progress = self.playback else { return }
+            let early = progress.finishedEarly(duration: player.duration, now: ProcessInfo.processInfo.systemUptime)
+            if !flag || (progress.profile != nil && (early || progress.profile?.changedProfile(to: .current) == true)) {
+                self.finish(PlaybackInterrupted(offset: progress.resumeAt))
+            } else {
+                self.finish()
+            }
+        }
     }
 
     nonisolated func audioPlayerDecodeErrorDidOccur(_ player: AVAudioPlayer, error: Error?) {

@@ -84,8 +84,8 @@ struct CompanionModelStore: Sendable {
     }
 
     private func validate(_ pack: CompanionModelPack, at url: URL) throws {
-        if let rows = pack.spriteRows {
-            _ = try CompanionSprite.atlas(at: url, rows: rows)
+        if pack.spriteRows != nil {
+            _ = try CompanionSprite.atlas(at: url, pack: pack)
         } else {
             try LiveCharacter.validatePack(url)
         }

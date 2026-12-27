@@ -1,4 +1,5 @@
 import AVFoundation
+import Combine
 import Foundation
 
 enum TinyASREvent: Equatable, Sendable {
@@ -10,11 +11,32 @@ enum TinyASREvent: Equatable, Sendable {
 
 @MainActor
 final class TinyASRInput {
+    var microphoneUID = "" {
+        didSet {
+            guard oldValue != microphoneUID else { return }
+            preparation?.cancel()
+            preparation = nil
+            if AVCaptureDevice.authorizationStatus(for: .audio) == .authorized { prepareInput() }
+        }
+    }
+    private var preparation: Task<AVAudioEngine?, Never>?
     private let worker = TinyASRWorker()
     private var microphone: TinyASRMicrophone?
     private var listeningID: UUID?
     private var isFinishing = false
     private var onEvent: ((TinyASREvent) -> Void)?
+
+    // Resolving an explicit input alongside Bluetooth can take a second. Only
+    // bind the stopped engine here. Install the tap and start I/O on press.
+    private func prepareInput() {
+        guard !microphoneUID.isEmpty, preparation == nil else { return }
+        preparation = Task.detached(priority: .userInitiated) { [microphoneUID] in
+            let engine = AVAudioEngine()
+            guard !Task.isCancelled, (try? VoiceMicrophone.configure(engine, uid: microphoneUID)) != nil else { return nil }
+            _ = engine.inputNode.outputFormat(forBus: 0)
+            return engine
+        }
+    }
 
     func start(language: String, automatic: Bool = true, onEvent: @escaping (TinyASREvent) -> Void) async throws {
         stop()
@@ -31,18 +53,21 @@ final class TinyASRInput {
                 throw TinyASRError("Разрешите SuperGem Desktop доступ к микрофону в настройках конфиденциальности macOS.")
             }
             try checkActive(id)
+            prepareInput()
+            let engine = await preparation?.value ?? AVAudioEngine()
+            try checkActive(id)
             // The serial decoder queue loads the model before handling the first
             // samples. Start the microphone immediately so a cold load costs no words.
             worker.start(id: id, language: code, automatic: automatic, post: post)
             let worker = self.worker
-            let microphone = try TinyASRMicrophone(onAudio: { samples in
+            let microphone = try TinyASRMicrophone(engine: engine, uid: microphoneUID, onAudio: { samples in
                 worker.append(samples, id: id)
             }, onFailure: { message in
                 post(.failure(message))
             })
             self.microphone = microphone
         } catch {
-            if listeningID == id { stop() }
+            if listeningID == id { stop(); preparation = nil }
             throw error
         }
     }
@@ -84,7 +109,10 @@ final class TinyASRInput {
     private func receive(_ event: TinyASREvent, id: UUID) {
         guard listeningID == id, let onEvent else { return }
         switch event {
-        case .final, .failure:
+        case .failure:
+            preparation = nil
+            stop()
+        case .final:
             stop()
         case .partial, .level:
             break
@@ -95,11 +123,14 @@ final class TinyASRInput {
 
 /// AVAudioEngine taps run off the main thread. The converter belongs to the tap.
 private final class TinyASRMicrophone {
-    private let engine = AVAudioEngine()
-    private var configurationObserver: NSObjectProtocol?
+    private let engine: AVAudioEngine
+    private var configurationObserver: AnyCancellable?
     private var tapInstalled = false
 
-    init(onAudio: @escaping @Sendable ([Float]) -> Void, onFailure: @escaping @Sendable (String) -> Void) throws {
+    init(engine: AVAudioEngine, uid: String, onAudio: @escaping @Sendable ([Float]) -> Void,
+         onFailure: @escaping @Sendable (String) -> Void) throws {
+        self.engine = engine
+        try VoiceMicrophone.configure(engine, uid: uid)
         let input = engine.inputNode
         let format = input.outputFormat(forBus: 0)
         guard format.sampleRate > 0, format.channelCount > 0,
@@ -132,6 +163,7 @@ private final class TinyASRMicrophone {
             }
         }
         tapInstalled = true
+        configurationObserver = VoiceMicrophone.observeInterruption(of: engine, onFailure: onFailure)
 
         do {
             engine.prepare()
@@ -140,21 +172,12 @@ private final class TinyASRMicrophone {
             stop()
             throw error
         }
-
-        configurationObserver = NotificationCenter.default.addObserver(
-            forName: .AVAudioEngineConfigurationChange, object: engine, queue: nil
-        ) { _ in
-            onFailure("Конфигурация аудиоустройств изменилась. Включите микрофон снова.")
-        }
     }
 
     deinit { stop() }
 
     func stop() {
-        if let configurationObserver {
-            NotificationCenter.default.removeObserver(configurationObserver)
-            self.configurationObserver = nil
-        }
+        configurationObserver = nil
         if tapInstalled {
             engine.stop()
             engine.inputNode.removeTap(onBus: 0)

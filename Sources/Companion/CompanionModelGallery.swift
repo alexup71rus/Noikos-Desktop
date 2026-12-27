@@ -7,7 +7,7 @@ struct CompanionModelGallery: View {
     }
 
     @ObservedObject var companion: DesktopCompanion
-    let onImport: () -> Void
+    @State private var filePanel = FilePanelHost()
     @Environment(\.dismiss) private var dismiss
     @State private var tab = Tab.recommended
     @State private var pendingDeletion: CompanionModelPack?
@@ -15,7 +15,10 @@ struct CompanionModelGallery: View {
     private let columns = Array(repeating: GridItem(.flexible(), spacing: 12, alignment: .top), count: 4)
 
     private var recommended: [GalleryCharacter] {
-        [.cloud, .arch, .pack(.bird), .pack(.tml), .pack(.radium), .pack(.puer), .pack(.neko)]
+        [.cloud, .arch, .pack(.bird), .pack(.starLan),
+         .pack(.neko), .pack(.radium), .pack(.starry), .pack(.puer),
+         .pack(.mio), .pack(.longNiang), .pack(.tml), .pack(.deepChan),
+         .pack(.whale), .pack(.refined)]
     }
 
     var body: some View {
@@ -23,7 +26,8 @@ struct CompanionModelGallery: View {
             HStack(spacing: 12) {
                 Text("Модели персонажей").font(.title2.weight(.semibold))
                 Spacer()
-                Button("Открыть файл…", systemImage: "folder", action: onImport)
+                Button("Открыть файл…", systemImage: "folder") { filePanel.chooseCompanion(select) }
+                    .accessibilityIdentifier("OpenCompanionFile")
                 Button("Закрыть") { dismiss() }
                     .keyboardShortcut(.cancelAction)
             }
@@ -65,6 +69,7 @@ struct CompanionModelGallery: View {
             }
         }
         .frame(width: 730)
+        .background(filePanel)
         .background(Color(nsColor: .windowBackgroundColor))
         .accessibilityIdentifier("CompanionModelGallery")
         .alert(item: $pendingDeletion) { pack in
@@ -82,7 +87,7 @@ struct CompanionModelGallery: View {
 
     private func select(_ id: String) {
         companion.select(id)
-        if companion.selection == id, companion.error == nil { dismiss() }
+        if companion.error == nil { dismiss() }
     }
 
     private func card(_ item: GalleryCharacter) -> some View {
@@ -110,21 +115,27 @@ struct CompanionModelGallery: View {
             VStack(alignment: .leading, spacing: 5) {
                 Text(item.name).font(.system(size: 14, weight: .semibold)).lineLimit(1)
                     .help(item.name)
-                Text(item.kind).font(.caption).foregroundStyle(.secondary)
                 HStack(spacing: 5) {
                     if let source = item.source {
+                        Text(item.kind).foregroundStyle(.secondary)
+                        Text("·").foregroundStyle(.secondary).accessibilityHidden(true)
                         Link(item.author, destination: source)
                             .buttonStyle(AccentLinkStyle())
-                            .help("Страница модели от \(item.author)")
+                            .help(item.authorHelp)
                     } else {
                         Text(item.author).foregroundStyle(.secondary)
                     }
+                }
+                .font(.caption)
+                .lineLimit(1)
+                Group {
                     if let license = item.license {
-                        Text("·").foregroundStyle(.secondary).accessibilityHidden(true)
                         Link(license.name, destination: license.url)
                             .buttonStyle(AccentLinkStyle())
                             .help(license.help)
                             .accessibilityHint(license.help)
+                    } else {
+                        Text(item.kind).foregroundStyle(.secondary)
                     }
                 }
                 .font(.caption)
@@ -161,6 +172,8 @@ struct CompanionModelGallery: View {
         case .arch, .pack:
             if let image = item.image {
                 Image(nsImage: image).resizable().scaledToFit()
+            } else if case .pack(let pack) = item, pack.spriteRows != nil {
+                SpritePreview(pack: pack, installed: companion.installedSpriteURL(pack), tint: item.tint)
             } else {
                 Image(systemName: "person.crop.artframe").font(.largeTitle).foregroundStyle(item.tint)
             }
@@ -179,7 +192,7 @@ struct CompanionModelGallery: View {
             Button {
                 companion.downloadModel(pack)
             } label: {
-                Label("Скачать · \((pack.download.bytes + 500_000) / 1_000_000) МБ", systemImage: "arrow.down.circle")
+                Label("Скачать · \(ModelFile.format(Int64(pack.download.bytes)))", systemImage: "arrow.down.circle")
             }
             .buttonStyle(.borderedProminent).tint(.actionFill)
             .controlSize(.small)
@@ -241,6 +254,54 @@ struct CompanionModelGallery: View {
     }
 }
 
+private struct SpritePreview: View {
+    let pack: CompanionModelPack
+    let installed: URL?
+    let tint: Color
+    @State private var frame: CGImage?
+
+    var body: some View {
+        Group {
+            if let frame {
+                Image(decorative: frame, scale: 1).resizable().scaledToFit()
+            } else if installed == nil {
+                AsyncImage(url: pack.spritePreviewURL) { phase in
+                    if let image = phase.image {
+                        if pack == .starry, let rows = pack.spriteRows {
+                            let (w, h) = CompanionSprite.cell(for: pack)
+                            Color.clear.aspectRatio(CGFloat(w) / CGFloat(h), contentMode: .fit)
+                                .overlay {
+                                    GeometryReader { frame in
+                                        image.resizable()
+                                            .frame(width: frame.size.width * CGFloat(CompanionSprite.columns),
+                                                   height: frame.size.height * CGFloat(rows))
+                                    }
+                                }
+                                .clipped()
+                        } else {
+                            image.resizable().scaledToFit()
+                        }
+                    } else if phase.error != nil {
+                        placeholder
+                    } else {
+                        ProgressView().controlSize(.small)
+                    }
+                }
+            } else {
+                placeholder
+            }
+        }
+        .task(id: installed) {
+            guard let installed else { return }
+            frame = await CompanionSprite.preview(at: installed, pack: pack)
+        }
+    }
+
+    private var placeholder: some View {
+        Image(systemName: "person.crop.artframe").font(.largeTitle).foregroundStyle(tint)
+    }
+}
+
 private enum GalleryCharacter: Identifiable {
     case cloud, arch, pack(CompanionModelPack)
 
@@ -263,8 +324,8 @@ private enum GalleryCharacter: Identifiable {
     var kind: String {
         switch self {
         case .cloud: "Встроенный персонаж"
-        case .arch: "Live2D · встроенная"
-        case .pack(let pack): pack.spriteRows == nil ? "Live2D" : "Спрайтовая анимация"
+        case .arch: "Live2D"
+        case .pack(let pack): pack.spriteRows == nil ? "Live2D" : "Спрайт"
         }
     }
 
@@ -273,6 +334,13 @@ private enum GalleryCharacter: Identifiable {
         case .cloud: "SuperGem"
         case .arch: "RavioliMavioli"
         case .pack(let pack): pack.author
+        }
+    }
+
+    var authorHelp: String {
+        switch self {
+        case .pack(.longNiang): "Автор персонажа — ZipZipPipe. Адаптация для dsh-pet — zhangyue311."
+        default: "Страница модели от \(author)"
         }
     }
 
@@ -293,7 +361,19 @@ private enum GalleryCharacter: Identifiable {
         case .pack(.neko):
             ("MIT", URL(string: "https://github.com/zhu1090093659/dsh-pet/blob/8c8e17d6f81b02f93c254e7da8a38c9489c5d105/THIRD_PARTY_NOTICES.md#mit-license-copyright-c-2026-pessimist0906")!,
              "Разрешено коммерческое использование. Сохраняйте уведомление об авторстве и лицензию при распространении.")
-        case .arch, .pack:
+        case .pack(.starry), .pack(.longNiang):
+            ("CC BY-NC-SA 4.0", URL(string: "https://creativecommons.org/licenses/by-nc-sa/4.0/deed.ru")!,
+             "Только для некоммерческого использования. Укажите авторов и сохраните лицензию при публикации изменений.")
+        case .pack(.whale):
+            ("BSD 3-Clause", URL(string: "https://opensource.org/license/bsd-3-clause")!,
+             "При распространении сохраняйте авторство, условия лицензии и отказ от гарантий.")
+        case .pack(.refined):
+            ("MIT", URL(string: "https://opensource.org/license/mit")!,
+             "По мотивам DreamSkin DeepSeek-Whale от powerdog996. Сохраняйте уведомление об авторстве и лицензию.")
+        case .pack(.deepChan):
+            ("Только для себя", URL(string: "https://github.com/zhu1090093659/dsh-pet/blob/\(CompanionModelPack.spriteRevision)/THIRD_PARTY_NOTICES.md#deep-chan-pet-assetsdeep-chan")!,
+             "Неофициальная работа Daizhdd. Только для личного некоммерческого использования.")
+        case .arch, .pack(.tml), .pack(.starLan), .pack(.mio), .pack(.puer), .pack(.radium):
             ("CC0", URL(string: "https://creativecommons.org/publicdomain/zero/1.0/deed.ru")!,
              "CC0 1.0 разрешает использование, изменение и распространение, в том числе в коммерческих целях.")
         }
@@ -303,11 +383,12 @@ private enum GalleryCharacter: Identifiable {
         switch self {
         case .cloud: .purple
         case .arch: .blue
-        case .pack(.bird): .teal
+        case .pack(.bird), .pack(.mio): .teal
         case .pack(.radium): .orange
-        case .pack(.puer): .purple
-        case .pack(.tml): .indigo
-        case .pack(.neko): .pink
+        case .pack(.puer), .pack(.longNiang): .purple
+        case .pack(.tml), .pack(.starLan), .pack(.refined): .indigo
+        case .pack(.neko), .pack(.starry): .pink
+        case .pack(.whale), .pack(.deepChan): .cyan
         }
     }
 

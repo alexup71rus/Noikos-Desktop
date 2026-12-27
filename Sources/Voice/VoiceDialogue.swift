@@ -3,6 +3,7 @@ import Foundation
 
 @MainActor
 protocol DialogueInput: AnyObject {
+    var microphoneUID: String { get set }
     func start(language: String, automatic: Bool, onEvent: @escaping (TinyASREvent) -> Void) async throws
     func enableAutomatic()
     func finish()
@@ -62,6 +63,7 @@ final class VoiceDialogue: ObservableObject {
         set { if levels.value != newValue { levels.send(newValue) } }
     }
     @Published private(set) var showHoldHint = false
+    @Published private(set) var shortcutError: String?
     @Published private(set) var previewing = false
     @Published private(set) var preparingPreview = false
     @Published var previewError: String?
@@ -72,6 +74,7 @@ final class VoiceDialogue: ObservableObject {
         didSet {
             if oldValue != usesGPTLive { end(); previewError = nil }
             defaults.set(usesGPTLive, forKey: "dialogue.gptLive")
+            updateInput()
         }
     }
     @Published var liveVoice: String {
@@ -95,14 +98,24 @@ final class VoiceDialogue: ObservableObject {
     var automatic: Bool { activation == .live }
     var holding: Bool { !automatic && (stage == .starting || stage == .listening) }
     var symbol: String { usesGPTLive ? "waveform" : recognizer.symbol }
+    @Published var microphoneUID: String {
+        didSet {
+            defaults.set(microphoneUID, forKey: "dialogue.microphoneUID")
+            updateInput()
+        }
+    }
     @Published var recognizer: VoiceRecognizer {
         willSet { if newValue != recognizer { end() } }
-        didSet { defaults.set(recognizer.rawValue, forKey: "dialogue.recognizer") }
+        didSet {
+            defaults.set(recognizer.rawValue, forKey: "dialogue.recognizer")
+            updateInput()
+        }
     }
     @Published var enabled: Bool {
         didSet {
             defaults.set(enabled, forKey: "dialogue.enabled")
             if !enabled { end() }
+            updateInput()
         }
     }
     @Published var choice: SpeechChoice {
@@ -128,11 +141,18 @@ final class VoiceDialogue: ObservableObject {
         self.system = systemInput ?? SystemSpeechInput()
         self.output = output
         self.defaults = defaults
+        microphoneUID = defaults.string(forKey: "dialogue.microphoneUID") ?? ""
         enabled = defaults.object(forKey: "dialogue.enabled") as? Bool ?? true
         recognizer = defaults.string(forKey: "dialogue.recognizer").flatMap(VoiceRecognizer.init) ?? .tinyASR
         let savedChoice = defaults.data(forKey: "dialogue.choice").flatMap { try? JSONDecoder().decode(SpeechChoice.self, from: $0) } ?? .preferred()
         choice = savedChoice
         liveLanguage = defaults.string(forKey: "dialogue.liveLanguage") ?? savedChoice.language
+        updateInput()
+    }
+
+    private func updateInput() {
+        tinyASR.microphoneUID = enabled && !usesGPTLive && recognizer == .tinyASR ? microphoneUID : ""
+        system.microphoneUID = microphoneUID
     }
 
     func begin(in workspace: DesktopWorkspace, activation: Activation = .live) {
@@ -178,11 +198,11 @@ final class VoiceDialogue: ObservableObject {
             }.store(in: &observations)
         }
         stage = .ready
-        output.prepare(choice)
         listen()
     }
 
     private func beginLive(in workspace: DesktopWorkspace) {
+        live.microphoneUID = microphoneUID
         stage = .starting
         let id = cycle
         operation = Task { [weak self, live, liveLanguage, liveVoice, liveProviderID] in
@@ -238,6 +258,7 @@ final class VoiceDialogue: ObservableObject {
         guard canSubmit else { end(); return }
         if stage == .speaking { showCaption("") }
         resetCycle()
+        output.prepare(choice)
         stage = .starting
         let id = cycle
         operation = Task { [weak self, input, choice] in
@@ -463,12 +484,21 @@ final class VoiceDialogue: ObservableObject {
     }
 
     private func fail(_ message: String) {
+        let failedShortcut = activation == .shortcut && (stage == .listening || stage == .starting)
         workspace?.message = message
         end()
+        if failedShortcut {
+            shortcutError = message
+            operation = Task { [weak self] in
+                do { try await Task.sleep(for: .seconds(8)) } catch { return }
+                self?.shortcutError = nil
+            }
+        }
     }
 
     private func resetCycle() {
         cycle = UUID()
+        if shortcutError != nil { shortcutError = nil }
         if previewing { livePreview.stop(); preparingPreview = false }
         if showHoldHint { showHoldHint = false }
         heldFinal = nil

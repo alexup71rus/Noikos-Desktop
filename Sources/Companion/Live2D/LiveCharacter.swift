@@ -59,8 +59,9 @@ final class LiveCharacter {
     let happyMotion: MotionClip?
     let happyExpression: ExpressionClip?
     private let physics: PuppetPhysics?
+    var hasPhysics: Bool { physics?.hasOutputs == true }
 
-    func makePhysics() -> PuppetPhysics? { physics?.copy() }
+    func makePhysics() -> PuppetPhysics? { hasPhysics ? physics?.copy() : nil }
 
     init(url: URL, displayName: String? = nil) throws {
         let manifestURL = try Self.manifest(at: url)

@@ -2,18 +2,28 @@ import SwiftUI
 import UniformTypeIdentifiers
 
 struct CompanionPreferences: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var filePanel = FilePanelHost()
     @ObservedObject var companion: DesktopCompanion
     @State private var help = false
     @State private var gallery = false
-    @State private var importAfterGallery = false
     @State private var dropping = false
 
     var body: some View {
         Form {
             Section {
-                Toggle("Показывать на рабочем столе", isOn: $companion.enabled)
-                    .accessibilityIdentifier("ShowCompanion")
+                LabeledContent("Показывать на рабочем столе") {
+                    if companion.enabled {
+                        Button("Вернуть на экран", action: companion.resetPosition)
+                            .buttonStyle(AccentLinkStyle())
+                            .accessibilityIdentifier("RestoreCompanion")
+                            .help("Заново показать персонажа в правом нижнем углу")
+                    }
+                    Toggle("Показывать на рабочем столе", isOn: $companion.enabled)
+                        .toggleStyle(.switch)
+                        .labelsHidden()
+                        .accessibilityIdentifier("ShowCompanion")
+                }
                 HStack(spacing: 20) {
                     CompanionPortrait(companion: companion)
                         .frame(width: 158, height: 144)
@@ -49,7 +59,7 @@ struct CompanionPreferences: View {
                         }
                         .accessibilityIdentifier("CompanionModelLibrary")
                         HStack(spacing: 8) {
-                            Button("Открыть свою модель…", action: choose)
+                            Button("Открыть свою модель…") { filePanel.chooseCompanion(companion.select) }
                             Button { help.toggle() } label: { Image(systemName: "questionmark.circle") }
                                 .buttonStyle(.plain)
                                 .foregroundStyle(Color.accentForeground)
@@ -94,6 +104,27 @@ struct CompanionPreferences: View {
                     Button("Сбросить", action: companion.resetHeight).disabled(!companion.hasCustomHeight)
                         .help("Вернуть высоту по умолчанию")
                 }
+                if let character = companion.character {
+                    if character.hasPhysics && !reduceMotion {
+                        HStack(spacing: 10) {
+                            Slider(value: $companion.physicsStrength, in: 0...2, step: 0.01) { Text("Физика") }
+                                .accessibilityIdentifier("CompanionPhysics")
+                                .accessibilityValue(physicsPercent)
+                                .help("0% отключает физику, 100% — исходное значение модели")
+                            Button(physicsPercent) { companion.physicsStrength = 1 }
+                                .buttonStyle(AccentLinkStyle()).monospacedDigit()
+                                .frame(width: 54, alignment: .trailing)
+                                .help("Вернуть 100%")
+                                .accessibilityIdentifier("ResetCompanionPhysics")
+                                .accessibilityLabel("Вернуть физику к 100%")
+                        }
+                    } else {
+                        LabeledContent("Физика") {
+                            Text(character.hasPhysics ? "В macOS включено уменьшение движения" : "Модель не поддерживает физику")
+                                .foregroundStyle(.secondary).font(.callout)
+                        }
+                    }
+                }
                 LabeledContent("Частота кадров") {
                     ChoiceBar(title: "Частота кадров", choices: CompanionFrameRate.allCases,
                               selection: $companion.frameRate, compact: true) { rate in
@@ -117,7 +148,6 @@ struct CompanionPreferences: View {
                     Toggle("Движения в покое", isOn: $companion.animateIdle)
                     Toggle("Поверх полноэкранных приложений", isOn: $companion.showInFullScreen)
                     Toggle("Пропускать клики", isOn: $companion.clickThrough)
-                    Button("Вернуть в правый нижний угол", action: companion.resetPosition)
                 }
             } footer: {
                 Text(companion.clickThrough ? "Выключите пропуск кликов, чтобы переместить персонажа." :
@@ -126,16 +156,8 @@ struct CompanionPreferences: View {
         }
         .formStyle(.grouped)
         .background(filePanel)
-        .sheet(isPresented: $gallery, onDismiss: {
-            if importAfterGallery {
-                importAfterGallery = false
-                choose()
-            }
-        }) {
-            CompanionModelGallery(companion: companion) {
-                importAfterGallery = true
-                gallery = false
-            }
+        .sheet(isPresented: $gallery) {
+            CompanionModelGallery(companion: companion)
         }
         .onAppear {
             companion.refreshModels()
@@ -143,14 +165,20 @@ struct CompanionPreferences: View {
         }
     }
 
-    private func choose() {
+    private var physicsPercent: String {
+        companion.physicsStrength.formatted(.percent.precision(.fractionLength(0)))
+    }
+}
+
+extension FilePanelHost {
+    func chooseCompanion(_ selected: @escaping (String) -> Void) {
         let picker = NSOpenPanel()
         picker.canChooseDirectories = true
         picker.canChooseFiles = true
         picker.allowedContentTypes = [.json, .folder]
         picker.message = "Выберите папку с одной моделью Live2D или файл .model3.json."
         picker.prompt = "Открыть"
-        filePanel.present(picker) { companion.select($0.path) }
+        present(picker) { selected($0.path) }
     }
 }
 

@@ -5,6 +5,34 @@ import XCTest
 
 final class CompanionModelTests: XCTestCase {
     @MainActor
+    func testPhysicsIsSavedPerModelAndZeroSurvivesRelaunch() throws {
+        let fixture = try ChatFixture()
+        defer { fixture.close() }
+        let model = DesktopCompanion(defaults: fixture.defaults)
+        model.select(DesktopCompanion.arch)
+        XCTAssertEqual(model.physicsStrength, 1)
+        model.physicsStrength = 1.65
+        let manifest = try XCTUnwrap(model.character?.url.path)
+        model.select(manifest)
+        XCTAssertEqual(model.physicsStrength, 1)
+        model.physicsStrength = 3
+        XCTAssertEqual(model.physicsStrength, 2)
+        model.physicsStrength = .nan
+        XCTAssertEqual(model.physicsStrength, 2)
+        model.physicsStrength = 0
+
+        let reopened = DesktopCompanion(defaults: fixture.defaults)
+        reopened.loadPreview()
+        XCTAssertEqual(reopened.physicsStrength, 0)
+        reopened.select(DesktopCompanion.arch)
+        XCTAssertEqual(reopened.physicsStrength, 1.65)
+        reopened.physicsStrength = 1
+        reopened.forget(manifest)
+        XCTAssertTrue(fixture.defaults.dictionary(forKey: "companion.physics")?.isEmpty == true)
+        XCTAssertEqual(DesktopCompanion(defaults: fixture.defaults).physicsStrength, 1)
+    }
+
+    @MainActor
     func testCompanionUsesSmallerDefaultsAndKeepsSeparateCustomHeights() async throws {
         let suite = "CompanionModelTests.\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
@@ -20,9 +48,11 @@ final class CompanionModelTests: XCTestCase {
         let live = DesktopCompanion(defaults: defaults, modelStore: store)
         XCTAssertEqual(live.height, 210)
         XCTAssertFalse(live.hasCustomHeight)
-        live.height = 400
+        live.height = 800
+        XCTAssertEqual(live.height, 800)
+        live.height = 801
         let reopened = DesktopCompanion(defaults: defaults, modelStore: store)
-        XCTAssertEqual(reopened.height, 400)
+        XCTAssertEqual(reopened.height, 800)
         XCTAssertTrue(reopened.hasCustomHeight)
         defaults.set(CompanionModelPack.bird.id, forKey: "companion.selection")
         let bird = DesktopCompanion(defaults: defaults, modelStore: store)
@@ -30,7 +60,7 @@ final class CompanionModelTests: XCTestCase {
         bird.height = 126
         XCTAssertEqual(DesktopCompanion(defaults: defaults, modelStore: store).height, 126)
         defaults.set(DesktopCompanion.arch, forKey: "companion.selection")
-        XCTAssertEqual(DesktopCompanion(defaults: defaults, modelStore: store).height, 400)
+        XCTAssertEqual(DesktopCompanion(defaults: defaults, modelStore: store).height, 800)
         reopened.resetHeight()
         XCTAssertEqual(reopened.height, 210)
         XCTAssertNil(defaults.object(forKey: "companion.height.live"))
@@ -89,6 +119,32 @@ final class CompanionModelTests: XCTestCase {
         XCTAssertFalse(try FileManager.default.contentsOfDirectory(atPath: root.path).contains { $0.hasPrefix(".install-") })
     }
 
+    private func writeAtlas(to file: URL, width: Int, height: Int) throws {
+        try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+        let context = try XCTUnwrap(CGContext(data: nil, width: width, height: height, bitsPerComponent: 8,
+                                              bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(),
+                                              bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+        let image = try XCTUnwrap(context.makeImage())
+        let destination = try XCTUnwrap(CGImageDestinationCreateWithURL(file as CFURL, UTType.png.identifier as CFString, 1, nil))
+        CGImageDestinationAddImage(destination, image, nil)
+        XCTAssertTrue(CGImageDestinationFinalize(destination))
+    }
+
+    func testSpriteDimensionsAreValidatedPerPack() async throws {
+        let root = URL.temporaryDirectory.appending(path: UUID().uuidString, directoryHint: .isDirectory)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let file = root.appending(path: "atlas.png")
+        try writeAtlas(to: file, width: 2048, height: 2592)
+        XCTAssertThrowsError(try CompanionSprite(pack: .bird, url: file))
+        let sprite = try CompanionSprite(pack: .deepChan, url: file)
+        let frame = try XCTUnwrap(sprite.frame(phase: .thinking, elapsed: 2.5, animated: true))
+        XCTAssertEqual(frame.width, 256)
+        XCTAssertEqual(frame.height, 288)
+        let preview = await CompanionSprite.preview(at: file, pack: .deepChan)
+        XCTAssertEqual(preview?.width, frame.width)
+        XCTAssertEqual(preview?.height, frame.height)
+    }
+
     @MainActor
     func testInstalledSpriteCanBeSelectedRestoredAndRemoved() async throws {
         let suite = "CompanionModelTests.\(UUID().uuidString)"
@@ -97,15 +153,7 @@ final class CompanionModelTests: XCTestCase {
         let root = URL.temporaryDirectory.appending(path: suite, directoryHint: .isDirectory)
         defer { try? FileManager.default.removeItem(at: root) }
         let store = CompanionModelStore(root: root)
-        let file = store.entryURL(.bird)
-        try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
-        let context = try XCTUnwrap(CGContext(data: nil, width: 1536, height: 1872, bitsPerComponent: 8,
-                                              bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(),
-                                              bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
-        let image = try XCTUnwrap(context.makeImage())
-        let destination = try XCTUnwrap(CGImageDestinationCreateWithURL(file as CFURL, UTType.png.identifier as CFString, 1, nil))
-        CGImageDestinationAddImage(destination, image, nil)
-        XCTAssertTrue(CGImageDestinationFinalize(destination))
+        try writeAtlas(to: store.entryURL(.bird), width: 1536, height: 1872)
 
         let companion = DesktopCompanion(defaults: defaults, modelStore: store)
         XCTAssertTrue(companion.installedModels.contains(.bird))

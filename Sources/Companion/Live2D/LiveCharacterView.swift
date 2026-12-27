@@ -9,12 +9,14 @@ struct LiveCharacterView: View {
     var frameRate: CompanionFrameRate = .normal
     var followsPointer = true
     var animateIdle = true
+    var physicsStrength: Float = 1
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         LiveCharacterSurface(character: character, phase: phase, level: level, reduceMotion: reduceMotion,
-                             frameRate: frameRate, followsPointer: followsPointer, animateIdle: animateIdle)
+                             frameRate: frameRate, followsPointer: followsPointer, animateIdle: animateIdle,
+                             physicsStrength: physicsStrength)
             .id(ObjectIdentifier(character))
             .allowsHitTesting(false)
             .accessibilityHidden(true)
@@ -29,6 +31,7 @@ private struct LiveCharacterSurface: NSViewRepresentable {
     let frameRate: CompanionFrameRate
     let followsPointer: Bool
     let animateIdle: Bool
+    let physicsStrength: Float
 
     func makeNSView(context: Context) -> LiveCharacterStage {
         LiveCharacterStage(character)
@@ -37,11 +40,13 @@ private struct LiveCharacterSurface: NSViewRepresentable {
     func updateNSView(_ view: LiveCharacterStage, context: Context) {
         let changed = view.phase != phase || view.reduceMotion != reduceMotion
             || view.followsPointer != followsPointer || view.animateIdle != animateIdle
+            || view.physicsStrength != physicsStrength
         view.phase = phase
         view.level = level
         view.reduceMotion = reduceMotion
         view.followsPointer = followsPointer
         view.animateIdle = animateIdle
+        view.physicsStrength = physicsStrength
         view.frameRate = frameRate
         if changed { view.updateAnimation() }
     }
@@ -65,6 +70,7 @@ private final class LiveCharacterStage: MTKView {
     var reduceMotion = false
     var followsPointer = true
     var animateIdle = true
+    var physicsStrength: Float = 1
     var frameRate = CompanionFrameRate.normal {
         didSet {
             guard oldValue != frameRate else { return }
@@ -191,7 +197,8 @@ private final class LiveCharacterStage: MTKView {
         let y = (point.y - bounds.midY) / radius * (isFlipped ? -1 : 1)
         let cursor = SIMD2(Float(min(1, max(-1, x))), Float(min(1, max(-1, y))))
         character.rig.update(animation.parameters(delta: delta, phase: phase, level: level,
-                                                   cursor: cursor, reduceMotion: reduceMotion, animateIdle: animateIdle))
+                                                   cursor: cursor, reduceMotion: reduceMotion, animateIdle: animateIdle,
+                                                   physicsStrength: physicsStrength))
         guard let command = character.scene.encode(to: texture, mask: mask) else { return }
         command.present(frame)
         command.commit()

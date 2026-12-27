@@ -65,18 +65,45 @@ final class GPTLiveAudioTests: XCTestCase {
         let format = try playbackFormat()
         var queue = GPTLivePCMQueue()
         queue.append(Data([0x00, 0x80, 0x00, 0x40, 0xff]))
-        let first = try XCTUnwrap(queue.takeBuffer(format: format))
+        let first = try XCTUnwrap(queue.schedule(format: format, maxFrames: 1000))
         XCTAssertEqual(first.frameLength, 2)
         XCTAssertEqual(first.floatChannelData?[0][0], -1)
         XCTAssertEqual(first.floatChannelData?[0][1], 0.5)
+        queue.acknowledge(through: queue.scheduledThrough)
         XCTAssertEqual(queue.byteCount, 1)
-        XCTAssertNil(queue.takeBuffer(format: format))
+        XCTAssertNil(queue.schedule(format: format, maxFrames: 1000))
 
         queue.append(Data([0x7f, 0x00, 0xc0]))
-        let second = try XCTUnwrap(queue.takeBuffer(format: format))
+        let second = try XCTUnwrap(queue.schedule(format: format, maxFrames: 1000))
         XCTAssertEqual(second.frameLength, 2)
         XCTAssertEqual(second.floatChannelData?[0][0], 32767.0 / 32768.0)
         XCTAssertEqual(second.floatChannelData?[0][1], -0.5)
+        queue.acknowledge(through: queue.scheduledThrough)
+        XCTAssertEqual(queue.byteCount, 0)
+    }
+
+    func testReschedulingPlaysOnlyUnacknowledgedSamplesInOrder() throws {
+        let format = try playbackFormat()
+        var queue = GPTLivePCMQueue()
+        queue.append(Data([0, 0x10, 0, 0x20, 0, 0x30, 0]))
+        let first = try XCTUnwrap(queue.schedule(format: format, maxFrames: 1))
+        XCTAssertEqual(first.floatChannelData?[0][0], 0.125)
+        let firstEnd = queue.scheduledThrough
+        _ = try XCTUnwrap(queue.schedule(format: format, maxFrames: 1))
+        queue.acknowledge(through: firstEnd)
+
+        queue.rescheduleUnplayed()
+        queue.append(Data([0x40]))
+        let resumed = try XCTUnwrap(queue.schedule(format: format, maxFrames: 2))
+        XCTAssertEqual(resumed.frameLength, 2)
+        XCTAssertEqual(resumed.floatChannelData?[0][0], 0.25)
+        XCTAssertEqual(resumed.floatChannelData?[0][1], 0.375)
+        queue.acknowledge(through: queue.scheduledThrough)
+        queue.acknowledge(through: firstEnd)
+        let last = try XCTUnwrap(queue.schedule(format: format, maxFrames: 2))
+        XCTAssertEqual(last.frameLength, 1)
+        XCTAssertEqual(last.floatChannelData?[0][0], 0.5)
+        queue.acknowledge(through: queue.scheduledThrough)
         XCTAssertEqual(queue.byteCount, 0)
     }
 
@@ -86,7 +113,8 @@ final class GPTLiveAudioTests: XCTestCase {
         var activity = GPTLiveSpeechActivity()
         func level(of data: Data) throws -> Double {
             queue.append(data)
-            let buffer = try XCTUnwrap(queue.takeBuffer(format: format))
+            let buffer = try XCTUnwrap(queue.schedule(format: format, maxFrames: 1000))
+            queue.acknowledge(through: queue.scheduledThrough)
             return try XCTUnwrap(GPTLivePCMQueue.playbackLevel(buffer))
         }
         let silence = Data(repeating: 0, count: 1200) // 25 ms per chunk
@@ -238,6 +266,7 @@ final class GPTLiveHeldConversationTests: XCTestCase {
         let socket = TestSocket()
         let audio = TestAudio()
         let live = GPTLiveConversation(makeSocket: { socket }, makeAudio: { audio })
+        live.microphoneUID = "builtin-test"
         let connecting = expectation(description: "socket connection suspended")
         let closed = expectation(description: "reply playback ends")
         socket.onConnect = { connecting.fulfill() }
@@ -247,6 +276,7 @@ final class GPTLiveHeldConversationTests: XCTestCase {
             }
         }
         await fulfillment(of: [connecting], timeout: 1)
+        XCTAssertEqual(audio.microphoneUID, "builtin-test")
         let spoken = Data(repeating: 39, count: 9_600)
         let tail = Data([13, 26])
         audio.onInput?(.init(data: spoken, level: 0.8))
@@ -376,6 +406,7 @@ private final class TestSocket: GPTLiveSocketSession {
 
 @MainActor
 private final class TestAudio: GPTLiveAudioSession {
+    var microphoneUID = ""
     var onInput: ((GPTLiveCapture.Chunk) -> Void)?
     var tail: GPTLiveCapture.Chunk?
     var captureStarts = 0

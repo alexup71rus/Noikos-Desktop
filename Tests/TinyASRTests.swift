@@ -3,6 +3,31 @@ import XCTest
 @testable import SuperGemDesktop
 
 final class TinyASRTests: XCTestCase {
+    @MainActor func testBindingNotificationDoesNotEndHealthyCaptureButInterruptionDoes() async throws {
+        let engine = AVAudioEngine()
+        let format = try XCTUnwrap(AVAudioFormat(standardFormatWithSampleRate: 48_000, channels: 1))
+        try engine.enableManualRenderingMode(.offline, format: format, maximumFrameCount: 1024)
+        try engine.start()
+        defer { engine.stop() }
+        var failures = 0
+        let observer = VoiceMicrophone.observeInterruption(of: engine) { _ in failures += 1 }
+        defer { observer.cancel() }
+        func notify() async {
+            NotificationCenter.default.post(name: .AVAudioEngineConfigurationChange, object: engine)
+            await withCheckedContinuation { continuation in
+                DispatchQueue.main.async { continuation.resume() }
+            }
+        }
+        await notify()
+        XCTAssertEqual(failures, 0)
+        engine.stop()
+        await notify()
+        XCTAssertEqual(failures, 1)
+        observer.cancel()
+        await notify()
+        XCTAssertEqual(failures, 1)
+    }
+
     func testNativeModelStreamsAndEndsATurnThenRestartsForManualSubmission() throws {
         let runtime = try makeRuntime()
         let samples = try russianSpeech()

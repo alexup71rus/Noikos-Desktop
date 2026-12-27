@@ -1,11 +1,14 @@
 import AVFoundation
+import Combine
 import Speech
 
 /// Apple Speech remains on-device. Live waits for a pause; push-to-talk waits for explicit release.
 @MainActor
 final class SystemSpeechInput: DialogueInput {
+    var microphoneUID = ""
     private let dictating: Bool
     private var engine: AVAudioEngine?
+    private var configurationObserver: AnyCancellable?
     private var task: SFSpeechRecognitionTask?
     private var request: SFSpeechAudioBufferRecognitionRequest?
     private var recognizer: SFSpeechRecognizer?
@@ -43,6 +46,7 @@ final class SystemSpeechInput: DialogueInput {
         request.addsPunctuation = true
         self.request = request
         let engine = AVAudioEngine()
+        try VoiceMicrophone.configure(engine, uid: microphoneUID)
         let input = engine.inputNode
         let format = input.outputFormat(forBus: 0)
         guard format.sampleRate > 0, format.channelCount > 0 else { throw SuperGemError("Микрофон недоступен.") }
@@ -54,8 +58,13 @@ final class SystemSpeechInput: DialogueInput {
                 if self.automatic && value > 0.095 && !self.latest.isEmpty { self.schedulePause() }
             }
         }
+        configurationObserver = VoiceMicrophone.observeInterruption(of: engine) { [weak self] message in
+            guard let self, self.id == current, !self.finishing else { return }
+            self.deliver(.failure(message))
+        }
         engine.prepare()
-        try engine.start()
+        do { try engine.start() }
+        catch { stop(); throw error }
         task = recognizer.recognitionTask(with: request) { [weak self] result, error in
             let text = result?.bestTranscription.formattedString
             let final = result?.isFinal == true
@@ -125,6 +134,7 @@ final class SystemSpeechInput: DialogueInput {
     }
 
     private func stopCapture() {
+        configurationObserver = nil
         engine?.stop()
         engine?.inputNode.removeTap(onBus: 0)
         engine = nil

@@ -10,6 +10,7 @@ struct LiveCharacterAnimation {
     private var weights = SIMD3<Float>.zero
     private var gaze = SIMD2<Float>.zero
     private var mouth: Float = 0
+    private var physicsWasActive = false
 
     init(character: LiveCharacter) {
         self.character = character
@@ -17,7 +18,8 @@ struct LiveCharacterAnimation {
     }
 
     mutating func parameters(delta: Double, phase: CompanionPhase, level: Double,
-                             cursor: SIMD2<Float>, reduceMotion: Bool, animateIdle: Bool = true) -> [String: Float] {
+                             cursor: SIMD2<Float>, reduceMotion: Bool, animateIdle: Bool = true,
+                             physicsStrength: Float = 1) -> [String: Float] {
         let step = min(0.085, max(0, delta.isFinite ? delta : 0))
         time += step
         if phase != previousPhase {
@@ -83,7 +85,15 @@ struct LiveCharacterAnimation {
                 pose[id] = baseline + (range.upperBound - baseline) * mouth
             }
         }
-        if !reduceMotion { physics?.apply(delta: step, parameters: &pose, ranges: rig.ranges) }
+        if let physics {
+            let active = !reduceMotion && physicsStrength.isFinite && physicsStrength > 0
+            if active {
+                physics.apply(delta: step, parameters: &pose, ranges: rig.ranges, strength: physicsStrength)
+            } else if physicsWasActive {
+                physics.reset()
+            }
+            physicsWasActive = active
+        }
         return pose
     }
 

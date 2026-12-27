@@ -171,13 +171,16 @@ final class ApplicationController: NSObject, NSApplicationDelegate, ObservableOb
             .sink { [weak self, weak chat] _ in
                 if self?.dialogue.active == false, chat?.items.last?.problem == nil { self?.companion.react() }
             }.store(in: &panelObservers)
-        chat.$busy.combineLatest(chat.$approval, dialogue.$stage, voice.$listening)
+        let voiceStatus = dialogue.$stage.combineLatest(dialogue.$shortcutError)
+        chat.$busy.combineLatest(chat.$approval, voiceStatus, voice.$listening)
             .receive(on: DispatchQueue.main)
-            .sink { [weak self] busy, approval, stage, dictating in
+            .sink { [weak self] busy, approval, status, dictating in
                 guard let self, let button = self.statusItem.button else { return }
+                let (stage, shortcutError) = status
                 let state: (String?, String)
                 if approval != nil { state = ("questionmark.circle.fill", "SuperGem ждёт подтверждения") }
                 else if dictating { state = ("mic.fill", "Диктовка") }
+                else if let shortcutError, stage == .off, !busy { state = ("mic.slash.fill", shortcutError) }
                 else {
                     state = switch stage {
                     case .listening: (self.dialogue.symbol, self.dialogue.usesGPTLive ? "GPT Live · Слушаю" : "Слушаю")
@@ -516,6 +519,7 @@ final class ApplicationController: NSObject, NSApplicationDelegate, ObservableOb
         workspace.chat.stop()
         workspace.hub.mcp.shutdown()
         Task {
+            await workspace.engine.shutdown()
             await voices.stopSynthesis()
             await workspace.chat.saveForBackground()
             sender.reply(toApplicationShouldTerminate: true)

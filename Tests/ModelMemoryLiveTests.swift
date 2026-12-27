@@ -91,7 +91,13 @@ final class ModelMemoryLiveTests: XCTestCase {
         XCTAssertEqual(computeChangeLoads, 4)
         XCTAssertGreaterThan(device.currentAllocatedSize, cpuAllocatedBytes)
         XCTAssertEqual(chat.items.count, 2)
+        let target = try XCTUnwrap(memory.target)
         await chat.saveForBackground()
-        await engine.unload()
+        await workspace.engine.shutdown()
+        try await fixture.wait { !memory.isLoaded && !memory.isLoading }
+
+        await engine.preload(target)
+        let shutdownLoads = await engine.weightLoadCount
+        XCTAssertEqual(shutdownLoads, computeChangeLoads)
     }
 }

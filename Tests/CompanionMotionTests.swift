@@ -93,14 +93,14 @@ final class CompanionMotionTests: XCTestCase {
 
     @MainActor func testTallCharacterCanLeaveOnlyHeadVisibleAndResize() throws {
         let screen = CGRect(x: 0, y: 0, width: 900, height: 620)
-        let original = CGRect(x: 130, y: -440, width: 280, height: 560)
+        let original = CGRect(x: 130, y: -680, width: 400, height: 800)
         let placement = try XCTUnwrap(DesktopCompanion.placement(of: original, on: screen))
         XCTAssertTrue(screen.contains(placement.anchor))
-        for height in [560.0, 330, 98] {
+        for height in [800.0, 560, 330, 98] {
             let frame = DesktopCompanion.frame(in: screen, anchor: placement.anchor, height: height,
                                               aspect: 0.5, offset: placement.offset)
             XCTAssertTrue(frame.intersects(screen))
-            if height == 560 { XCTAssertEqual(frame, original) }
+            if height == 800 { XCTAssertEqual(frame, original) }
             let caption = CompanionSubtitles.Placement.fit(companion: frame, visible: screen, requiredHeight: 120)
             XCTAssertTrue(screen.contains(caption.frame))
             XCTAssertGreaterThanOrEqual(caption.frame.minY, frame.maxY)
@@ -134,9 +134,61 @@ final class CompanionMotionTests: XCTestCase {
         restored.restore()
         defer { restored.dismiss() }
         XCTAssertEqual(try panel().frame.origin, origin)
+        try panel().orderOut(nil)
         restored.resetPosition()
         XCTAssertTrue(screen.visibleFrame.contains(try panel().frame))
         XCTAssertNil(data.defaults.object(forKey: "companion.positionOffset"))
+    }
+
+    @MainActor func testLivePanelPresentsPixelsOnRestoreAndReshow() async throws {
+        guard ProcessInfo.processInfo.environment["SUPERGEM_TEST_PANEL"] == "1" else {
+            throw XCTSkip("Set SUPERGEM_TEST_PANEL=1 to capture the test panel in a Mac desktop session")
+        }
+        _ = NSApplication.shared
+        let data = try ChatFixture()
+        defer { data.close() }
+        data.defaults.set(DesktopCompanion.arch, forKey: "companion.selection")
+        data.defaults.set(800, forKey: "companion.height.live")
+        data.defaults.set(true, forKey: "companion.enabled")
+        let model = DesktopCompanion(defaults: data.defaults)
+        defer { model.dismiss() }
+        model.clickThrough = true
+        model.frameRate = .film
+        model.opacity = 0.005 // Leave one alpha step for the compositor without flashing the window.
+
+        // A visible panel and successful Metal commands alone can still produce a blank window.
+        func checkImage() async throws {
+            try await Task.sleep(for: .milliseconds(500))
+            let panel = try XCTUnwrap(NSApp.windows.first {
+                $0.isVisible && $0.accessibilityLabel() == "Персонаж SuperGem"
+            })
+            XCTAssertEqual(panel.frame.height, 800)
+            XCTAssertNotNil(model.character)
+            let file = data.root.appending(path: UUID().uuidString + ".png")
+            let capture = Process()
+            capture.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture")
+            capture.arguments = ["-x", "-o", "-l\(panel.windowNumber)", file.path]
+            try capture.run()
+            capture.waitUntilExit()
+            XCTAssertEqual(capture.terminationStatus, 0)
+            let bitmap = try XCTUnwrap(NSBitmapImageRep(data: Data(contentsOf: file)))
+            var visible = 0
+            for y in 0..<100 {
+                for x in 0..<40 {
+                    let color = bitmap.colorAt(x: x * bitmap.pixelsWide / 40, y: y * bitmap.pixelsHigh / 100)
+                    if let color, color.alphaComponent > 0 { visible += 1 }
+                }
+            }
+            XCTAssertGreaterThan(visible, 400)
+            XCTAssertLessThan(visible, 3000)
+        }
+        model.restore()
+        try await checkImage()
+        model.enabled = false
+        model.enabled = true
+        try await checkImage()
+        model.resetPosition()
+        try await checkImage()
     }
 
     func testSubtitleKeepsRequestedHeightAndDoesNotFlipNearThreshold() {

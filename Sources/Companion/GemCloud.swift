@@ -23,9 +23,11 @@ struct GemCloud: View {
     var animateIdle = true
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var motion = GemCloudMotion()
+    @State private var settled = true
 
     var body: some View {
-        let paused = reduceMotion || (phase == .idle && !animateIdle && pointer == nil)
+        let resting = phase == .idle && !animateIdle && pointer == nil
+        let paused = reduceMotion || (resting && settled)
         TimelineView(.animation(minimumInterval: frameRate.interval, paused: paused)) { _ in
             let pose = paused ? CloudPose(phase: phase) : motion.advance(
                 time: ProcessInfo.processInfo.systemUptime, phase: phase, level: level, pointer: pointer?() ?? .neutral)
@@ -36,6 +38,12 @@ struct GemCloud: View {
                 context.translateBy(x: -105, y: -92)
                 paint(&context, pose: pose)
             }
+        }
+        .task(id: resting) {
+            if resting && !settled {
+                do { try await Task.sleep(for: .seconds(1)) } catch { return }
+            }
+            settled = resting
         }
         .onChange(of: paused) { motion.reset() }
         .accessibilityLabel("Облако SuperGem")
@@ -49,9 +57,10 @@ struct GemCloud: View {
     private let lilac = Color(red: 0.83, green: 0.76, blue: 1)
 
     private func paint(_ c: inout GraphicsContext, pose: CloudPose) {
-        let t = animateIdle || phase != .idle ? pose.elapsed : 0
+        let t = pose.elapsed
         let gaze = pose.pointer
-        let stillness = 1 - pose.attention * 0.50 - pose.ready * 0.22 - pose.listening * 0.25
+        let movement = animateIdle ? 1 : pose.attention + pose.ready + pose.listening + pose.thinking + pose.speaking + pose.happy
+        let stillness = movement * (1 - pose.attention * 0.50 - pose.ready * 0.22 - pose.listening * 0.25)
         let wave = sin(t * 2.1) * stillness
         let pulse = pose.speaking * pose.sound
         let lift = wave * 3.5 - pose.happy * (2.7 + wave) - pose.listening * pose.sound * 3
@@ -86,7 +95,7 @@ struct GemCloud: View {
                          y: -6 - pose.thinking * 6 - pose.attention * 3.7 - (1 - pose.thinking) * wave * 1.2 + gaze.y * 6)
         let blinkCycle = t.truncatingRemainder(dividingBy: 10.7)
         let blinkTime = min(abs(blinkCycle - 3.25), abs(blinkCycle - 7.85))
-        let blink = 0.07 + 0.93 * CloudPointer.smoothstep(blinkTime * 7)
+        let blink = 1 - 0.93 * movement * (1 - CloudPointer.smoothstep(blinkTime * 7))
         let shine = CloudPointer.smoothstep((blink - 0.55) / 0.35)
         for side in [-1.0, 1.0] {
             let x = 105 + side * 17

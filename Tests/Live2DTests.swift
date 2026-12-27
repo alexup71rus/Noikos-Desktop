@@ -12,6 +12,7 @@ final class Live2DTests: XCTestCase {
         XCTAssertEqual(character.name, "Arch-chan")
         XCTAssertGreaterThan(character.aspect, 0)
         XCTAssertNotNil(character.happyMotion)
+        XCTAssertTrue(character.hasPhysics)
         XCTAssertNotNil(character.makePhysics())
         XCTAssertFalse(character.blinkIDs.isEmpty)
         XCTAssertFalse(character.lipSyncIDs.isEmpty)
@@ -62,6 +63,80 @@ final class Live2DTests: XCTestCase {
         XCTAssertLessThan(blinking[eye, default: 1], eyeDefault * 0.2)
         let quietSpeech = first.parameters(delta: 0.05, phase: .speaking, level: .nan, cursor: .zero, reduceMotion: false)
         XCTAssertLessThan(quietSpeech[lip, default: 1], speech[lip, default: 0])
+    }
+
+    func testPhysicsStrengthScalesTheSimulatedChangeAndClampsOutput() throws {
+        let fixture = Data("""
+        {
+          "Version": 3,
+          "PhysicsSettings": [{
+            "Input": [{
+              "Source": {"Target": "Parameter", "Id": "Drive"},
+              "Weight": 100, "Type": "X", "Reflect": false
+            }],
+            "Output": [{
+              "Destination": {"Target": "Parameter", "Id": "Result"},
+              "VertexIndex": 1, "Scale": 1, "Weight": 100,
+              "Type": "Angle", "Reflect": false
+            }],
+            "Vertices": [
+              {"Position": {"X": 0, "Y": 0}, "Mobility": 1, "Delay": 1, "Acceleration": 1, "Radius": 0},
+              {"Position": {"X": 0, "Y": 8}, "Mobility": 0.9, "Delay": 1, "Acceleration": 1, "Radius": 8}
+            ],
+            "Normalization": {
+              "Position": {"Minimum": -10, "Default": 0, "Maximum": 10},
+              "Angle": {"Minimum": -30, "Default": 0, "Maximum": 30}
+            }
+          }]
+        }
+        """.utf8)
+        let physics = try PuppetPhysics(data: fixture, defaults: ["Drive": 0, "Result": 0])
+        let start: Float = 0.25
+        func result(at strength: Float, limits: ClosedRange<Float> = -4...4) throws -> Float {
+            var pose: [String: Float] = ["Drive": 1, "Result": start]
+            physics.copy().apply(delta: 1 / 60, parameters: &pose, ranges: ["Drive": -1...1, "Result": limits],
+                                 strength: strength)
+            return try XCTUnwrap(pose["Result"])
+        }
+
+        let normal = try result(at: 1)
+        XCTAssertLessThan(normal, -0.05)
+        XCTAssertEqual(try result(at: 0), start)
+        XCTAssertEqual(try result(at: -1), start)
+        XCTAssertEqual(try result(at: .nan), start)
+        XCTAssertEqual(try result(at: 0.5), start + (normal - start) * 0.5, accuracy: 0.00001)
+        let doubled = try result(at: 2)
+        XCTAssertEqual(doubled, start + (normal - start) * 2, accuracy: 0.00001)
+        XCTAssertEqual(try result(at: 3), doubled)
+        XCTAssertEqual(try result(at: 2, limits: -0.3...1), -0.3, accuracy: 0.00001)
+    }
+
+    @MainActor
+    func testAnimationDisablingPhysicsResetsOnlyItsOwnSimulation() async throws {
+        let character = try LiveCharacter(url: LiveCharacter.bundledURL)
+        var first = LiveCharacterAnimation(character: character)
+        var second = LiveCharacterAnimation(character: character)
+        var uninterrupted = LiveCharacterAnimation(character: character)
+
+        func step(_ animation: inout LiveCharacterAnimation, strength: Float) -> [String: Float] {
+            animation.parameters(delta: 1 / 30, phase: .idle, level: 0, cursor: SIMD2(1, 0.5),
+                                 reduceMotion: false, physicsStrength: strength)
+        }
+
+        for _ in 0..<20 {
+            XCTAssertEqual(step(&first, strength: 1), step(&uninterrupted, strength: 1))
+            _ = step(&second, strength: 0)
+        }
+
+        let switchedOff = step(&first, strength: 0)
+        XCTAssertEqual(switchedOff, step(&second, strength: 0))
+        XCTAssertNotEqual(switchedOff, step(&uninterrupted, strength: 1))
+        XCTAssertEqual(step(&first, strength: 0), step(&second, strength: 0))
+        _ = step(&uninterrupted, strength: 1)
+
+        let restarted = step(&first, strength: 1)
+        XCTAssertEqual(restarted, step(&second, strength: 1))
+        XCTAssertNotEqual(restarted, step(&uninterrupted, strength: 1))
     }
 
     @MainActor

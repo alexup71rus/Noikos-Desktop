@@ -68,6 +68,8 @@ struct VoicePreferences: View {
                             .buttonStyle(AccentLinkStyle()).lineLimit(1).truncationMode(.middle).disabled(dialogue.active)
                     }
                 }
+                MicrophonePicker(selection: $dialogue.microphoneUID, dictation: app.voice)
+                    .disabled(dialogue.active)
                 if dialogue.active {
                     HStack {
                         Text("Идёт разговор").foregroundStyle(.secondary)
@@ -296,6 +298,36 @@ struct VoicePreferences: View {
             do { selectVoice(try await library.importModel(from: url).id) }
             catch { dialogue.previewError = error.localizedDescription }
         }
+    }
+}
+
+private struct MicrophonePicker: View {
+    @Binding var selection: String
+    @ObservedObject var dictation: VoiceInput
+    @State private var devices: [VoiceMicrophone] = []
+
+    var body: some View {
+        Picker("Микрофон", selection: $selection) {
+            Text("Системный").tag("")
+            if !devices.isEmpty { Divider() }
+            ForEach(devices) { device in
+                Text(device.name).tag(device.id)
+            }
+            if !selection.isEmpty && !devices.contains(where: { $0.id == selection }) {
+                Text("Микрофон недоступен").tag(selection)
+            }
+        }
+        .lineLimit(1)
+        .disabled(dictation.listening)
+        .accessibilityIdentifier("VoiceMicrophone")
+        .help("Для диктовки и разговора. Вывод звука остаётся системным.")
+        .onAppear { devices = VoiceMicrophone.available() }
+        .onReceive(NotificationCenter.default.publisher(for: AVCaptureDevice.wasConnectedNotification)
+            .merge(with: NotificationCenter.default.publisher(for: AVCaptureDevice.wasDisconnectedNotification))
+            .merge(with: NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification))
+            .receive(on: DispatchQueue.main)) { _ in
+                devices = VoiceMicrophone.available()
+            }
     }
 }
 

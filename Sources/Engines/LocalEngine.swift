@@ -26,6 +26,7 @@ actor LocalEngine: ModelWeightManaging {
             ?? ggml_backend_dev_by_type(GGML_BACKEND_DEVICE_TYPE_IGPU)
     }()
     private var loaded: Model?
+    private nonisolated let shutdownFlag = CancellationFlag()
     private nonisolated let events = AsyncStream<WeightState>.makeStream(bufferingPolicy: .bufferingNewest(1))
     nonisolated var weightStates: AsyncStream<WeightState> { events.stream }
     private var idleTimeout: Duration? = .seconds(ModelMemory.defaultMinutes * 60)
@@ -49,7 +50,7 @@ actor LocalEngine: ModelWeightManaging {
         file: URL, family: ModelFamily, messages: [Turn], tools: [ToolSpec], thinking: Bool,
         forceTool: Bool = false, options: LocalOptions = .init(), onText: @escaping @Sendable (String) -> Void
     ) async throws -> Reply {
-        let cancellation = CancellationFlag()
+        let cancellation = CancellationFlag(parent: shutdownFlag)
         return try await withTaskCancellationHandler {
             try cancellation.check()
             idleUnload?.cancel()
@@ -64,9 +65,9 @@ actor LocalEngine: ModelWeightManaging {
 
     // Load only the GGUF weights. KV, LoRA and the image encoder depend on the actual request.
     func preload(_ target: WeightTarget) async {
-        let cancellation = CancellationFlag()
+        let cancellation = CancellationFlag(parent: shutdownFlag)
         await withTaskCancellationHandler {
-            guard !Task.isCancelled else { return }
+            guard !Task.isCancelled, !cancellation.isCancelled else { return }
             idleUnload?.cancel()
             defer { finishUse() }
             do {
@@ -81,6 +82,16 @@ actor LocalEngine: ModelWeightManaging {
 
     func unload() {
         guard !Task.isCancelled else { return }
+        releaseWeights()
+    }
+
+    nonisolated func shutdown() async {
+        // Signal native callbacks before waiting for the actor that owns the model.
+        shutdownFlag.cancel()
+        await releaseWeights()
+    }
+
+    private func releaseWeights() {
         idleUnload?.cancel()
         idleUnload = nil
         lastUse = nil
@@ -696,10 +707,13 @@ private final class DecodeContext {
 }
 
 private final class CancellationFlag: @unchecked Sendable {
+    private let parent: CancellationFlag?
     private var cancelled = false
     private let lock = NSLock()
 
-    var isCancelled: Bool { lock.withLock { cancelled } }
+    init(parent: CancellationFlag? = nil) { self.parent = parent }
+
+    var isCancelled: Bool { parent?.isCancelled == true || lock.withLock { cancelled } }
     func cancel() { lock.withLock { cancelled = true } }
 
     func check() throws {

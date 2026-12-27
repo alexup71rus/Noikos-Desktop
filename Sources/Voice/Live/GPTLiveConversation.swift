@@ -9,6 +9,7 @@ enum LiveConversationEvent {
 
 @MainActor
 protocol LiveConversation: AnyObject {
+    var microphoneUID: String { get set }
     func start(key: String, voice: String, language: String, role: String, onEvent: @escaping (LiveConversationEvent) -> Void) async throws
     func startPushToTalk(key: String, voice: String, language: String, role: String, onEvent: @escaping (LiveConversationEvent) -> Void) async throws
     func finishInput()
@@ -20,6 +21,7 @@ protocol LiveConversation: AnyObject {
 /// text history, local attachments, application tools, or the user's pending draft.
 @MainActor
 final class GPTLiveConversation: LiveConversation {
+    var microphoneUID = ""
     private let makeSocket: @MainActor () -> any GPTLiveSocketSession
     private let makeAudio: @MainActor () -> any GPTLiveAudioSession
     private var socket: (any GPTLiveSocketSession)?
@@ -50,6 +52,7 @@ final class GPTLiveConversation: LiveConversation {
         try Task.checkCancellation()
         let socket = makeSocket()
         let audio = makeAudio()
+        audio.microphoneUID = microphoneUID
         self.socket = socket
         self.audio = audio
         self.onEvent = onEvent

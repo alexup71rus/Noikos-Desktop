@@ -125,6 +125,7 @@ final class PuppetPhysics {
     private struct Chain {
         let setting: Setting
         let links: [Link]
+        let rest: [Vector]
         var positions: [Vector]
         var velocities: [Vector]
 
@@ -135,6 +136,7 @@ final class PuppetPhysics {
             for link in links {
                 positions.append(positions[positions.count - 1] + link.direction * link.length)
             }
+            rest = positions
             self.positions = positions
             velocities = Array(repeating: .zero, count: positions.count)
         }
@@ -155,12 +157,19 @@ final class PuppetPhysics {
                 velocities[index + 1] = (position - previous) * (exp(-link.drag * delta) / delta)
             }
         }
+
+        mutating func reset() {
+            positions = rest
+            velocities = Array(repeating: .zero, count: rest.count)
+        }
     }
 
     private let defaults: [String: Float]
     private let gravity: Vector
     private let wind: Vector
     private var chains: [Chain]
+    private let outputIDs: Set<String>
+    var hasOutputs: Bool { !outputIDs.isEmpty }
 
     init(data: Data, defaults: [String: Float]) throws {
         let decoder = JSONDecoder()
@@ -177,6 +186,13 @@ final class PuppetPhysics {
         wind = document.meta?.effectiveForces?.wind.vector ?? .zero
         let usable = document.physicsSettings.filter { $0.vertices.count > 1 && !$0.output.isEmpty }
         chains = usable.map(Chain.init)
+        outputIDs = Set(usable.flatMap { setting in
+            setting.output.filter {
+                $0.destination.target == "Parameter" && $0.type != .unsupported && $0.weight > 0
+                    && $0.vertexIndex > 0 && $0.vertexIndex < setting.vertices.count
+                    && defaults[$0.destination.id] != nil
+            }.map { $0.destination.id }
+        })
     }
 
     private init(copy: PuppetPhysics) {
@@ -184,13 +200,17 @@ final class PuppetPhysics {
         gravity = copy.gravity
         wind = copy.wind
         chains = copy.chains
+        outputIDs = copy.outputIDs
     }
 
     func copy() -> PuppetPhysics { PuppetPhysics(copy: self) }
 
     /// The caller supplies parameter values composed for this frame, before physics.
-    func apply(delta: Double, parameters: inout [String: Float], ranges: [String: ClosedRange<Float>]) {
-        guard delta.isFinite, delta >= 0.000001 else { return }
+    func apply(delta: Double, parameters: inout [String: Float], ranges: [String: ClosedRange<Float>],
+               strength: Float = 1) {
+        guard delta.isFinite, delta >= 0.000001, strength.isFinite, strength > 0 else { return }
+        let strength = min(2, strength)
+        let base = strength == 1 ? [:] : parameters
         let duration = min(delta, 0.05)
         let steps = Int(ceil(duration * 120))
         let stepDuration = duration / Double(steps)
@@ -204,6 +224,23 @@ final class PuppetPhysics {
                 chains[index].step(anchor: position, tilt: input.tilt, gravity: gravity, wind: wind, delta: stepDuration)
             }
             writeOutputs(chains[index], parameters: &parameters, ranges: ranges)
+        }
+
+        // Several chains can share an output, so scale their combined effect once.
+        guard strength != 1 else { return }
+        for id in outputIDs {
+            guard let limits = ranges[id], limits.lowerBound.isFinite, limits.upperBound.isFinite,
+                  let value = parameters[id] else { continue }
+            let range = Double(limits.lowerBound)...Double(limits.upperBound)
+            let start = clamped(base[id], range: range) ?? baseline(id, range: range)
+            let scaled = start + (Double(value) - start) * Double(strength)
+            parameters[id] = Float(min(range.upperBound, max(range.lowerBound, scaled)))
+        }
+    }
+
+    func reset() {
+        for index in chains.indices {
+            chains[index].reset()
         }
     }
 

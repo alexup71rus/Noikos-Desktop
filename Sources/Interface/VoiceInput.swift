@@ -8,13 +8,14 @@ final class VoiceInput: ObservableObject {
     private let input = SystemSpeechInput(dictating: true)
     private var generation = UUID()
 
-    func toggle(in workspace: DesktopWorkspace, language: String = "ru") {
+    func toggle(in workspace: DesktopWorkspace, language: String = "ru", microphoneUID: String = "") {
         if listening { stop(); return }
         guard !workspace.blocked else { return }
         let session = workspace.chat
         let prefix = session.draft.isEmpty || session.draft.last?.isWhitespace == true ? session.draft : session.draft + " "
         let id = UUID()
         generation = id
+        input.microphoneUID = microphoneUID
         listening = true
         Task { [self, workspace] in
             guard generation == id else { return }

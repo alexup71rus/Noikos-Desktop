@@ -1,9 +1,11 @@
 import AVFoundation
+import CoreAudio
 import Foundation
 import os
 
 @MainActor
 protocol GPTLiveAudioSession: AnyObject {
+    var microphoneUID: String { get set }
     var hasAudiblePlayback: Bool { get }
     var hasPendingPlayback: Bool { get }
     func start(onInput: @escaping (GPTLiveCapture.Chunk) -> Void, onLevel: @escaping (Double, Bool) -> Void,
@@ -23,14 +25,18 @@ extension GPTLiveAudioSession {
 
 @MainActor
 final class GPTLiveAudio: GPTLiveAudioSession {
+    var microphoneUID = ""
     private static let playbackRouteChanged = "Аудиовыход изменился. Запустите образец голоса снова."
     private var engine: AVAudioEngine?
+    private var separateInput: AVAudioEngine?
     private var player: AVAudioPlayerNode?
     private var playbackFormat: AVAudioFormat?
-    private var configurationObserver: NSObjectProtocol?
+    private var configurationObservers: [NSObjectProtocol] = []
     private var sessionID: UUID?
     private var graphID = UUID()
     private var playbackID = UUID()
+    private var bluetoothOutput: AudioDeviceID?
+    private var outputObserver: AudioObjectPropertyListenerBlock?
     private var captureRequested = false
     private var playbackOnly = false
     private var suppressEcho = false
@@ -40,8 +46,6 @@ final class GPTLiveAudio: GPTLiveAudioSession {
     private var onError: ((String) -> Void)?
 
     private var pending = GPTLivePCMQueue()
-    private var queuedFrames = 0
-    private var queuedAudibleFrames = 0
     private var inputPump: Task<Void, Never>?
     private var flush: Task<Void, Never>?
     private var drain: Task<Void, Never>?
@@ -55,8 +59,27 @@ final class GPTLiveAudio: GPTLiveAudioSession {
         self.requestAccess = requestAccess
     }
 
-    var hasAudiblePlayback: Bool { queuedAudibleFrames > 0 || pending.hasAudibleSamples }
-    var hasPendingPlayback: Bool { queuedFrames > 0 || pending.frameCount > 0 }
+    var hasAudiblePlayback: Bool { pending.hasAudibleSamples }
+    var hasPendingPlayback: Bool { pending.frameCount > 0 }
+
+    private static let defaultOutput = AudioObjectPropertyAddress(
+        mSelector: kAudioHardwarePropertyDefaultOutputDevice, mScope: kAudioObjectPropertyScopeGlobal,
+        mElement: kAudioObjectPropertyElementMain
+    )
+
+    private static var currentOutput: AudioDeviceID? {
+        var address = defaultOutput
+        var device = AudioDeviceID(kAudioObjectUnknown)
+        var size = UInt32(MemoryLayout<AudioDeviceID>.size)
+        guard AudioObjectGetPropertyData(AudioObjectID(kAudioObjectSystemObject), &address, 0, nil, &size, &device) == noErr,
+              device != kAudioObjectUnknown else { return nil }
+        return device
+    }
+
+    private var outputIsAllowed: Bool { bluetoothOutput == nil || bluetoothOutput == Self.currentOutput }
+    private var outputError: String {
+        playbackOnly ? Self.playbackRouteChanged : "Аудиовыход изменился. Запустите разговор GPT Live снова."
+    }
 
     func start(onInput: @escaping (GPTLiveCapture.Chunk) -> Void, onLevel: @escaping (Double, Bool) -> Void,
                onError: @escaping (String) -> Void) async throws {
@@ -74,6 +97,7 @@ final class GPTLiveAudio: GPTLiveAudioSession {
             self.onInput = onInput
             self.onLevel = onLevel
             self.onError = onError
+            bluetoothOutput = VoiceAudioRoute.current.outputIsBluetooth ? Self.currentOutput : nil
             try openGraph(capturing: true)
         } catch {
             if sessionID == id { stop() }
@@ -98,6 +122,7 @@ final class GPTLiveAudio: GPTLiveAudioSession {
         stop()
         sessionID = UUID()
         playbackOnly = true
+        bluetoothOutput = VoiceAudioRoute.current.outputIsBluetooth ? Self.currentOutput : nil
         self.onError = onError
         do {
             try openPlayback()
@@ -109,14 +134,15 @@ final class GPTLiveAudio: GPTLiveAudioSession {
 
     func play(_ pcm: Data) {
         guard player != nil, !pcm.isEmpty else { return }
+        guard outputIsAllowed else { fail(outputError); return }
         // Keep the playback backlog bounded even if the server gets far ahead.
-        guard pcm.count <= (GPTLivePCMQueue.sampleRate * 90 - queuedFrames) * 2 - pending.byteCount else {
+        guard pcm.count <= GPTLivePCMQueue.sampleRate * 90 * 2 - pending.byteCount else {
             fail("Очередь воспроизведения GPT Live переполнена.")
             return
         }
         pending.append(pcm)
-        guard pending.frameCount > 0 else { return }
-        if queuedFrames > 0 || pending.frameCount >= GPTLivePCMQueue.sampleRate * 60 / 1000 {
+        guard pending.unscheduledFrames > 0 else { return }
+        if pending.scheduledFrames > 0 || pending.unscheduledFrames >= GPTLivePCMQueue.sampleRate * 60 / 1000 {
             schedulePending()
         } else if flush == nil {
             // Let a few network chunks arrive before starting an empty player.
@@ -138,6 +164,7 @@ final class GPTLiveAudio: GPTLiveAudioSession {
         sessionID = nil
         captureRequested = false
         playbackOnly = false
+        bluetoothOutput = nil
         onInput = nil
         onLevel = nil
         onError = nil
@@ -146,19 +173,24 @@ final class GPTLiveAudio: GPTLiveAudioSession {
     }
 
     private func openGraph(capturing: Bool) throws {
+        guard outputIsAllowed else { throw GPTLiveAudioError(outputError) }
         let route = capturing ? VoiceAudioRoute.current : nil
-        if route?.preferVoiceProcessing == true {
+        // VoiceProcessingIO aggregates the default pair and may override an explicit input.
+        if microphoneUID.isEmpty && route?.preferVoiceProcessing == true {
             do {
                 try buildGraph(capturing: true, processVoice: true)
                 return
             } catch {
                 // A failed VPIO graph cannot be converted into a normal I/O graph in place.
-                closeGraph()
+                closeGraph(preservingPlayback: true)
             }
         }
         do {
             try buildGraph(capturing: capturing, processVoice: false)
-            suppressEcho = capturing && route?.headset != true
+            suppressEcho = capturing && route?.outputIsBluetooth != true
+        } catch let error as VoiceMicrophone.Failure {
+            closeGraph()
+            throw error
         } catch {
             closeGraph()
             throw GPTLiveAudioError(capturing
@@ -169,11 +201,15 @@ final class GPTLiveAudio: GPTLiveAudioSession {
 
     private func buildGraph(capturing: Bool, processVoice: Bool) throws {
         let engine = AVAudioEngine()
+        // An explicit CurrentDevice also moves the output of the same I/O unit.
+        // Keep playback on the system output, including when the mic is built in.
+        let inputEngine = capturing && !microphoneUID.isEmpty ? AVAudioEngine() : engine
+        if capturing { try VoiceMicrophone.configure(inputEngine, uid: microphoneUID) }
         guard let playbackFormat = AVAudioFormat(standardFormatWithSampleRate: Double(GPTLivePCMQueue.sampleRate),
                                                  channels: 1) else {
             throw GPTLiveAudioError("Не удалось подготовить аудиовыход GPT Live.")
         }
-        let captureQueue = try capturing ? openInput(on: engine, processVoice: processVoice) : nil
+        let captureQueue = try capturing ? openInput(on: inputEngine, processVoice: processVoice) : nil
         let player = AVAudioPlayerNode()
         engine.attach(player)
         engine.connect(player, to: engine.mainMixerNode, format: playbackFormat)
@@ -187,20 +223,38 @@ final class GPTLiveAudio: GPTLiveAudioSession {
             }
         }
         self.engine = engine
+        separateInput = inputEngine === engine ? nil : inputEngine
         self.player = player
         self.playbackFormat = playbackFormat
         self.captureQueue = captureQueue
+        configurationObservers = [engine, separateInput].compactMap { $0 }.map { source in
+            NotificationCenter.default.addObserver(
+                forName: .AVAudioEngineConfigurationChange, object: source, queue: nil
+            ) { [weak self] _ in
+                DispatchQueue.main.async { [weak self] in
+                    guard self?.graphID == graph else { return }
+                    self?.reopenGraph()
+                }
+            }
+        }
+        let outputObserver: AudioObjectPropertyListenerBlock = { [weak self] _, _ in
+            DispatchQueue.main.async { [weak self] in
+                guard let self, self.graphID == graph, !self.outputIsAllowed else { return }
+                self.fail(self.outputError)
+            }
+        }
+        var outputProperty = Self.defaultOutput
+        if AudioObjectAddPropertyListenerBlock(AudioObjectID(kAudioObjectSystemObject), &outputProperty,
+                                               DispatchQueue.main, outputObserver) == noErr {
+            self.outputObserver = outputObserver
+        }
+        if let separateInput {
+            separateInput.prepare()
+            try separateInput.start()
+        }
         engine.prepare()
         try engine.start()
         if let captureQueue { startInputPump(captureQueue, graph: graph) }
-        configurationObserver = NotificationCenter.default.addObserver(
-            forName: .AVAudioEngineConfigurationChange, object: engine, queue: nil
-        ) { [weak self] _ in
-            DispatchQueue.main.async { [weak self] in
-                guard self?.graphID == graph else { return }
-                self?.reopenGraph()
-            }
-        }
     }
 
     private func openInput(on engine: AVAudioEngine, processVoice: Bool) throws -> GPTLiveCaptureQueue {
@@ -248,37 +302,41 @@ final class GPTLiveAudio: GPTLiveAudioSession {
     }
 
     private func reopenGraph() {
-        guard let id = sessionID, let engine, !engine.isRunning else { return }
-        if playbackOnly && hasPendingPlayback {
-            fail(Self.playbackRouteChanged)
-            return
-        }
-        let capturing = captureQueue != nil
-        closeGraph()
+        guard let id = sessionID, let engine, !engine.isRunning || separateInput?.isRunning == false else { return }
+        guard outputIsAllowed, !playbackOnly || !hasPendingPlayback else { fail(outputError); return }
+        let capturing = captureRequested
+        closeGraph(preservingPlayback: true)
         onLevel?(0, false)
         guard sessionID == id else { return }
         do {
             try openGraph(capturing: capturing)
+            schedulePending()
         } catch {
             fail("Не удалось переключить аудиоустройство GPT Live. " + error.localizedDescription)
         }
     }
 
-    private func closeGraph() {
+    private func closeGraph(preservingPlayback: Bool = false) {
         graphID = UUID()
         inputPump?.cancel()
         inputPump = nil
-        if let configurationObserver {
-            NotificationCenter.default.removeObserver(configurationObserver)
-            self.configurationObserver = nil
+        configurationObservers.forEach { NotificationCenter.default.removeObserver($0) }
+        configurationObservers.removeAll()
+        if let outputObserver {
+            var outputProperty = Self.defaultOutput
+            AudioObjectRemovePropertyListenerBlock(AudioObjectID(kAudioObjectSystemObject), &outputProperty,
+                                                   DispatchQueue.main, outputObserver)
+            self.outputObserver = nil
         }
-        resetPlayback()
+        resetPlayback(preservingPlayback: preservingPlayback)
+        separateInput?.stop()
         if let engine {
             engine.stop()
-            if captureQueue != nil { engine.inputNode.removeTap(onBus: 0) }
+            if captureQueue != nil { (separateInput ?? engine).inputNode.removeTap(onBus: 0) }
             player?.removeTap(onBus: 0)
         }
         engine = nil
+        separateInput = nil
         suppressEcho = false
         captureQueue = nil
         player = nil
@@ -305,39 +363,41 @@ final class GPTLiveAudio: GPTLiveAudioSession {
     private func schedulePending() {
         flush?.cancel()
         flush = nil
-        guard let player, let playbackFormat, pending.frameCount > 0 else { return }
-        let audible = captureQueue == nil && pending.hasAudibleSamples
-        guard let buffer = pending.takeBuffer(format: playbackFormat) else {
-            fail("Не удалось подготовить звук ответа GPT Live.")
-            return
-        }
-        drain?.cancel()
-        drain = nil
-        let frames = Int(buffer.frameLength)
-        queuedFrames += frames
-        if audible { queuedAudibleFrames += frames }
-        let id = playbackID
-        player.scheduleBuffer(buffer, completionCallbackType: .dataPlayedBack) { @Sendable [weak self] _ in
-            DispatchQueue.main.async { [weak self] in
-                guard self?.playbackID == id else { return }
-                self?.didPlay(frames: frames, audible: audible)
+        guard let player, let playbackFormat, engine?.isRunning == true else { return }
+        guard outputIsAllowed else { fail(outputError); return }
+        // Keep enough material queued for output latency without replaying a long
+        // passage if Core Audio stops before acknowledging scheduled buffers.
+        let chunk = GPTLivePCMQueue.sampleRate / 20
+        while pending.unscheduledFrames > 0 && pending.scheduledFrames < 6 * chunk {
+            guard let buffer = pending.schedule(format: playbackFormat, maxFrames: chunk) else {
+                fail("Не удалось подготовить звук ответа GPT Live.")
+                return
+            }
+            drain?.cancel()
+            drain = nil
+            let id = playbackID
+            let through = pending.scheduledThrough
+            player.scheduleBuffer(buffer, completionCallbackType: .dataPlayedBack) { @Sendable [weak self] _ in
+                DispatchQueue.main.async { [weak self] in
+                    guard self?.playbackID == id else { return }
+                    self?.didPlay(through: through)
+                }
             }
         }
-        if !player.isPlaying { player.play() }
+        if pending.scheduledFrames > 0, !player.isPlaying { player.play() }
     }
 
-    private func didPlay(frames: Int, audible: Bool) {
-        if playbackOnly && engine?.isRunning == false {
-            fail(Self.playbackRouteChanged)
-            return
-        }
-        queuedFrames -= frames
-        if audible { queuedAudibleFrames -= frames }
-        guard queuedFrames == 0 else { return }
+    private func didPlay(through frame: Int) {
+        // AVAudioPlayerNode also releases callbacks when a stopped graph
+        // discards buffers. Those samples have not necessarily reached output.
+        guard engine?.isRunning == true else { reopenGraph(); return }
+        pending.acknowledge(through: frame)
+        if pending.unscheduledFrames > 0 { schedulePending() }
+        guard pending.scheduledFrames == 0 else { return }
         drain = Task { [weak self] in
             // Avoid flickering out of the speaking state during a small network gap.
             try? await Task.sleep(for: .milliseconds(200))
-            guard !Task.isCancelled, let self, self.queuedFrames == 0 else { return }
+            guard !Task.isCancelled, let self, self.pending.scheduledFrames == 0 else { return }
             self.drain = nil
             if self.activity.isSpeaking {
                 self.activity = GPTLiveSpeechActivity()
@@ -347,15 +407,14 @@ final class GPTLiveAudio: GPTLiveAudioSession {
         }
     }
 
-    private func resetPlayback() {
+    private func resetPlayback(preservingPlayback: Bool = false) {
         playbackID = UUID()
         flush?.cancel()
         flush = nil
         drain?.cancel()
         drain = nil
-        pending = GPTLivePCMQueue()
-        queuedFrames = 0
-        queuedAudibleFrames = 0
+        if preservingPlayback { pending.rescheduleUnplayed() }
+        else { pending = GPTLivePCMQueue() }
         activity = GPTLiveSpeechActivity()
         meterResetAt = ProcessInfo.processInfo.systemUptime
         meter = 0
@@ -458,26 +517,39 @@ struct GPTLiveSpeechActivity {
 struct GPTLivePCMQueue {
     static let sampleRate = 24_000
     private var bytes = Data()
+    private var playedThrough = 0
+    private(set) var scheduledThrough = 0
     var byteCount: Int { bytes.count }
     var frameCount: Int { bytes.count / 2 }
+    var scheduledFrames: Int { scheduledThrough - playedThrough }
+    var unscheduledFrames: Int { frameCount - scheduledFrames }
 
     mutating func append(_ bytes: Data) { self.bytes.append(bytes) }
 
-    mutating func takeBuffer(format: AVAudioFormat) -> AVAudioPCMBuffer? {
-        let frames = frameCount
+    mutating func schedule(format: AVAudioFormat, maxFrames: Int) -> AVAudioPCMBuffer? {
+        let frames = min(unscheduledFrames, maxFrames)
         guard frames > 0, let output = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(frames)),
               let channel = output.floatChannelData?[0] else { return nil }
+        let offset = scheduledFrames
         bytes.withUnsafeBytes { raw in
             for index in 0..<frames {
-                let sample = raw.loadUnaligned(fromByteOffset: index * 2, as: Int16.self)
+                let sample = raw.loadUnaligned(fromByteOffset: (offset + index) * 2, as: Int16.self)
                 channel[index] = Float(Int16(littleEndian: sample)) / 32768
             }
         }
         output.frameLength = AVAudioFrameCount(frames)
-        // Preserve a sample split across two chunks.
-        bytes = bytes.count.isMultiple(of: 2) ? Data() : Data(bytes.suffix(1))
+        scheduledThrough += frames
         return output
     }
+
+    mutating func acknowledge(through frame: Int) {
+        guard frame > playedThrough, frame <= scheduledThrough else { return }
+        // Keep an incomplete sample split across two network chunks.
+        bytes.removeFirst((frame - playedThrough) * 2)
+        playedThrough = frame
+    }
+
+    mutating func rescheduleUnplayed() { scheduledThrough = playedThrough }
 
     static func playbackLevel(_ buffer: AVAudioPCMBuffer) -> Double? {
         let count = Int(buffer.frameLength)
