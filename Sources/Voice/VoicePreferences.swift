@@ -1,0 +1,545 @@
+import AVFoundation
+import SwiftUI
+import UniformTypeIdentifiers
+
+private extension VoiceModel {
+    var displayName: String {
+        ["irina": "Ирина", "dmitri": "Дмитрий", "ruslan": "Руслан", "denis": "Денис", "natasha": "Наташа"][name] ??
+            name.replacingOccurrences(of: "_", with: " ").capitalized
+    }
+
+    var title: String {
+        [displayName, languageName, qualityTitle]
+            .filter { !$0.isEmpty }.joined(separator: " · ")
+    }
+
+    var qualityTitle: String {
+        ["x_low": "минимальное качество", "low": "низкое качество",
+         "medium": "среднее качество", "high": "высокое качество"][quality] ?? quality
+    }
+}
+
+struct VoicePreferences: View {
+    @State private var filePanel = FilePanelHost()
+    @EnvironmentObject private var app: ApplicationController
+    @ObservedObject var dialogue: VoiceDialogue
+    @ObservedObject var library: VoiceLibrary
+    @ObservedObject var models: ModelCatalog
+    @State private var browse = false
+    @State private var importing = false
+    @State private var removal: VoiceModel?
+    @State private var help = false
+    @State private var configured: UUID?
+    @State private var available = AVSpeechSynthesisVoice.speechVoices()
+
+    private var selected: VoiceModel? { library.installed.first { $0.id == dialogue.choice.voiceID } }
+    private var systemVoices: [AVSpeechSynthesisVoice] {
+        // macOS may list compact and super-compact variants with identical menu names.
+        let candidates = available.filter { $0.language.hasPrefix(dialogue.choice.language) }
+        let grouped = Dictionary(grouping: candidates) { $0.language + "/" + $0.name }
+        return grouped.values.compactMap { group in
+            group.first { $0.identifier == dialogue.choice.voiceID } ??
+                group.max { $0.quality.rawValue < $1.quality.rawValue }
+        }.sorted { ($0.name, $0.language) < ($1.name, $1.language) }
+    }
+    private var mode: Binding<Int> {
+        Binding(get: { dialogue.enabled ? (dialogue.usesGPTLive ? 2 : 1) : 0 }, set: { tag in
+            if tag != 0 { dialogue.usesGPTLive = tag == 2 }
+            dialogue.enabled = tag != 0
+        })
+    }
+
+    var body: some View {
+        Form {
+            Section {
+                HStack {
+                    ChoiceBar(title: "Разговор", choices: [0, 1, 2], selection: mode, compact: true) { value in
+                        Text(["Выкл.", "Модель чата", "GPT Live"][value])
+                    }
+                    .frame(width: 306)
+                    .accessibilityIdentifier("VoiceMode").disabled(dialogue.active || importing)
+                    Button { help.toggle() } label: { Image(systemName: "questionmark.circle") }
+                        .buttonStyle(.plain).foregroundStyle(Color.accentForeground)
+                        .accessibilityLabel("О голосовом режиме")
+                        .popover(isPresented: $help) { voiceHelp }
+                    if dialogue.enabled && !dialogue.usesGPTLive {
+                        Spacer()
+                        Button(models.hasSelection ? models.compactName : "Выбрать модель…") { app.openSettings(.models) }
+                            .buttonStyle(AccentLinkStyle()).lineLimit(1).truncationMode(.middle).disabled(dialogue.active)
+                    }
+                }
+                if dialogue.active {
+                    HStack {
+                        Text("Идёт разговор").foregroundStyle(.secondary)
+                        Spacer()
+                        Button("Завершить разговор", action: dialogue.end)
+                    }
+                }
+            }
+            if dialogue.enabled {
+                if dialogue.usesGPTLive { directVoice } else { localVoice }
+                controls
+            }
+        }
+        .formStyle(.grouped)
+        .background(filePanel)
+        .onAppear {
+            if dialogue.enabled && !dialogue.usesGPTLive && !dialogue.active { library.prepare(dialogue.choice.voiceID) }
+        }
+        .onDisappear { dialogue.stopPreview() }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            available = AVSpeechSynthesisVoice.speechVoices()
+        }
+        .sheet(isPresented: $browse) {
+            VoiceCatalogSheet(library: library, initialLanguage: dialogue.choice.locale.replacingOccurrences(of: "-", with: "_"),
+                              currentVoiceID: dialogue.choice.voiceID, select: selectVoice)
+        }
+        .alert("Переместить модель в Корзину?", isPresented: Binding(get: { removal != nil }, set: { if !$0 { removal = nil } }),
+               presenting: removal) { voice in
+            Button("Отмена", role: .cancel) {}
+            Button("Удалить", role: .destructive) {
+                dialogue.stopPreview()
+                Task {
+                    do {
+                        try await library.remove(voice)
+                        if dialogue.choice.voiceID == voice.id { selectVoice("") }
+                    } catch { dialogue.previewError = error.localizedDescription }
+                }
+            }
+        } message: { voice in
+            Text(voice.id == VoiceLibrary.sileroID ? "Silero v5 и все пять голосов можно будет скачать снова." : voice.title)
+        }
+    }
+
+    private var localVoice: some View {
+        Section {
+            HStack(spacing: 10) {
+                Picker("Озвучка", selection: Binding(get: { selected?.id ?? "" }, set: selectVoice)) {
+                    ForEach(library.installed) { voice in
+                        Text(voice.id == VoiceLibrary.sileroID ? voice.name : "Piper · " + voice.displayName)
+                            .tag(voice.id)
+                    }
+                    Text("macOS").tag("")
+                }.accessibilityIdentifier("VoiceEngine")
+                Button { dialogue.stopPreview(); browse = true } label: {
+                    Label("Скачать голоса…", systemImage: "arrow.down.circle")
+                }.accessibilityIdentifier("BrowseVoices")
+                Menu {
+                    Button("Импортировать Piper…", action: importVoice)
+                    if let selected {
+                        Button("Удалить модель…", role: .destructive) { removal = selected }.disabled(dialogue.active)
+                    }
+                } label: { Image(systemName: "ellipsis.circle") }
+                .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
+                .accessibilityLabel("Файлы озвучки")
+                if importing { ProgressView().controlSize(.small) }
+            }
+            HStack(spacing: 10) {
+                if let selected {
+                    if selected.speakers.count > 1 {
+                        Picker("Голос", selection: $dialogue.choice.speakerID) {
+                            ForEach(selected.speakers) { speaker in Text(speaker.name).tag(speaker.id) }
+                        }.accessibilityIdentifier("VoiceSpeaker")
+                    } else {
+                        Text("Голос")
+                        Spacer()
+                        Text("Только \(selected.displayName)").foregroundStyle(.secondary).lineLimit(1)
+                    }
+                } else {
+                    Picker("Голос", selection: Binding(get: { dialogue.choice.voiceID }, set: selectVoice)) {
+                        Text("По умолчанию").tag("")
+                        ForEach(systemVoices, id: \.identifier) { voice in
+                            Text("\(voice.name) · \(voice.language)").tag(voice.identifier)
+                        }
+                        if !dialogue.choice.voiceID.isEmpty && !systemVoices.contains(where: { $0.identifier == dialogue.choice.voiceID }) {
+                            Text("Недоступен").tag(dialogue.choice.voiceID)
+                        }
+                    }.accessibilityIdentifier("VoiceSpeaker")
+                }
+                Button { app.voice.stop(); dialogue.preview() } label: {
+                    Label(dialogue.previewing ? "Остановить" : "Послушать", systemImage: dialogue.previewing ? "stop.fill" : "play.fill")
+                }.disabled(dialogue.active).accessibilityIdentifier("PreviewVoice")
+            }
+            HStack(spacing: 12) {
+                Slider(value: $dialogue.choice.speed, in: 0.7...1.4, step: 0.05) { Text("Скорость") }
+                Text(dialogue.choice.speed.formatted(.number.precision(.fractionLength(1...2))) + "×")
+                    .monospacedDigit().frame(minWidth: 42, alignment: .trailing)
+            }
+            if let message = dialogue.previewError { Text(message).font(.callout).foregroundStyle(.secondary) }
+        }.disabled(importing || dialogue.active)
+    }
+
+    private var directVoice: some View {
+        Section {
+            let provider = models.liveProvider(id: dialogue.liveProviderID)
+            if models.liveProviders.count > 1 || (provider == nil && !models.liveProviders.isEmpty) {
+                Picker("Сервер OpenAI", selection: Binding(get: { provider?.id }, set: { dialogue.liveProviderID = $0 })) {
+                    Text("Выбрать…").tag(nil as UUID?)
+                    ForEach(models.liveProviders) { server in Text(server.name).tag(Optional(server.id)) }
+                }
+            }
+            HStack(spacing: 10) {
+                Picker("Голос", selection: $dialogue.liveVoice) {
+                    ForEach(GPTLiveSocket.voices, id: \.self) { name in Text(name.capitalized).tag(name) }
+                }.accessibilityIdentifier("GPTLiveVoice")
+                Button {
+                    app.voice.stop()
+                    dialogue.previewLive(using: models)
+                } label: {
+                    if dialogue.preparingPreview {
+                        HStack(spacing: 6) { ProgressView().controlSize(.small); Text("Отмена") }
+                    } else {
+                        Label(dialogue.previewing ? "Остановить" : "Послушать",
+                              systemImage: dialogue.previewing ? "stop.fill" : "play.fill")
+                    }
+                }
+                .disabled(provider == nil || configured != provider?.id)
+                .accessibilityIdentifier("PreviewLiveVoice")
+            }
+            if provider == nil || configured != provider?.id {
+                Button("Настроить ключ OpenAI…") { app.openSettings(.models, source: .cloud) }
+            }
+            if let message = dialogue.previewError { Text(message).font(.callout).foregroundStyle(.secondary) }
+        } footer: {
+            Text("Генерация образца и разговор оплачиваются по тарифу OpenAI API. При прослушивании образца микрофон выключен.")
+                .fixedSize(horizontal: false, vertical: true)
+        }.disabled(dialogue.active)
+        .task(id: models.liveProvider(id: dialogue.liveProviderID)) {
+            if let server = models.liveProvider(id: dialogue.liveProviderID), models.hasKey(for: server.id) {
+                configured = server.id
+            } else {
+                configured = nil
+            }
+        }
+    }
+
+    private var controls: some View {
+        Section {
+            if !dialogue.usesGPTLive {
+                Toggle("Быстрые ответы без инструментов", isOn: $dialogue.fastReplies)
+                    .disabled(dialogue.active)
+                    .help("Озвучивать первую фразу сразу. Навыки и поиск остаются доступны в текстовом чате.")
+            }
+            VoiceShortcutPicker(shortcut: app.voiceShortcut)
+            HStack {
+                if !dialogue.usesGPTLive {
+                    Picker("Распознавание", selection: $dialogue.recognizer) {
+                        ForEach(VoiceRecognizer.allCases, id: \.self) { engine in
+                            Label(engine.rawValue, systemImage: engine.symbol).tag(engine)
+                        }
+                    }
+                }
+                if dialogue.usesGPTLive { Text("Язык"); Spacer() }
+                Picker("Язык", selection: dialogue.usesGPTLive ? $dialogue.liveLanguage :
+                        Binding(get: { dialogue.choice.language }, set: changeLanguage)) {
+                    Text("Русский").tag("ru")
+                    Text("English").tag("en")
+                    Text("Українська").tag("uk")
+                }.labelsHidden().accessibilityLabel("Язык")
+            }.disabled(dialogue.active)
+        } footer: {
+            Text("Удерживайте клавишу в любом приложении. Отпустите, чтобы отправить. В чате потяните кнопку записи вверх для Live.")
+                .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+
+    private var voiceHelp: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("Голосовой разговор").font(.title2.bold())
+            Text("Одна запись — одна реплика. Микрофон выключается при отпускании кнопки. В Live разговор продолжается даже при закрытом окне. Для завершения нажмите красную трубку или Esc.")
+            Text("Модель чата получает текст. Распознавание и озвучка работают на Mac. GPT Live ведёт отдельный разговор и получает аудио.")
+            if dialogue.usesGPTLive {
+                Text("GPT Live получает запись после отпускания в темпе речи. Для ответа без этой задержки потяните кнопку вверх. Разговор не добавляется в чат.")
+            } else if models.hasSelection { Text("Модель чата — \(models.activeName).") }
+            if !dialogue.usesGPTLive {
+                Text("В «Скачать голоса» выберите язык и модель. Если дикторов несколько, они появятся в списке «Голос».")
+            }
+            Text("Быстрые ответы отключают навыки и поиск в разговоре. Озвучка начинается с первой законченной фразы.")
+            Text("Для импорта Piper выберите .onnx с одноимённым файлом .onnx.json рядом.")
+                .foregroundStyle(.secondary)
+        }.fixedSize(horizontal: false, vertical: true).frame(width: 310).padding(18)
+    }
+
+    private func changeLanguage(_ code: String) {
+        var next = dialogue.choice
+        next.language = code
+        next.voiceID = library.installed.first { $0.languageCode.hasPrefix(code + "_") }?.id ?? ""
+        next.speakerID = next.voiceID == VoiceLibrary.sileroID ? SpeechChoice.preferredSpeaker : 0
+        dialogue.choice = next
+    }
+
+    private func selectVoice(_ id: String) {
+        dialogue.previewError = nil
+        var next = dialogue.choice
+        if let model = library.installed.first(where: { $0.id == id }),
+           let language = model.languageCode.split(separator: "_").first, ["ru", "uk", "en"].contains(String(language)) {
+            next.language = String(language)
+        }
+        next.voiceID = id
+        next.speakerID = id == VoiceLibrary.sileroID ? SpeechChoice.preferredSpeaker : 0
+        if id == dialogue.choice.voiceID { next.speakerID = dialogue.choice.speakerID }
+        dialogue.choice = next
+    }
+
+    private func importVoice() {
+        let panel = NSOpenPanel()
+        panel.allowedContentTypes = [UTType(filenameExtension: "onnx") ?? .item]
+        panel.message = "Выберите модель Piper .onnx. Рядом должен быть одноимённый файл .onnx.json."
+        filePanel.present(panel) { url in loadVoice(from: url) }
+    }
+
+    private func loadVoice(from url: URL) {
+        dialogue.stopPreview()
+        importing = true
+        Task {
+            defer { importing = false }
+            do { selectVoice(try await library.importModel(from: url).id) }
+            catch { dialogue.previewError = error.localizedDescription }
+        }
+    }
+}
+
+@MainActor
+struct VoiceCatalogSheet: View {
+    private enum Page: String, CaseIterable {
+        case recommended = "Рекомендуемое", search = "Поиск", installed = "На Mac"
+
+        var symbol: String {
+            switch self {
+            case .recommended: "sparkles"
+            case .search: "magnifyingglass"
+            case .installed: "laptopcomputer"
+            }
+        }
+    }
+
+    @Environment(\.dismiss) private var dismiss
+    @ObservedObject var library: VoiceLibrary
+    let initialLanguage: String
+    var currentVoiceID = ""
+    let select: (String) -> Void
+    @State private var page = Page.recommended
+    @State private var language: String?
+    @State private var query = ""
+    @State private var error: String?
+    @State private var refreshing = false
+    @State private var download: Task<Void, Never>?
+    @State private var installing: VoiceModel?
+    @State private var removal: VoiceModel?
+    @State private var deleting = false
+
+    private static let locale = Locale(identifier: "ru")
+    private static let recommendedIDs = [
+        "ru_RU-dmitri-medium", "ru_RU-irina-medium", "en_US-lessac-medium", "en_US-john-medium", "uk_UA-ukrainian_tts-medium", "uk_UA-mykyta-high"
+    ]
+    private static let sileroLicense = URL(string: "https://github.com/snakers4/silero-models/blob/master/LICENSE")!
+
+    private func languageTitle(_ code: String) -> String {
+        Self.locale.localizedString(forIdentifier: code)?.capitalized(with: Self.locale) ?? code
+    }
+
+    private var silero: [VoiceModel] {
+        #if arch(arm64)
+        [VoiceLibrary.sileroVoice]
+        #else
+        []
+        #endif
+    }
+
+    private var voices: [VoiceModel] { silero + library.catalog }
+
+    private var languages: [String] {
+        Set(voices.map(\.languageCode)).sorted {
+            languageTitle($0).localizedStandardCompare(languageTitle($1)) == .orderedAscending
+        }
+    }
+
+    private var searchLanguage: String {
+        let preference = language ?? initialLanguage
+        return languages.contains(preference) ? preference : ""
+    }
+
+    private var displayed: [VoiceModel] {
+        switch page {
+        case .recommended:
+            let picks = silero + Self.recommendedIDs.compactMap { id in library.catalog.first { $0.id == id } }
+            return picks.filter { $0.languageCode == initialLanguage } + picks.filter { $0.languageCode != initialLanguage }
+        case .search:
+            let term = query.trimmingCharacters(in: .whitespacesAndNewlines)
+            let code = searchLanguage
+            return voices.filter { model in
+                guard code.isEmpty || code == model.languageCode else { return false }
+                let names = [model.name, model.displayName, model.id, model.languageName, languageTitle(model.languageCode)]
+                    + model.speakers.map(\.name)
+                return term.isEmpty || names.contains { $0.localizedStandardContains(term) }
+            }
+        case .installed:
+            return library.installed
+        }
+    }
+
+    private var busy: Bool { installing != nil || deleting }
+    private var canCancelDownload: Bool { installing.map { $0.id != VoiceLibrary.sileroID } ?? false }
+
+    var body: some View {
+        let shown = displayed
+        VStack(spacing: 12) {
+            HStack {
+                Text("Каталог голосов").font(.title2.bold())
+                Spacer()
+                if page != .installed {
+                    if refreshing {
+                        ProgressView().controlSize(.small).accessibilityLabel("Обновляется каталог Piper")
+                    }
+                    RoundButton("arrow.clockwise", "Обновить каталог Piper") { Task { await refresh() } }
+                        .disabled(refreshing || busy)
+                }
+            }
+            ChoiceBar(title: "Каталог голосов", choices: Page.allCases, selection: $page, compact: true) { tab in
+                Label(tab.rawValue, systemImage: tab.symbol)
+            }.accessibilityIdentifier("VoiceCatalogPage")
+            if page == .search {
+                HStack {
+                    Picker("Язык", selection: Binding(get: { searchLanguage }, set: { language = $0 })) {
+                        Text("Все языки").tag("")
+                        ForEach(languages, id: \.self) { code in Text(languageTitle(code)).tag(code) }
+                    }.labelsHidden().accessibilityLabel("Язык").frame(width: 204)
+                    TextField("Поиск голосов", text: $query, prompt: Text("Имя, язык или диктор"))
+                        .textFieldStyle(.roundedBorder).accessibilityIdentifier("SearchVoices")
+                }
+            }
+            List(shown) { model in voiceRow(model) }
+                .listStyle(.bordered)
+                .overlay {
+                    if shown.isEmpty && (!refreshing || page == .installed) {
+                        Text(page == .installed ? "На Mac пока нет скачанных или импортированных голосов."
+                                                : "Подходящих голосов нет.")
+                            .font(.callout).foregroundStyle(.secondary)
+                    }
+                }
+            if let error {
+                Text(error).font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            }
+            HStack {
+                if page != .installed {
+                    Link("Piper на Hugging Face", destination: PiperCatalogEntry.source)
+                        .buttonStyle(AccentLinkStyle()).font(.callout)
+                }
+                Spacer()
+                Button(canCancelDownload ? "Отменить загрузку" : "Закрыть") {
+                    if canCancelDownload { download?.cancel() }
+                    else { dismiss() }
+                }.keyboardShortcut(.cancelAction).disabled(deleting)
+            }
+        }
+        .frame(width: 548, height: 416).padding(20)
+        .interactiveDismissDisabled(busy)
+        .task {
+            if library.catalog.isEmpty { await refresh() }
+        }
+        .onDisappear { download?.cancel() }
+        .confirmationDialog("Переместить голос в Корзину?", isPresented: Binding(
+            get: { removal != nil }, set: { if !$0 { removal = nil } }
+        ), titleVisibility: .visible, presenting: removal) { model in
+            Button("Удалить", role: .destructive) { remove(model) }
+            Button("Отмена", role: .cancel) {}
+        } message: { model in
+            Text(model.id == VoiceLibrary.sileroID ? "Удалятся модель Silero v5 и все пять её голосов." : model.title)
+        }
+    }
+
+    private func voiceRow(_ model: VoiceModel) -> some View {
+        let installed = library.installed.contains { $0.id == model.id }
+        return HStack(alignment: .center, spacing: 12) {
+            VStack(alignment: .leading, spacing: 4) {
+                Text(model.id == VoiceLibrary.sileroID ? "Silero v5 · 5 голосов" : model.displayName).fontWeight(.medium)
+                Text(detail(model, installed: installed)).font(.caption).foregroundStyle(.secondary)
+                if model.id == VoiceLibrary.sileroID {
+                    HStack(spacing: 8) {
+                        if let url = model.modelCardURL { Link("Silero Team", destination: url) }
+                        Link("CC BY-NC-SA 4.0", destination: Self.sileroLicense)
+                    }.buttonStyle(AccentLinkStyle()).font(.caption)
+                } else if let url = model.modelCardURL {
+                    Link("Карточка и условия", destination: url).buttonStyle(AccentLinkStyle()).font(.caption)
+                }
+            }
+            Spacer(minLength: 0)
+            actions(model, installed: installed).fixedSize()
+        }
+        .padding(.vertical, 5)
+        .controlSize(.small)
+    }
+
+    private func detail(_ model: VoiceModel, installed: Bool) -> String {
+        var parts = [model.languageName]
+        if model.id == VoiceLibrary.sileroID {
+            parts.append(installed ? "≈ 900 МБ" : "≈ 320 МБ загрузка · 900 МБ на диске")
+        } else {
+            parts.append(model.id.hasPrefix("local-") ? "Импортирован" : "Piper")
+            if !model.qualityTitle.isEmpty { parts.append(model.qualityTitle) }
+            if let size = model.sizeBytes { parts.append(ModelFile.format(size)) }
+            if model.speakers.count > 1 { parts.append("Дикторов — \(model.speakers.count)") }
+        }
+        if installed && page != .installed { parts.insert("На Mac", at: 0) }
+        return parts.filter { !$0.isEmpty }.joined(separator: " · ")
+    }
+
+    @ViewBuilder private func actions(_ model: VoiceModel, installed: Bool) -> some View {
+        if installed {
+            if currentVoiceID == model.id {
+                Label("Выбран", systemImage: "checkmark").font(.caption).foregroundStyle(.secondary)
+            } else {
+                Button("Выбрать") { select(model.id); dismiss() }.buttonStyle(.bordered).disabled(busy)
+            }
+            if page == .installed {
+                Button(role: .destructive) { removal = model } label: { Image(systemName: "trash") }
+                    .buttonStyle(.borderless).disabled(busy)
+                    .help("Удалить голос…").accessibilityLabel("Удалить \(model.displayName)")
+            }
+        } else if model.id == VoiceLibrary.sileroID && (library.installingSilero || installing?.id == model.id) {
+            ProgressView().controlSize(.small)
+            Text("Устанавливается").font(.caption).foregroundStyle(.secondary)
+        } else if installing?.id == model.id {
+            ProgressView(value: library.progress[model.id] ?? 0).frame(width: 70)
+            RoundButton("xmark", "Отменить загрузку") { download?.cancel() }
+        } else {
+            Button("Скачать") { install(model) }.buttonStyle(.bordered)
+                .disabled(busy || (model.id != VoiceLibrary.sileroID && !library.engineAvailable))
+        }
+    }
+
+    private func refresh() async {
+        guard !refreshing else { return }
+        refreshing = true
+        error = nil
+        defer { refreshing = false }
+        do { try await library.refreshCatalog() }
+        catch { if !Task.isCancelled { self.error = error.localizedDescription } }
+    }
+
+    private func install(_ model: VoiceModel) {
+        error = nil
+        installing = model
+        download = Task {
+            defer { installing = nil; download = nil }
+            do {
+                try await library.install(model)
+                guard !Task.isCancelled else { return }
+                select(model.id)
+                dismiss()
+            } catch { if !Task.isCancelled { self.error = error.localizedDescription } }
+        }
+    }
+
+    private func remove(_ model: VoiceModel) {
+        error = nil
+        deleting = true
+        Task {
+            defer { deleting = false }
+            do {
+                try await library.remove(model)
+                if currentVoiceID == model.id { select("") }
+            } catch { self.error = error.localizedDescription }
+        }
+    }
+}

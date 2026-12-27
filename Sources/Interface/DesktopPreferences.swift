@@ -2,23 +2,29 @@ import SwiftUI
 import UniformTypeIdentifiers
 
 enum PreferencesPage: String, CaseIterable, Identifiable {
+    case general = "Основные"
     case models = "Модели"
-    case server = "Локальный сервер"
+    case voice = "Голос"
+    case companion = "Персонаж"
     case generation = "Генерация"
     case skills = "Навыки"
-    case mcp = "Серверы MCP"
     case tools = "Инструменты"
     case facts = "Память"
     case documents = "Документы"
     case kiwix = "Знания"
+    case mcp = "Серверы MCP"
+    case server = "Локальный сервер"
     case about = "О программе"
 
     var id: String { rawValue }
     var icon: String {
         switch self {
+        case .general: "gearshape"
         case .models: "cpu"
         case .server: "server.rack"
         case .generation: "slider.horizontal.3"
+        case .voice: "waveform"
+        case .companion: "cloud"
         case .skills: "square.stack.3d.up"
         case .mcp: "cable.connector"
         case .tools: "wrench.and.screwdriver"
@@ -36,20 +42,8 @@ struct DesktopPreferences: View {
 
     var body: some View {
         NavigationSplitView {
-            List(selection: $app.preferences) {
-                ForEach(PreferencesPage.allCases) { page in
-                    Label {
-                        Text(page.rawValue).foregroundStyle(Color(nsColor: .labelColor))
-                    } icon: {
-                        Image(systemName: page.icon).foregroundStyle(Color.accentForeground)
-                    }
-                    .padding(.vertical, 4)
-                    .tag(page)
-                }
-            }
-            .listStyle(.sidebar)
-            .navigationSplitViewColumnWidth(min: 186, ideal: 204, max: 258)
-            .navigationTitle("Настройки")
+            PreferencesSidebar(selection: $app.preferences)
+                .navigationSplitViewColumnWidth(min: 186, ideal: 204, max: 258)
         } detail: {
             VStack(spacing: 0) {
                 if workspace.generating && app.preferences == .models {
@@ -57,12 +51,16 @@ struct DesktopPreferences: View {
                 }
                 Group {
                     switch app.preferences {
+                    case .general: GeneralPreferences(settings: app.generalSettings, roles: workspace.roles)
                     case .models:
-                        DesktopModelsSettings(catalog: workspace.models).disabled(workspace.generating)
+                        DesktopModelsSettings(catalog: workspace.models, source: $app.modelSource)
+                            .disabled(workspace.generating)
                     case .server:
                         LocalServerSettings(server: app.localServer, catalog: workspace.models)
                     case .generation:
-                        GenerationPreferences(chat: workspace.chat, models: workspace.models)
+                        GenerationPreferences(chat: workspace.chat, models: workspace.models, memory: workspace.modelMemory)
+                    case .voice: VoicePreferences(dialogue: app.dialogue, library: app.voices, models: workspace.models)
+                    case .companion: CompanionPreferences(companion: app.companion)
                     case .skills: DesktopSkillsSettings(skills: workspace.skills)
                     case .mcp: DesktopMCPSettings(mcp: workspace.hub.mcp, hub: workspace.hub)
                     case .tools: ToolsPreferences(chat: workspace.chat, hub: workspace.hub)
@@ -78,18 +76,87 @@ struct DesktopPreferences: View {
             .navigationTitle(app.preferences.rawValue)
         }
         .navigationSplitViewStyle(.balanced)
-        .tint(.accentForeground)
+        .desktopPalette()
+    }
+}
+
+private struct PreferencesSidebar: View {
+    @Binding var selection: PreferencesPage
+    @FocusState private var focused: PreferencesPage?
+    @State private var hovered: PreferencesPage?
+    @Environment(\.colorSchemeContrast) private var contrast
+
+    var body: some View {
+        ScrollViewReader { reader in
+            ScrollView {
+                VStack(spacing: 2) {
+                    ForEach(PreferencesPage.allCases) { page in
+                        if page == .skills || page == .mcp {
+                            Divider().padding(.horizontal, 9).padding(.vertical, 7)
+                        }
+                        row(page).id(page)
+                    }
+                }
+                .padding(.horizontal, 9).padding(.vertical, 7)
+            }
+            .onAppear { reader.scrollTo(selection) }
+            .onChange(of: selection) { _, page in reader.scrollTo(page) }
+            .onMoveCommand { direction in
+                guard direction == .up || direction == .down else { return }
+                let pages = PreferencesPage.allCases
+                guard let index = pages.firstIndex(of: focused ?? selection) else { return }
+                let next = index + (direction == .down ? 1 : -1)
+                guard pages.indices.contains(next) else { return }
+                selection = pages[next]
+                focused = selection
+            }
+        }
+        .navigationTitle("Настройки")
+    }
+
+    private func row(_ page: PreferencesPage) -> some View {
+        let active = selection == page
+        let shape = RoundedRectangle(cornerRadius: 9, style: .continuous)
+        return Button {
+            selection = page
+            focused = page
+        } label: {
+            HStack(spacing: 9) {
+                Image(systemName: page.icon)
+                    .font(.system(size: 15, weight: .medium))
+                    .foregroundStyle(active ? Color.selectedLabel : .accentForeground)
+                    .frame(width: 19).accessibilityHidden(true)
+                Text(page.rawValue)
+                    .font(.system(size: 13, weight: active ? .semibold : .regular))
+                    .foregroundStyle(active ? Color.selectedLabel : .primary)
+                    .lineLimit(1).minimumScaleFactor(0.92)
+            }
+            .padding(.horizontal, 10)
+            .frame(maxWidth: .infinity, minHeight: 32, alignment: .leading)
+            .background(active ? Color.selectedSurface : .primary.opacity(hovered == page ? 0.06 : 0), in: shape)
+            .overlay {
+                if active && contrast == .increased { shape.strokeBorder(Color.selectedLabel) }
+            }
+            .contentShape(shape)
+        }
+        .buttonStyle(.plain)
+        .focused($focused, equals: page)
+        .onHover { inside in
+            if inside { hovered = page } else if hovered == page { hovered = nil }
+        }
+        .accessibilityAddTraits(active ? .isSelected : [])
+        .accessibilityIdentifier("Preferences." + String(describing: page))
     }
 }
 
 private struct GenerationPreferences: View {
     @ObservedObject var chat: ChatSession
     @ObservedObject var models: ModelCatalog
+    @ObservedObject var memory: ModelMemory
     @State private var adapterImport = false
     @State private var busy = false
     @State private var info: String?
     @State private var removal: ModelStudioAdapter?
-    @State private var released = false
 
     var body: some View {
         Form {
@@ -121,7 +188,7 @@ private struct GenerationPreferences: View {
                         }
                     }
                 }
-                if !chat.capabilities.details.isEmpty {
+                if !chat.capabilities.details.isEmpty && chat.capabilities.details != models.activeName {
                     Text(chat.capabilities.details).font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
                 }
             } header: {
@@ -139,15 +206,6 @@ private struct GenerationPreferences: View {
                     if mode.usesCPUThreads {
                         CPUThreadPicker(chat: chat, model: model)
                     }
-                    HStack {
-                        Button("Выгрузить модель") {
-                            Task {
-                                await chat.engine.unload()
-                                released = true
-                            }
-                        }.disabled(chat.busy)
-                        if released { Text("Выгружена").foregroundStyle(.secondary) }
-                    }
                 } header: {
                     Text("Локальная генерация")
                 } footer: {
@@ -155,18 +213,50 @@ private struct GenerationPreferences: View {
                         Text("CPU обрабатывает экспертов, GPU ускоряет остальные слои. macOS может освобождать память, занятую весами экспертов.")
                     } else if mode == .cpu {
                         Text("Число потоков сохраняется для этой модели и меняется со следующего запроса.")
-                    } else {
-                        Text("Веса загружаются при первом запросе.")
                     }
                 }
-                if models.current?.family.supportsStudioAdapter == true {
-                    adapterControls
+            }
+            Section {
+                Toggle("Загружать при запуске и смене модели", isOn: $memory.preloadEnabled)
+                    .accessibilityIdentifier("PreloadLocalModel")
+                Picker("Выгружать при простое", selection: $memory.idleMinutes) {
+                    ForEach(ModelMemory.intervals, id: \.self) { minutes in
+                        Text(intervalTitle(minutes)).tag(minutes)
+                    }
+                }.accessibilityIdentifier("LocalModelIdleTime")
+                if models.current != nil {
+                    HStack {
+                        if models.checkingModel || memory.isLoading { ProgressView().controlSize(.small) }
+                        Text(modelStatus).foregroundStyle(.secondary)
+                            .accessibilityIdentifier("LocalModelState")
+                        Spacer()
+                        ModelMemoryButton(memory: memory, compact: true)
+                            .disabled(chat.localGenerationActive || models.checkingModel)
+                    }
+                    if let error = memory.loadError { Text(error).font(.callout).foregroundStyle(Color.errorText) }
                 }
+                if let other = memory.otherResidentModel {
+                    HStack {
+                        Text("В памяти · \(other.displayName)").lineLimit(1).truncationMode(.middle)
+                        Spacer()
+                        Button("Выгрузить") { memory.unload() }.disabled(chat.localGenerationActive)
+                    }
+                }
+            } header: {
+                Text("Память локальных моделей")
+            } footer: {
+                if memory.idleMinutes == 0 {
+                    Text("При смене модели предыдущая выгружается.")
+                } else {
+                    Text("Таймер запускается после загрузки модели и каждого ответа.")
+                }
+            }
+            if models.current?.family.supportsStudioAdapter == true {
+                adapterControls
             }
         }
         .formStyle(.grouped)
-        .onChange(of: models.selectionID) { _, _ in released = false; info = nil }
-        .onChange(of: chat.busy) { _, _ in released = false }
+        .onChange(of: models.selectionID) { _, _ in info = nil }
         .fileImporter(isPresented: $adapterImport, allowedContentTypes: [.item], allowsMultipleSelection: true) { response in
             busy = true
             Task {
@@ -183,6 +273,21 @@ private struct GenerationPreferences: View {
                 catch { info = error.localizedDescription }
             }
         } message: { adapter in Text(adapter.title) }
+    }
+
+    private var modelStatus: String {
+        if models.checkingModel { return "Проверка модели…" }
+        if memory.isLoading { return "Загрузка модели…" }
+        return memory.isLoaded ? "Модель в памяти" : "Модель не загружена"
+    }
+
+    private func intervalTitle(_ minutes: Int) -> String {
+        switch minutes {
+        case 0: "Никогда"
+        case 60: "Через час"
+        case 120: "Через 2 часа"
+        default: "Через \(minutes) мин"
+        }
     }
 
     private var adapterControls: some View {

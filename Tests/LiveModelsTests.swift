@@ -53,6 +53,7 @@ final class LiveModelsTests: XCTestCase {
             throw XCTSkip("Set SUPERGEM_TEST_MODELS to test local inference")
         }
         let directory = URL(filePath: path, directoryHint: .isDirectory)
+        _ = NSApplication.shared
         let known = ModelFile.knownModels.filter { $0.weight.isInstalled(in: directory) }
         let assets = Set(known.flatMap { [$0.weight.localURL(in: directory), $0.projectorURL(in: directory)].compactMap { $0 } })
         let fixture = try ChatFixture(weights: Array(assets))
@@ -71,6 +72,9 @@ final class LiveModelsTests: XCTestCase {
             if ProcessInfo.processInfo.environment["SUPERGEM_TEST_GPU"] == "1" {
                 chat.setComputeMode(.gpu, for: model)
                 XCTAssertEqual(chat.computeMode(for: model), .gpu)
+            } else if ProcessInfo.processInfo.environment["SUPERGEM_TEST_GPU"] == "0" {
+                chat.setComputeMode(.cpu, for: model)
+                XCTAssertEqual(chat.computeMode(for: model), .cpu)
             }
             chat.settings.temperature = 0
             chat.toolsEnabled = false
@@ -102,6 +106,12 @@ final class LiveModelsTests: XCTestCase {
             let lookup = try await ask("Найди в моей памяти код посылки. Ответь только цифрами.")
             XCTAssertTrue(lookup.toolTurns.flatMap(\.calls).contains { $0.name == "fact_search" }, model.displayName)
             XCTAssertTrue(lookup.text.contains("6742"), model.displayName)
+            chat.roles.select(AssistantRole.assistant.id)
+            chat.selectedGroup = .facts
+            let secondLookup = try await ask("Проверь в памяти код посылки ещё раз. Назови код.")
+            XCTAssertTrue(secondLookup.toolTurns.flatMap(\.calls).contains { $0.name == "fact_search" }, model.displayName)
+            XCTAssertTrue(secondLookup.text.contains("6742"), model.displayName)
+            chat.roles.select(AssistantRole.standard.id)
             if model.family == .lfm3 && model.projectorURL != nil {
                 XCTAssertTrue(chat.capabilities.vision)
                 let image = try XCTUnwrap(NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: 256, pixelsHigh: 256,

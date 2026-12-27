@@ -22,7 +22,7 @@ struct LocalServerSettings: View {
                             .accessibilityIdentifier("StopLocalServer")
                     } else {
                         Button("Запустить") { server.start() }
-                            .buttonStyle(.borderedProminent).disabled(!server.canStart)
+                            .buttonStyle(.borderedProminent).tint(.actionFill).disabled(!server.canStart)
                             .accessibilityIdentifier("StartLocalServer")
                     }
                 }
@@ -31,7 +31,7 @@ struct LocalServerSettings: View {
                     .disabled(!server.automatic && !server.canStart && !server.enabled)
                     .accessibilityIdentifier("AutoLocalServer")
                 if case .error(let error) = server.phase {
-                    Label(error, systemImage: "exclamationmark.triangle").foregroundStyle(.orange)
+                    Label(error, systemImage: "exclamationmark.triangle").foregroundStyle(Color.warningText)
                 }
             }
 
@@ -63,7 +63,7 @@ struct LocalServerSettings: View {
                         .accessibilityIdentifier("ServerPort")
                 }
                 if server.port == nil {
-                    Text("Укажите порт от 1024 до 65535.").font(.callout).foregroundStyle(.red)
+                    Text("Укажите порт от 1024 до 65535.").font(.callout).foregroundStyle(Color.errorText)
                 }
             } footer: {
                 if server.address?.isLoopback == true {

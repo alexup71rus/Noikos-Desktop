@@ -1,25 +1,23 @@
 import SwiftUI
 
-@MainActor
-struct DesktopModelsSettings: View {
-    @ObservedObject var catalog: ModelCatalog
-    private enum Source: String, CaseIterable {
-        case local = "На Mac", cloud = "Облако", download = "Загрузка"
+enum ModelSource: String, CaseIterable {
+    case local = "На Mac", recommended = "Рекомендуемое", download = "Поиск", cloud = "Облако"
 
-        var symbol: String {
-            switch self {
-            case .local: "laptopcomputer"
-            case .cloud: "cloud"
-            case .download: "arrow.down.circle"
-            }
+    var symbol: String {
+        switch self {
+        case .local: "laptopcomputer"
+        case .recommended: "sparkles"
+        case .download: "magnifyingglass"
+        case .cloud: "cloud"
         }
     }
-    @State private var source: Source
+}
 
-    init(catalog: ModelCatalog) {
-        self.catalog = catalog
-        _source = State(initialValue: catalog.isRemote ? .cloud : .local)
-    }
+@MainActor
+struct DesktopModelsSettings: View {
+    @State private var filePanel = FilePanelHost()
+    @ObservedObject var catalog: ModelCatalog
+    @Binding var source: ModelSource
     @State private var confirmation: Confirmation?
 
     private enum Confirmation {
@@ -51,30 +49,37 @@ struct DesktopModelsSettings: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            ChoiceBar(title: "Источник модели", choices: Source.allCases, selection: $source) { item in
+            ChoiceBar(title: "Источник модели", choices: ModelSource.allCases, selection: $source) { item in
                 HStack(spacing: 6) {
                     Image(systemName: item.symbol).accessibilityHidden(true)
-                    Text(item.rawValue)
+                    Text(item.rawValue).minimumScaleFactor(0.9)
                 }
+                .frame(minWidth: item == .recommended ? 148 : nil)
             }
             .padding(.horizontal, 20).padding(.top, 8).padding(.bottom, 3)
             .accessibilityIdentifier("modelSourcePicker")
             Form {
                 switch source {
                 case .local:
-                    ModelFolderSettings(catalog: catalog)
                     installedModels
                     transfers
+                    ModelFolderSettings(catalog: catalog)
                 case .cloud:
                     DesktopCloudModelsSection(catalog: catalog)
-                case .download:
-                    ModelFolderSettings(catalog: catalog)
+                case .recommended:
                     transfers
+                    if catalog.directoryOffline { ModelFolderSettings(catalog: catalog) }
+                    recommendedModels
+                case .download:
+                    transfers
+                    if catalog.directoryOffline { ModelFolderSettings(catalog: catalog) }
                     DesktopHuggingFaceSection(catalog: catalog)
+                    if !catalog.directoryOffline { ModelFolderSettings(catalog: catalog) }
                 }
             }
             .formStyle(.grouped)
         }
+        .background(filePanel)
         .confirmationDialog(confirmation?.title ?? "", isPresented: Binding(
             get: { confirmation != nil },
             set: { if !$0 { confirmation = nil } }
@@ -108,35 +113,50 @@ struct DesktopModelsSettings: View {
 
     private var installedModels: some View {
         Section("Локальные модели") {
-            if catalog.installed.isEmpty {
-                Text("Откройте модель GGUF с диска или скачайте её с Hugging Face.")
-                    .foregroundStyle(.secondary)
-            }
-            ForEach(catalog.installed) { model in
-                installedRow(model)
+            HStack(spacing: 10) {
+                Button {
+                    chooseFile(projectorFor: nil)
+                } label: {
+                    Label("Открыть GGUF…", systemImage: "folder")
+                }
+                .buttonStyle(.borderedProminent).tint(.actionFill)
+                .disabled(catalog.importingFilename != nil)
+                .accessibilityIdentifier("openModelFile")
+                Button {
+                    source = .recommended
+                } label: {
+                    Label("Скачать модель", systemImage: "arrow.down")
+                }
+                Spacer(minLength: 4)
+                if catalog.hasModelDownloads {
+                    Menu {
+                        Button("Удалить все скачанные модели…", role: .destructive) { confirmation = .deleteAllDownloads }
+                            .disabled(catalog.downloading != nil || catalog.importingFilename != nil)
+                            .accessibilityIdentifier("removeAllModels")
+                    } label: {
+                        Image(systemName: "ellipsis.circle")
+                    }
+                    .menuStyle(.borderlessButton)
+                    .menuIndicator(.hidden)
+                    .fixedSize()
+                    .accessibilityLabel("Действия со скачанными моделями")
+                }
             }
             if let file = catalog.importingFilename {
                 HStack {
                     ProgressView().controlSize(.small)
                     Text("Проверка «\(file)»…")
                 }
+            } else if catalog.scanningFolder {
+                HStack {
+                    ProgressView().controlSize(.small)
+                    Text("Поиск и проверка GGUF…").foregroundStyle(.secondary)
+                }
+            } else if catalog.installed.isEmpty {
+                Text("Локальных моделей пока нет.").foregroundStyle(.secondary)
             }
-            HStack(spacing: 10) {
-                Button {
-                    chooseFile(projectorFor: nil)
-                } label: {
-                    Label("Открыть файл GGUF…", systemImage: "folder")
-                }
-                .disabled(catalog.importingFilename != nil)
-                .accessibilityIdentifier("openModelFile")
-                Spacer(minLength: 0)
-                Button(role: .destructive) { confirmation = .deleteAllDownloads } label: {
-                    Label("Удалить скачанные", systemImage: "trash")
-                }
-                .buttonStyle(RemovalStyle())
-                .disabled(!catalog.hasModelDownloads || catalog.downloading != nil || catalog.importingFilename != nil)
-                .accessibilityLabel("Удалить все скачанные модели")
-                .accessibilityIdentifier("removeAllModels")
+            ForEach(catalog.installed) { model in
+                installedRow(model)
             }
         }
     }
@@ -152,13 +172,35 @@ struct DesktopModelsSettings: View {
         }
     }
 
+    @ViewBuilder private var recommendedModels: some View {
+        let models = catalog.recommendations
+        Section("Лёгкие · до 2 ГБ") {
+            ForEach(models.filter { $0.downloadSize < 2_000_000_000 }) {
+                ModelDownloadRow(catalog: catalog, model: $0)
+            }
+        }
+        Section("Для повседневных задач") {
+            ForEach(models.filter { (2_000_000_000..<10_000_000_000).contains($0.downloadSize) }) {
+                ModelDownloadRow(catalog: catalog, model: $0)
+            }
+        }
+        Section("Для Mac с большим объёмом памяти") {
+            ForEach(models.filter { $0.downloadSize >= 10_000_000_000 }) {
+                ModelDownloadRow(catalog: catalog, model: $0)
+            }
+        }
+    }
+
     private func chooseFile(projectorFor model: ModelFile?) {
         let picker = NSOpenPanel()
         picker.showsHiddenFiles = true
         picker.canChooseDirectories = false
         picker.message = model == nil ? "Выберите файл .gguf или веса GGUF из папки blobs в Ollama." : "Выберите совместимый модуль зрения GGUF."
         picker.prompt = "Подключить"
-        guard picker.runModal() == .OK, let url = picker.url else { return }
+        filePanel.present(picker) { url in importFile(url, projectorFor: model) }
+    }
+
+    private func importFile(_ url: URL, projectorFor model: ModelFile?) {
         Task {
             let scoped = url.startAccessingSecurityScopedResource()
             defer { if scoped { url.stopAccessingSecurityScopedResource() } }
@@ -173,23 +215,30 @@ struct DesktopModelsSettings: View {
     private func installedRow(_ model: ModelFile) -> some View {
         let selected = catalog.selection == model.id
         return VStack(alignment: .leading, spacing: 5) {
-            HStack(spacing: 8) {
-                Text(model.displayName)
-                    .fontWeight(.medium)
-                    .fixedSize(horizontal: false, vertical: true)
+            HStack(spacing: 10) {
+                if catalog.canUse(model) {
+                    Button {
+                        if !selected { catalog.selectLocal(model) }
+                    } label: {
+                        modelSummary(model, selected: selected)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
                     .accessibilityAddTraits(selected ? .isSelected : [])
-                Spacer(minLength: 4)
-                ModelFeatures(model, installed: true, capabilities: catalog.installedCapabilities(model))
-                if selected && catalog.canUse(model) {
-                    Image(systemName: "checkmark").foregroundStyle(Color.accentForeground).accessibilityLabel("Выбрана")
-                } else if catalog.canUse(model) {
-                    Button("Выбрать") { catalog.selectLocal(model) }.controlSize(.small)
+                } else {
+                    modelSummary(model, selected: nil)
                 }
                 Menu {
                     Button("Показать в Finder") {
                         NSWorkspace.shared.activateFileViewerSelecting([model.localURL])
                     }
                     .disabled(!model.isAvailable)
+                    if let page = model.repositoryURL {
+                        Link("Открыть сборку на Hugging Face", destination: page)
+                    }
+                    if let origin = model.origin {
+                        Link("Лицензия · " + origin.license, destination: origin.terms)
+                    }
                     Divider()
                     if model.isReferenced {
                         Button(model.projector == nil ? "Выбрать модуль зрения…" : "Заменить модуль зрения…") {
@@ -205,14 +254,16 @@ struct DesktopModelsSettings: View {
                             }
                             .disabled(!model.isAvailable || catalog.importingFilename != nil)
                         }
-                        Divider()
-                        Button("Убрать из списка") { catalog.remove(model) }
-                            .disabled(catalog.importingFilename != nil)
-                        if !ReferencedGGUF.isBlob(model.localURL) {
-                            Button("Переместить в Корзину…", role: .destructive) {
-                                confirmation = .trashReference(model)
+                        if !model.isDiscovered {
+                            Divider()
+                            Button("Убрать из списка") { catalog.remove(model) }
+                                .disabled(catalog.importingFilename != nil)
+                            if !ReferencedGGUF.isBlob(model.localURL) {
+                                Button("Переместить в Корзину…", role: .destructive) {
+                                    confirmation = .trashReference(model)
+                                }
+                                .disabled(!model.isAvailable || catalog.importingFilename != nil)
                             }
-                            .disabled(!model.isAvailable || catalog.importingFilename != nil)
                         }
                     } else {
                         Button("Удалить файлы…", role: .destructive) { confirmation = .deleteModel(model) }
@@ -226,10 +277,6 @@ struct DesktopModelsSettings: View {
                 .fixedSize()
                 .accessibilityLabel("Действия модели")
             }
-            Text(modelInfo(model))
-                .font(.caption)
-                .foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
             if let error = catalog.inspectionErrors[model.id] {
                 Text(error).font(.caption).foregroundStyle(.secondary)
             } else if !model.isAvailable {
@@ -238,7 +285,7 @@ struct DesktopModelsSettings: View {
                     .foregroundStyle(.secondary)
             } else if model.projectorURL == nil && (model.projector != nil || model.family == .joyCaption) {
                 HStack(spacing: 7) {
-                    Text(model.family == .joyCaption ? "Нужен модуль зрения" : "Только текст")
+                    Text("Только текст")
                         .font(.caption).foregroundStyle(.secondary)
                     if let bundle = catalog.missingProjector(for: model) {
                         Button("Скачать модуль зрения" + (bundle.formattedProjectorSize.map { " · " + $0 } ?? "")) {
@@ -256,9 +303,28 @@ struct DesktopModelsSettings: View {
         .help([model.localURL.path, catalog.installedCapabilities(model)?.details].compactMap { $0 }.joined(separator: "\n"))
     }
 
+    private func modelSummary(_ model: ModelFile, selected: Bool?) -> some View {
+        HStack(spacing: 10) {
+            VStack(alignment: .leading, spacing: 3) {
+                Text(model.displayName).fontWeight(.medium)
+                Text(modelInfo(model)).font(.caption).foregroundStyle(.secondary)
+            }
+            .fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: 4)
+            ModelFeatures(model, installed: true, capabilities: catalog.installedCapabilities(model))
+            if let selected {
+                Image(systemName: selected ? "checkmark.circle.fill" : "circle")
+                    .foregroundStyle(selected ? Color.accentForeground : Color.secondary.opacity(0.5))
+                    .font(.title3)
+                    .accessibilityHidden(true)
+            }
+        }
+    }
+
     private func modelInfo(_ model: ModelFile) -> String {
         var items = [model.formattedInstalledSize]
-        items.append(model.isReferenced ? "Файл на диске" : "Папка загрузок")
+        items.append(model.isDiscovered ? "Из папки" : model.isReferenced ? "Файл на диске" : "Папка загрузок")
+        if model.isDiscovered && model.projector == nil && model.family == .qwen3vl { items.append("Только текст") }
         if let capabilities = catalog.installedCapabilities(model) {
             if let context = capabilities.maxContext {
                 let limit = min(GenerationSettings.windows.last ?? 16384, context)
@@ -309,7 +375,6 @@ struct DesktopModelsSettings: View {
 @MainActor
 private struct DesktopHuggingFaceSection: View {
     @ObservedObject var catalog: ModelCatalog
-    @State private var recommendedExpanded = false
     @State private var query = ""
     @State private var repositories: [String] = []
     @State private var selectedRepository = ""
@@ -324,7 +389,7 @@ private struct DesktopHuggingFaceSection: View {
     }
 
     var body: some View {
-        Section("Hugging Face") {
+        Section("Поиск GGUF на Hugging Face") {
             HStack {
                 TextField("Поиск GGUF", text: $query, prompt: Text("Модель или автор/репозиторий"))
                     .labelsHidden()
@@ -349,10 +414,7 @@ private struct DesktopHuggingFaceSection: View {
                 }
             }
             if let status { Text(status).foregroundStyle(.secondary) }
-            ForEach(models) { downloadRow($0) }
-            DisclosureGroup("Рекомендуемые модели", isExpanded: $recommendedExpanded) {
-                ForEach(catalog.recommendations) { downloadRow($0) }
-            }
+            ForEach(models) { ModelDownloadRow(catalog: catalog, model: $0) }
         }
         .task(id: request) {
             if let request { await run(request) }
@@ -406,37 +468,105 @@ private struct DesktopHuggingFaceSection: View {
             if !Task.isCancelled && request == action { status = error.localizedDescription }
         }
     }
+}
 
-    private func downloadRow(_ model: ModelFile) -> some View {
-        let installed = catalog.installed.first { $0.id == model.id }
-        let paused = catalog.paused.contains { $0.id == model.id }
-        let active = catalog.downloading?.id == model.id
-        return HStack(spacing: 10) {
-            VStack(alignment: .leading, spacing: 3) {
-                Text(model.displayName).fixedSize(horizontal: false, vertical: true)
-                Text(model.formattedSize + (model.projector == nil ? "" : " · с модулем зрения"))
-                    .font(.caption).foregroundStyle(.secondary)
-                if model.family == .auto && installed == nil {
-                    Text("Совместимость можно проверить только после загрузки.")
-                        .font(.caption).foregroundStyle(.secondary)
+@MainActor
+private struct ModelDownloadRow: View {
+    @ObservedObject var catalog: ModelCatalog
+    let model: ModelFile
+
+    var body: some View {
+        let installed = catalog.installed.first { $0.id == model.id && $0.isAvailable }
+        let missingProjector = installed == nil ? nil : catalog.missingProjector(for: model)
+        HStack(spacing: 12) {
+            VStack(alignment: .leading, spacing: 4) {
+                Text(model.displayName)
+                    .fontWeight(.medium)
+                Text(summary(installed))
+                    .foregroundStyle(.secondary)
+                    .font(.caption)
+                originLinks
+                if let error = catalog.inspectionErrors[model.id], installed != nil {
+                    Text(error).foregroundStyle(.secondary).font(.caption)
+                } else if model.family == .auto && installed == nil {
+                    Text("Совместимость можно проверить после загрузки.")
+                        .foregroundStyle(.secondary).font(.caption)
                 }
             }
-            Spacer(minLength: 3)
-            ModelFeatures(model, installed: installed != nil, capabilities: installed.flatMap(catalog.installedCapabilities))
-            if active {
-                Text("Скачивается").font(.caption).foregroundStyle(.secondary)
-            } else if paused {
-                Button("Продолжить") { catalog.download(model) }
-                    .disabled(catalog.downloading != nil)
-            } else if let installed, catalog.canUse(installed) {
-                if catalog.selection == model.id { Image(systemName: "checkmark").accessibilityLabel("Выбрана") }
-                else { Button("Выбрать") { catalog.selectLocal(installed) } }
-            } else {
-                Button("Скачать") { catalog.download(model) }.disabled(catalog.downloading != nil)
-            }
+            .fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: 0)
+            actions(installed, missingProjector: missingProjector)
+                .fixedSize()
         }
         .controlSize(.small)
-        .padding(.vertical, 2)
-        .help(model.repo + "/" + model.file)
+        .padding(.vertical, 4)
+    }
+
+    @ViewBuilder private var originLinks: some View {
+        if let repositoryURL = model.repositoryURL {
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 8) { originLinks(to: repositoryURL) }
+                VStack(alignment: .leading, spacing: 3) { originLinks(to: repositoryURL) }
+            }
+            .font(.caption)
+            .buttonStyle(AccentLinkStyle())
+        }
+    }
+
+    @ViewBuilder private func originLinks(to repositoryURL: URL) -> some View {
+        if let origin = model.origin {
+            if origin.original != repositoryURL {
+                Link(origin.author, destination: origin.original).help("Страница автора модели")
+            }
+            let publisher = model.repo.split(separator: "/").first.map(String.init) ?? origin.author
+            Link("GGUF · " + publisher, destination: repositoryURL).help(model.file)
+            Link(origin.license, destination: origin.terms).help("Условия использования")
+        } else {
+            Link(model.repo, destination: repositoryURL).help(model.file)
+        }
+    }
+
+    private func summary(_ installed: ModelFile?) -> String {
+        let vision: Bool
+        if let installed {
+            vision = catalog.installedCapabilities(installed)?.vision ?? (installed.projectorURL != nil)
+        } else {
+            vision = model.projector != nil
+        }
+        let purpose: String
+        if model.family == .joyCaption && vision {
+            purpose = "Подписи к изображениям"
+        } else if vision {
+            purpose = "Текст и изображения"
+        } else {
+            purpose = "Текст"
+        }
+        guard let installed else { return model.formattedSize + " · " + purpose }
+        return "На Mac · " + installed.formattedInstalledSize + " · " + purpose
+    }
+
+    @ViewBuilder private func actions(_ installed: ModelFile?, missingProjector: ModelFile?) -> some View {
+        if catalog.downloading?.id == model.id {
+            Text(catalog.isVerifying ? "Проверяется" : "Скачивается").font(.caption).foregroundStyle(.secondary)
+        } else if let paused = catalog.paused.first(where: { $0.id == model.id }) {
+            Button("Продолжить") { catalog.download(paused.model) }
+                .disabled(!catalog.changingFoldersAllowed || catalog.directoryOffline)
+        } else if let installed, catalog.canUse(installed) {
+            VStack(alignment: .trailing, spacing: 5) {
+                if catalog.selection == model.id {
+                    Label("Выбрана", systemImage: "checkmark").font(.caption).foregroundStyle(.secondary)
+                } else {
+                    Button("Выбрать") { catalog.selectLocal(installed) }
+                }
+                if let missingProjector, let size = missingProjector.formattedProjectorSize {
+                    Button("Модуль зрения · " + size) { catalog.download(missingProjector) }
+                        .help("Скачать модуль для работы с изображениями")
+                        .disabled(!catalog.changingFoldersAllowed || catalog.directoryOffline)
+                }
+            }
+        } else if installed == nil {
+            Button("Скачать") { catalog.download(model) }
+                .disabled(!catalog.changingFoldersAllowed || catalog.directoryOffline)
+        }
     }
 }

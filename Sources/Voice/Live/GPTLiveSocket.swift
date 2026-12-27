@@ -1,0 +1,469 @@
+import Foundation
+
+enum GPTLiveEvent {
+    case audio(Data)
+    case subtitle(String, reply: Bool)
+    case failure(String)
+    case closed
+    case interrupted
+}
+
+/// Keep audio from the moment the user starts the call. The socket can take
+/// longer than a spoken question to connect. Preserve that backlog when
+/// recording continues at the same rate as playback after locking Live.
+struct GPTLiveInputBuffer {
+    private static let second = 48_000
+    private var pending = Data()
+    private var startupBytes = 0
+    private var heldBytes = 0
+    var isEmpty: Bool { pending.isEmpty }
+
+    mutating func append(_ data: Data, connecting: Bool) -> Bool {
+        let limit = connecting ? Self.second * 15 + heldBytes : Self.second + startupBytes
+        guard data.count <= limit - pending.count else { return false }
+        pending.append(data)
+        if connecting { startupBytes = pending.count }
+        return true
+    }
+
+    mutating func appendHeld(_ data: Data) -> Bool {
+        guard pending.isEmpty, data.count <= GPTLiveHeldInput.maxBytes else { return false }
+        pending = data
+        heldBytes = data.count
+        startupBytes = data.count
+        return true
+    }
+
+    mutating func take() -> Data? {
+        let count = min(Self.second / 10, pending.count - pending.count % 2)
+        guard count > 0 else { return nil }
+        let data = pending.prefix(count)
+        pending.removeFirst(count)
+        startupBytes = min(startupBytes, pending.count)
+        heldBytes = max(0, heldBytes - count)
+        return data
+    }
+}
+
+/// Pace recorded and pre-handshake PCM on a monotonic 24 kHz timeline.
+/// A late network write must not cause the next seconds of audio to burst.
+struct GPTLiveInputClock {
+    private var next: TimeInterval = 0
+
+    mutating func reserve(bytes: Int, now: TimeInterval) -> TimeInterval {
+        let start = max(next, now - 0.015)
+        next = start + Double(bytes) / Double(GPTLivePCMQueue.sampleRate * 2)
+        return max(0, start - now)
+    }
+}
+
+@MainActor
+protocol GPTLiveSocketSession: AnyObject {
+    var hasPendingInput: Bool { get }
+    func prepare(key: String, voice: String, language: String, role: String,
+                 onEvent: @escaping (GPTLiveEvent) -> Void) throws
+    func connect() async throws
+    func append(_ pcm: Data)
+    func appendHeld(_ pcm: Data)
+    func stop()
+}
+
+@MainActor
+final class GPTLiveSocket: GPTLiveSocketSession, GPTLivePreviewSocketSession {
+    static let voices = [
+        "marin", "yomna", "nader", "pearl", "quartz", "ripple", "halo", "vesper", "aabha", "willow", "stone",
+        "gleam", "meridian", "bossa", "tempo", "beacon", "delta", "cinder", "calandria", "compas", "hornero",
+        "luciernaga", "destello", "senda", "lino", "nuri", "juni", "flitz", "brise", "sillage", "nira",
+        "harema", "shida", "noeul", "sandeul", "bailin", "tanyang", "yaz", "orkun",
+    ]
+
+    var hasPendingInput: Bool { connection?.hasPendingInput ?? false }
+    private var connection: GPTLiveConnection?
+    private var startupMessage: URLSessionWebSocketTask.Message?
+
+    func prepare(key: String, voice: String, language: String, role: String,
+                 onEvent: @escaping (GPTLiveEvent) -> Void) throws {
+        let selectedVoice = Self.voices.contains(voice) ? voice : "marin"
+        let replyLanguage = ["ru": "Russian", "en": "English", "uk": "Ukrainian"][language] ?? "Russian"
+        try prepare(key: key, voice: selectedVoice,
+                    instructions: "Have a natural voice conversation and answer in \(replyLanguage). Keep spoken answers concise. Answer directly using your own knowledge. Do not delegate or call tools.\n\(role)",
+                    onEvent: onEvent)
+    }
+
+    func preparePreview(key: String, voice: String, onEvent: @escaping (GPTLiveEvent) -> Void) throws {
+        guard Self.voices.contains(voice) else { throw GPTLiveError("Этот голос GPT Live недоступен.") }
+        try prepare(key: key, voice: voice,
+                    instructions: "This is a voice preview. Wait for the script. Read it once, then remain silent. Do not delegate or call tools.",
+                    onEvent: onEvent)
+    }
+
+    private func prepare(key: String, voice: String, instructions: String,
+                         onEvent: @escaping (GPTLiveEvent) -> Void) throws {
+        try Task.checkCancellation()
+        stop()
+        let apiKey = key.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !apiKey.isEmpty else { throw GPTLiveError("Добавьте ключ OpenAI для GPT Live.") }
+        startupMessage = try GPTLiveConnection.message([
+            "type": "session.start",
+            "session": [
+                "model": "gpt-live-1.2",
+                "instructions": instructions,
+                "audio": ["format": ["type": "audio/pcm", "rate": 24_000], "output": ["voice": voice]],
+                "delegation": ["type": "client"],
+                "store": false,
+            ],
+        ])
+        connection = GPTLiveConnection(key: apiKey, onEvent: onEvent)
+    }
+
+    func connect() async throws {
+        guard let next = connection, let start = startupMessage else { throw CancellationError() }
+        startupMessage = nil
+        do {
+            try await withTaskCancellationHandler {
+                try await next.start(with: start)
+                try Task.checkCancellation()
+                guard connection === next else { throw CancellationError() }
+            } onCancel: {
+                Task { @MainActor in next.stop() }
+            }
+        } catch {
+            if connection === next { connection = nil }
+            next.stop()
+            throw error
+        }
+    }
+
+    func requestPreviewSpeech(_ instructions: String) async throws {
+        guard let connection else { throw CancellationError() }
+        try await connection.requestPreviewSpeech(instructions)
+    }
+
+    func append(_ pcm: Data) { connection?.append(pcm) }
+    func appendHeld(_ pcm: Data) { connection?.append(pcm, held: true) }
+
+    func stop() {
+        let previous = connection
+        connection = nil
+        startupMessage = nil
+        previous?.stop()
+    }
+}
+
+struct GPTLiveError: LocalizedError {
+    let message: String
+
+    init(_ message: String) { self.message = message }
+
+    var errorDescription: String? { message }
+}
+
+private final class GPTLiveSessionDelegate: NSObject, URLSessionTaskDelegate {
+    // This connection carries a user-supplied credential for exactly api.openai.com.
+    func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
+                    newRequest request: URLRequest, completionHandler: @escaping @Sendable (URLRequest?) -> Void) {
+        completionHandler(nil)
+    }
+}
+
+@MainActor
+private final class GPTLiveConnection {
+    private enum State { case connecting, active, closing, finished }
+
+    private struct ServerEvent: Decodable {
+        struct ServerError: Decodable { let code: String? }
+
+        let type: String
+        let delta: String?
+        let start_ms: Int?
+        let end_ms: Int?
+        let reason: String?
+        let error: ServerError?
+    }
+
+    private struct Caption {
+        var text = ""
+        var lastEnd: Int?
+
+        mutating func append(_ fragment: String, start: Int?, end: Int?) -> String {
+            // GPT Live supplies timeline fragments without a turn identifier.
+            if let start, let lastEnd, start > lastEnd, start - lastEnd > 1_000 { text = "" }
+            text.append(fragment)
+            if text.count > 512 { text = String(text.suffix(512)) }
+            if let end { lastEnd = max(lastEnd ?? end, end) }
+            return text
+        }
+    }
+
+    private let session: URLSession
+    private let socket: URLSessionWebSocketTask
+    private var onEvent: ((GPTLiveEvent) -> Void)?
+    private var state = State.connecting
+    private var startup: CheckedContinuation<Void, Error>?
+    private var reader: Task<Void, Never>?
+    private var writer: Task<Void, Never>?
+    private var deadline: Task<Void, Never>?
+    private var heartbeat: Task<Void, Never>?
+    private var awaitingPong = false
+    private var activityToken: (any NSObjectProtocol)?
+    private var queuedPCM = GPTLiveInputBuffer()
+    private var inputClock = GPTLiveInputClock()
+    var hasPendingInput: Bool { writer != nil || !queuedPCM.isEmpty }
+    private var inputCaption = Caption()
+    private var outputCaption = Caption()
+
+    init(key: String, onEvent: @escaping (GPTLiveEvent) -> Void) {
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.httpShouldSetCookies = false
+        configuration.waitsForConnectivity = false
+        session = URLSession(configuration: configuration, delegate: GPTLiveSessionDelegate(), delegateQueue: nil)
+        var request = URLRequest(url: URL(string: "wss://api.openai.com/v1/live/sessions")!)
+        request.setValue("Bearer \(key)", forHTTPHeaderField: "Authorization")
+        socket = session.webSocketTask(with: request)
+        socket.maximumMessageSize = 1_048_576
+        self.onEvent = onEvent
+    }
+
+    deinit { session.invalidateAndCancel() }
+
+    static func message(_ body: [String: Any]) throws -> URLSessionWebSocketTask.Message {
+        let json = try JSONSerialization.data(withJSONObject: body)
+        return .string(String(decoding: json, as: UTF8.self))
+    }
+
+    func start(with firstMessage: URLSessionWebSocketTask.Message) async throws {
+        guard state == .connecting else { throw CancellationError() }
+        try Task.checkCancellation()
+        try await withCheckedThrowingContinuation { continuation in
+            startup = continuation
+            deadline = Task { [weak self] in
+                do { try await Task.sleep(for: .seconds(15)) } catch { return }
+                self?.fail(GPTLiveError("GPT Live не ответил за 15 секунд."))
+            }
+            socket.resume()
+            reader = Task { [weak self, socket] in
+                do {
+                    try await socket.send(firstMessage)
+                    while !Task.isCancelled {
+                        let message = try await socket.receive()
+                        guard self?.receive(message) == true else { return }
+                    }
+                } catch {
+                    self?.transportFailed(error)
+                }
+            }
+        }
+    }
+
+    func append(_ pcm: Data, held: Bool = false) {
+        guard (state == .active || state == .connecting), !pcm.isEmpty else { return }
+        // The service uses a continuous PCM timeline. Truncating a stalled
+        // queue silently changes the user's words and transcript timestamps.
+        let queued = held ? queuedPCM.appendHeld(pcm) : queuedPCM.append(pcm, connecting: state == .connecting)
+        guard queued else {
+            fail(GPTLiveError("Соединение с GPT Live не успевает передавать звук. Запустите разговор снова."))
+            return
+        }
+        if state == .active { startWriter() }
+    }
+
+    func requestPreviewSpeech(_ instructions: String) async throws {
+        try Task.checkCancellation()
+        guard state == .active else { throw CancellationError() }
+        let message = try Self.message([
+            "type": "session.instructions.append",
+            "delegation_id": NSNull(),
+            "content": instructions,
+        ])
+        do {
+            try await socket.send(message)
+        } catch {
+            try Task.checkCancellation()
+            throw GPTLiveError("Не удалось запросить образец голоса GPT Live.")
+        }
+    }
+
+    func stop() {
+        onEvent = nil
+        switch state {
+        case .connecting:
+            finish(error: CancellationError())
+        case .active:
+            state = .closing
+            heartbeat?.cancel()
+            heartbeat = nil
+            queuedPCM = GPTLiveInputBuffer()
+            // Retain this connection until the server finalizes it or the close deadline elapses.
+            deadline = Task {
+                do { try await Task.sleep(for: .seconds(3)) } catch { return }
+                finish()
+            }
+            startWriter()
+        case .closing, .finished:
+            break
+        }
+    }
+
+    private func startWriter() {
+        guard writer == nil else { return }
+        writer = Task { [weak self, socket] in
+            do {
+                while !Task.isCancelled {
+                    if self?.state == .closing {
+                        try await socket.send(.string(#"{"type":"session.close"}"#))
+                        break
+                    }
+                    guard let self, self.state == .active, let pcm = self.queuedPCM.take() else { break }
+                    let delay = self.inputClock.reserve(bytes: pcm.count, now: ProcessInfo.processInfo.systemUptime)
+                    if delay > 0 { try await Task.sleep(for: .seconds(delay)) }
+                    guard self.state == .active else { continue }
+                    let outgoing = try Self.message(["type": "session.input_audio.append", "audio": pcm.base64EncodedString()])
+                    try await socket.send(outgoing)
+                }
+                self?.writer = nil
+            } catch {
+                self?.transportFailed(error)
+            }
+        }
+    }
+
+    private func receive(_ message: URLSessionWebSocketTask.Message) -> Bool {
+        guard state != .finished else { return false }
+        let data: Data
+        switch message {
+        case .string(let text): data = Data(text.utf8)
+        case .data(let bytes): data = bytes
+        @unknown default: return true
+        }
+        guard let event = try? JSONDecoder().decode(ServerEvent.self, from: data) else { return true }
+        switch event.type {
+        case "session.started" where state == .connecting:
+            state = .active
+            startWriter()
+            deadline?.cancel()
+            deadline = nil
+            activityToken = ProcessInfo.processInfo.beginActivity(options: .userInitiatedAllowingIdleSystemSleep,
+                                                                 reason: "GPT Live voice conversation")
+            let continuation = startup
+            startup = nil
+            continuation?.resume()
+            startHeartbeat()
+        case "session.closed":
+            switch event.reason {
+            case "connection_lost":
+                fail(GPTLiveError("Соединение с GPT Live прервано."))
+            case "expired":
+                fail(GPTLiveError("Лимит времени сессии GPT Live исчерпан. Запустите разговор снова."))
+            case "content":
+                fail(GPTLiveError("OpenAI завершил разговор из-за фильтра безопасности GPT Live."))
+            case "error" where state != .closing:
+                fail(GPTLiveError("OpenAI завершил сессию GPT Live с ошибкой."))
+            default:
+                if state == .connecting {
+                    fail(GPTLiveError("OpenAI закрыл соединение до запуска GPT Live."))
+                } else {
+                    finish(event: .closed)
+                }
+            }
+        case "error":
+            fail(GPTLiveError(serverErrorMessage(code: event.error?.code)))
+        case "session.output_audio.delta" where state == .active:
+            if let encoded = event.delta, let pcm = Data(base64Encoded: encoded), !pcm.isEmpty,
+               pcm.count.isMultiple(of: 2) { onEvent?(.audio(pcm)) }
+        case "session.input_transcript.delta", "session.output_transcript.delta":
+            if let text = event.delta, !text.isEmpty, state == .active {
+                let reply = event.type == "session.output_transcript.delta"
+                let caption = reply ? outputCaption.append(text, start: event.start_ms, end: event.end_ms)
+                    : inputCaption.append(text, start: event.start_ms, end: event.end_ms)
+                onEvent?(.subtitle(caption, reply: reply))
+            }
+        default:
+            break
+        }
+        return state != .finished
+    }
+
+    private func startHeartbeat() {
+        heartbeat = Task { [weak self] in
+            while !Task.isCancelled {
+                do { try await Task.sleep(for: .seconds(8)) } catch { return }
+                self?.ping()
+                do { try await Task.sleep(for: .seconds(5)) } catch { return }
+                if self?.awaitingPong == true {
+                    self?.fail(GPTLiveError("Потеряно соединение с GPT Live."))
+                    return
+                }
+            }
+        }
+    }
+
+    private func ping() {
+        awaitingPong = true
+        socket.sendPing { [weak self] error in
+            Task { @MainActor in
+                guard let self, self.state == .active else { return }
+                self.awaitingPong = false
+                if let error { self.transportFailed(error) }
+            }
+        }
+    }
+
+    private func transportFailed(_ error: Error) {
+        guard state != .finished else { return }
+        if state == .closing { finish(); return }
+        let status = (socket.response as? HTTPURLResponse)?.statusCode
+        if status == 401 || status == 403 {
+            fail(GPTLiveError("OpenAI отклонил подключение. Проверьте ключ и доступ к GPT Live."))
+        } else if let status, status >= 400 {
+            fail(GPTLiveError("OpenAI отклонил подключение к GPT Live (HTTP \(status))."))
+        } else {
+            let code = (error as NSError).code
+            fail(GPTLiveError("Соединение с GPT Live прервано (код \(code))."))
+        }
+    }
+
+    private func serverErrorMessage(code: String?) -> String {
+        switch code {
+        case "input_audio_rate_limit_exceeded":
+            return "GPT Live не успел принять запись. Попробуйте ещё раз."
+        case "invalid_api_key", "invalid_authentication":
+            return "OpenAI отклонил ключ для GPT Live."
+        case "model_not_found", "insufficient_permissions":
+            return "У ключа OpenAI нет доступа к GPT Live."
+        default:
+            guard let code, code.utf8.count <= 64,
+                  code.utf8.allSatisfy({ (97...122).contains($0) || (48...57).contains($0) || $0 == 95 })
+            else { return "OpenAI вернул ошибку GPT Live." }
+            return "OpenAI вернул ошибку GPT Live (\(code))."
+        }
+    }
+
+    private func fail(_ error: GPTLiveError) {
+        let event: GPTLiveEvent? = state == .active ? .failure(error.message) : nil
+        finish(error: error, event: event)
+    }
+
+    private func finish(error: Error? = nil, event: GPTLiveEvent? = nil) {
+        guard state != .finished else { return }
+        state = .finished
+        deadline?.cancel()
+        reader?.cancel()
+        writer?.cancel()
+        heartbeat?.cancel()
+        deadline = nil
+        reader = nil
+        writer = nil
+        heartbeat = nil
+        if let activityToken { ProcessInfo.processInfo.endActivity(activityToken) }
+        activityToken = nil
+        queuedPCM = GPTLiveInputBuffer()
+        socket.cancel(with: .normalClosure, reason: nil)
+        session.finishTasksAndInvalidate()
+        let continuation = startup
+        startup = nil
+        continuation?.resume(throwing: error ?? CancellationError())
+        let handler = onEvent
+        onEvent = nil
+        if let event { handler?(event) }
+    }
+}

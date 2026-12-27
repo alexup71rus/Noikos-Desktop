@@ -62,6 +62,7 @@ struct MessageEditor: NSViewRepresentable {
                 return
             }
             if (event.keyCode == 36 || event.keyCode == 76) && !hasMarkedText() {
+                guard isEditable else { return }
                 if event.modifierFlags.intersection([.option, .shift]).isEmpty {
                     if !event.isARepeat { submit?() }
                 } else { insertNewlineIgnoringFieldEditor(self) }
@@ -136,6 +137,8 @@ struct MessageEditor: NSViewRepresentable {
         editor.drawsBackground = false
         editor.font = .systemFont(ofSize: 15)
         editor.textColor = .labelColor
+        editor.insertionPointColor = DesktopPalette.accent
+        editor.selectedTextAttributes = [.backgroundColor: DesktopPalette.highlight, .foregroundColor: NSColor.labelColor]
         editor.isAutomaticQuoteSubstitutionEnabled = false
         editor.isAutomaticDashSubstitutionEnabled = false
         editor.isAutomaticTextReplacementEnabled = false

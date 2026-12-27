@@ -12,6 +12,7 @@ let package = Package(
         .package(url: "https://github.com/weichsel/ZIPFoundation.git", exact: "0.9.21")
     ],
     targets: [
+        .target(name: "PurismCore", path: "PurismCore", exclude: ["LICENSE.txt"]),
         .binaryTarget(name: "llama", path: "Vendor/llama.xcframework"),
         .target(
             name: "KiwixBridge", path: "Bridge",
@@ -19,7 +20,7 @@ let package = Package(
             linkerSettings: [.unsafeFlags([kiwix + "/merged.a"]), .linkedLibrary("xml2"), .linkedLibrary("z")]
         ),
         .executableTarget(
-            name: "SuperGemDesktop", dependencies: ["llama", "KiwixBridge", "ZIPFoundation"],
+            name: "SuperGemDesktop", dependencies: ["llama", "PurismCore", "KiwixBridge", "ZIPFoundation"],
             path: "Sources",
             swiftSettings: [.unsafeFlags(["-Xcc", "-I" + xml])],
             linkerSettings: [.unsafeFlags(["-Xlinker", "-rpath", "-Xlinker", "@executable_path/../Frameworks"])]

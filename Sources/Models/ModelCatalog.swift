@@ -15,6 +15,7 @@ struct SavedProvider: Codable, Equatable, Identifiable {
     var profile: RemoteProfile
     var models: [RemoteProfile]
     fileprivate var credentialID: UUID
+    var livePreviewCredentialID: UUID { credentialID }
     fileprivate var legacyKeyPending = false
     // A manually entered model must still work when the server does not list it.
     fileprivate var selectedFromCatalog: Bool?
@@ -146,6 +147,7 @@ final class ModelCatalog: ObservableObject {
     @Published var error: String?
     // @Published emits before assignment. Chat settings must follow the committed selection synchronously.
     let selectionChanged = PassthroughSubject<Void, Never>()
+    let localModelChanged = PassthroughSubject<Void, Never>()
     @Published private var providerState: SavedProviderState {
         didSet { selectionChanged.send() }
     }
@@ -185,6 +187,11 @@ final class ModelCatalog: ObservableObject {
     private var refreshPending = false
     private var downloaded: [ModelFile] = []
     private var references: [ModelFile] = []
+    private var folderModels: [ModelFile] = []
+    private var folderScan: Task<Void, Never>?
+    @Published private(set) var scanningFolder = false
+    @Published private(set) var folderIssues: [String] = []
+    private var folderIndexKey: String { "folderModels." + directory.path }
     static let remote = "external"
     var current: ModelFile? { usableModel(id: selection) }
 
@@ -224,19 +231,21 @@ final class ModelCatalog: ObservableObject {
         } ?? []
         var seen = Set<String>()
         references = storedReferences.filter {
-            $0.isReferenced && !$0.isLiteRT && $0.weight.hasValidSHA256 && seen.insert($0.id).inserted
+            $0.isReferenced && !$0.isDiscovered && !$0.isLiteRT && $0.weight.hasValidSHA256 && seen.insert($0.id).inserted
         }.map { model in
             var model = model
             model.referencedWeight = model.referencedWeight?.restored()
             model.referencedProjector = model.referencedProjector?.restored()
             return model
         }
+        scanFolder()
         updateInstalled()
         if !isRemote && !directoryOffline && !installed.contains(where: { $0.id == selection })
-            && !index("modelIndex").contains(where: { $0.id == selection }) {
+            && !index("modelIndex").contains(where: { $0.id == selection })
+            && !index(folderIndexKey).contains(where: { $0.id == selection }) {
             selection = installed.first(where: \.isAvailable)?.id ?? ""
         }
-        if references != storedReferences { saveReferences() }
+        if activeReferences != storedReferences { saveReferences() }
         refreshCapabilities()
     }
 
@@ -275,6 +284,81 @@ final class ModelCatalog: ObservableObject {
         paused = staging.restore()
     }
 
+    deinit { folderScan?.cancel() }
+
+    private func scanFolder() {
+        folderScan?.cancel()
+        folderModels = []
+        folderIssues = []
+        scanningFolder = ModelFolders.accessible(directory)
+        guard scanningFolder else { return }
+        let cached = index(folderIndexKey).filter {
+            $0.isDiscovered && $0.isReferenced && $0.weight.hasValidSHA256 &&
+                $0.localURL.path.hasPrefix(directory.path + "/")
+        }
+        let managedPaths = Set(downloaded.map { $0.localURL.path })
+        folderModels = cached.filter {
+            !managedPaths.contains($0.localURL.path) && $0.isAvailable &&
+                $0.localURL.resolvingSymlinksInPath().path == $0.localURL.path
+        }
+        let library = directory
+        let managed = downloaded
+        let previous = cached + references
+        folderScan = Task { [weak self] in
+            guard !Task.isCancelled else { return }
+            let job = Task.detached(priority: .utility) {
+                try ModelDiscovery(directory: library, managed: managed, cached: previous)
+            }
+            let result = await withTaskCancellationHandler { await job.result } onCancel: { job.cancel() }
+            guard let self, !Task.isCancelled else { return }
+            defer { self.scanningFolder = false }
+            guard ModelFolders.accessible(library) else { return }
+            switch result {
+            case .success(let scan):
+                self.applyDiscovery(scan, cached: cached)
+            case .failure(let error):
+                self.folderIssues = [error.localizedDescription]
+            }
+        }
+    }
+
+    private func applyDiscovery(_ scan: ModelDiscovery, cached: [ModelFile]) {
+        folderIssues = scan.issues
+        let paths = Set(downloaded.map { $0.localURL.path })
+        let found = scan.models.filter { !paths.contains($0.localURL.path) && $0.isAvailable }.map { model in
+            // A manual selection made during hashing wins over automatic pairing.
+            folderModels.first { $0.id == model.id && $0.folderProjector == .manual
+                && $0.localURL == model.localURL && $0.referencedWeight?.identity == model.referencedWeight?.identity } ?? model
+        }
+        guard found != folderModels || cached != found else { return }
+        folderModels = found
+        saveFolderModels()
+        let before = installed
+        updateInstalled()
+        if selection.isEmpty || (folderIssues.isEmpty && cached.contains { $0.id == selection }
+            && !installed.contains { $0.id == selection }) {
+            selection = installed.first(where: \.isAvailable)?.id ?? ""
+        }
+        guard installed != before else { return }
+        let oldModels = Set(before)
+        for model in installed where !oldModels.contains(model) {
+            profiles[model.id] = nil
+            inspectionErrors[model.id] = nil
+        }
+        refreshCapabilities()
+    }
+
+    private func saveFolderModels() {
+        // Keep explicit choices for subfolders that could not be enumerated this time.
+        var cache = folderModels
+        if !folderIssues.isEmpty {
+            let ids = Set(cache.map(\.id))
+            cache += index(folderIndexKey).filter { $0.folderProjector == .manual && !ids.contains($0.id) }
+        }
+        defaults.set(try? JSONEncoder().encode(cache), forKey: folderIndexKey)
+        saveReferences()
+    }
+
     func chooseDirectory(_ url: URL?, for role: ModelFolders.Role) throws {
         guard changingFoldersAllowed else {
             throw SuperGemError("Приостановите загрузку или дождитесь проверки файлов.")
@@ -306,7 +390,9 @@ final class ModelCatalog: ObservableObject {
             model.referencedProjector = model.referencedProjector?.restored()
             return model
         }
-        if references != restored { references = restored; saveReferences() }
+        references = restored
+        scanFolder()
+        saveReferences()
         updateInstalled()
         if !directoryOffline { save() }
         if selection.isEmpty, let first = installed.first(where: \.isAvailable) { selection = first.id }
@@ -330,7 +416,7 @@ final class ModelCatalog: ObservableObject {
     func canUse(_ model: ModelFile) -> Bool { model.isAvailable && inspectionErrors[model.id] == nil }
 
     var recommendations: [ModelFile] {
-        ModelFile.featured.filter { $0.projector != nil } + ModelFile.gigaChatLightning
+        ModelFile.knownModels.sorted { $0.downloadSize < $1.downloadSize }
     }
 
     func missingProjector(for model: ModelFile) -> ModelFile? {
@@ -347,6 +433,24 @@ final class ModelCatalog: ObservableObject {
 
     func hasKey(for providerID: UUID) -> Bool {
         providers.first { $0.id == providerID }?.key(using: credential) != nil
+    }
+
+    var liveProviders: [SavedProvider] {
+        providers.filter { CloudDiscovery.isOpenAI($0.profile.base) }
+    }
+
+    func liveProvider(id: UUID?) -> SavedProvider? {
+        let available = liveProviders
+        if let id { return available.first { $0.id == id } }
+        return available.first { $0.id == activeProviderID } ?? (available.count == 1 ? available.first : nil)
+    }
+
+    func liveKey(id: UUID?) throws -> String {
+        guard let provider = liveProvider(id: id), let key = provider.key(using: credential),
+              !key.isEmpty, key.rangeOfCharacter(from: .controlCharacters) == nil else {
+            throw SuperGemError("Для GPT Live выберите сервер с ключом OpenAI в настройках голоса.")
+        }
+        return key
     }
 
     func selectRemote(_ profile: RemoteProfile) throws {
@@ -562,6 +666,7 @@ final class ModelCatalog: ObservableObject {
             $0.id == currentID && $1.id != currentID
         }
         inspecting = Set(queue.map(\.id))
+        localModelChanged.send()
         inspection = Task { [weak self] in
             for model in queue {
                 guard !Task.isCancelled else { return }
@@ -577,6 +682,7 @@ final class ModelCatalog: ObservableObject {
                     self.inspectionErrors[model.id] = error.localizedDescription
                 }
                 self.inspecting.remove(model.id)
+                if model.id == self.selection { self.localModelChanged.send() }
             }
         }
     }
@@ -585,7 +691,7 @@ final class ModelCatalog: ObservableObject {
         guard importingFilename == nil else { throw SuperGemError("Дождитесь проверки открытого файла GGUF.") }
         importingFilename = url.lastPathComponent
         defer { finishImport() }
-        let previous = references
+        let previous = references + folderModels
         let job = Task.detached(priority: .userInitiated) {
             let weight = try ReferencedGGUF(url)
             let existing = previous.first { $0.referencedWeight?.identity == weight.identity }
@@ -613,7 +719,9 @@ final class ModelCatalog: ObservableObject {
     }
 
     func setProjector(_ url: URL?, for model: ModelFile) async throws {
-        guard importingFilename == nil, var model = references.first(where: { $0.id == model.id }), model.isAvailable else {
+        guard importingFilename == nil, var model = activeReferences.first(where: {
+            $0.id == model.id && $0.referencedWeight == model.referencedWeight
+        }), model.isAvailable else {
             throw SuperGemError("Сначала откройте файл модели GGUF.")
         }
         importingFilename = url?.lastPathComponent ?? model.file
@@ -629,13 +737,21 @@ final class ModelCatalog: ObservableObject {
         let (reference, asset, inspection) = try await withTaskCancellationHandler { try await job.value } onCancel: { job.cancel() }
         try Task.checkCancellation()
         guard model.isAvailable, reference?.isAvailable != false,
-              let index = references.firstIndex(where: { $0.id == model.id }) else {
+              let index = (model.isDiscovered ? folderModels : references).firstIndex(where: {
+                  $0.id == model.id && $0.referencedWeight == model.referencedWeight
+              }) else {
             throw SuperGemError("Файлы модели изменились во время проверки.")
         }
         model.referencedProjector = reference
         model.projector = asset
-        references[index] = model
-        saveReferences()
+        if model.isDiscovered {
+            model.folderProjector = .manual
+            folderModels[index] = model
+            saveFolderModels()
+        } else {
+            references[index] = model
+            saveReferences()
+        }
         updateInstalled()
         refreshCapabilities(invalidating: model.id, with: inspection)
     }
@@ -790,7 +906,7 @@ final class ModelCatalog: ObservableObject {
             return
         }
         // The reference or the file itself may have changed while the dialog was open.
-        guard let weight = model.referencedWeight, !ReferencedGGUF.isBlob(weight.url),
+        guard !model.isDiscovered, let weight = model.referencedWeight, !ReferencedGGUF.isBlob(weight.url),
               references.contains(where: { $0.id == model.id && $0.referencedWeight == weight }),
               weight.isAvailable else {
             error = "Файл модели изменился или недоступен. Проверьте его расположение."
@@ -811,7 +927,7 @@ final class ModelCatalog: ObservableObject {
 
     func remove(_ model: ModelFile) {
         if model.isReferenced {
-            guard importingFilename == nil else { return }
+            guard importingFilename == nil, !model.isDiscovered else { return }
             references.removeAll { $0.id == model.id }
             saveReferences()
         } else {
@@ -847,7 +963,7 @@ final class ModelCatalog: ObservableObject {
         let index = index("modelIndex")
         // A digest-shaped filename alone cannot identify a downloaded copy on macOS.
         let models = (downloaded + index + paused.map(\.model) + ModelFile.knownModels).filter(ModelDownloadStaging.valid)
-        let externalFiles = references.flatMap { [$0.referencedWeight, $0.referencedProjector].compactMap { $0 } }
+        let externalFiles = (references + folderModels).flatMap { [$0.referencedWeight, $0.referencedProjector].compactMap { $0 } }
         let protected = Set(externalFiles.flatMap { [$0.url, $0.restored().url] }
             .map { $0.resolvingSymlinksInPath().standardizedFileURL.path.lowercased() })
         let assets = models.flatMap(\.assets)
@@ -896,7 +1012,7 @@ final class ModelCatalog: ObservableObject {
 
     private func deleteManaged(_ asset: ModelAsset) throws {
         let url = asset.localURL(in: directory)
-        if references.contains(where: { $0.localURL == url || $0.referencedProjector?.url == url }) { return }
+        if (references + folderModels).contains(where: { $0.localURL == url || $0.referencedProjector?.url == url }) { return }
         do {
             let values = try url.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey])
             guard values.isRegularFile == true, values.isSymbolicLink != true, asset.isInstalled(in: directory) else {
@@ -913,14 +1029,22 @@ final class ModelCatalog: ObservableObject {
         if let index = downloaded.firstIndex(where: { $0.id == model.id }) { downloaded[index] = stored }
         else { downloaded.append(stored) }
         save()
+        // The running enumerator may already have seen files published by this download.
+        if scanningFolder { scanFolder() }
+        saveReferences()
         updateInstalled()
         if selection.isEmpty { selection = model.id }
         refreshCapabilities(invalidating: model.id)
     }
 
+    private var activeReferences: [ModelFile] {
+        let reserved = Set((downloaded + references.filter(\.isAvailable)).map(\.id))
+        return references + folderModels.filter { !reserved.contains($0.id) }
+    }
+
     private func updateInstalled() {
-        let downloadedIDs = Set(downloaded.map(\.id))
-        let visibleReferences = references.filter { !downloadedIDs.contains($0.id) || $0.isAvailable }
+        let libraryIDs = Set((downloaded + folderModels).map(\.id))
+        let visibleReferences = activeReferences.filter { !libraryIDs.contains($0.id) || $0.isAvailable }
         let referencedIDs = Set(visibleReferences.map(\.id))
         installed = (visibleReferences + downloaded.filter { !referencedIDs.contains($0.id) }).sorted {
             let order = $0.displayName.localizedStandardCompare($1.displayName)
@@ -936,7 +1060,7 @@ final class ModelCatalog: ObservableObject {
     }
 
     private func saveReferences() {
-        defaults.set(try? JSONEncoder().encode(references), forKey: "referencedModelIndex")
+        defaults.set(try? JSONEncoder().encode(activeReferences), forKey: "referencedModelIndex")
     }
 
     nonisolated private static func prepareStorage(in directory: URL, expectedBytes: Int64, excludeFromBackup: Bool) throws {

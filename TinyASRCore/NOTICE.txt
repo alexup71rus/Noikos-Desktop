@@ -1,0 +1,3 @@
+Unmodified TinyASR runtime source
+https://github.com/dkaraush/tinyasr/tree/39021c5372df3d311c9968583c60331e03ab097b
+GNU GPL version 3 or later (LICENSE)

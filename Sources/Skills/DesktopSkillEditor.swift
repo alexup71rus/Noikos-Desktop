@@ -100,7 +100,7 @@ struct DesktopSkillEditor: View {
                         }
                     }
                     .keyboardShortcut(.defaultAction)
-                    .buttonStyle(.borderedProminent)
+                    .buttonStyle(.borderedProminent).tint(.actionFill)
                     .disabled(draft.validationMessage != nil)
                 }
             }

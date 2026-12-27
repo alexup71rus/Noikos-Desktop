@@ -578,7 +578,10 @@ extension ChatItem {
         // historical replay after switching to a remote or vision model.
         let files = localQR == true ? attachments.filter { $0.jpeg == nil } : attachments
         let data = files.filter { !vision || $0.jpeg == nil }.map { "\n\nФайл «\($0.name)» (данные):\n\($0.recognized)" }.joined()
-        return Turn(role: user ? "user" : "assistant", text: text + data, images: vision ? files.compactMap(\.jpeg) : [],
+        // The composer localizes generated photo prompts. Keep the model's
+        // native request in the initial turn and all follow-ups.
+        let prompt = user && automaticPhotoRequest == true && !context.isEmpty ? context : text
+        return Turn(role: user ? "user" : "assistant", text: prompt + data, images: vision ? files.compactMap(\.jpeg) : [],
                     sentAt: user ? createdAt : nil, utcOffset: user ? utcOffset : nil)
     }
 }

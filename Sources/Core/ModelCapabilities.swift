@@ -11,7 +11,10 @@ enum ModelMetadata {
     }
 
     static func inspect(weight: URL, projector: URL?) throws -> Inspection {
-        let model = try GGUFHeader(url: weight)
+        try inspect(model: GGUFHeader(url: weight), projector: projector.flatMap { try? GGUFHeader(url: $0) })
+    }
+
+    static func inspect(model: GGUFHeader, projector: GGUFHeader?) throws -> Inspection {
         guard let architecture = model.text("general.architecture"), architecture != "clip",
               !["adapter", "mmproj"].contains(model.text("general.type") ?? "") else {
             throw SuperGemError("Этот файл GGUF не содержит языковую модель.")
@@ -36,8 +39,7 @@ enum ModelMetadata {
         let family = try ModelFamily.localFormat(architecture: architecture,
                                                  tokenizer: model.text("tokenizer.ggml.pre") ?? "",
                                                  template: template, name: name).family
-        let vision = projector.flatMap { try? GGUFHeader(url: $0) }
-            .map { supportsImages(model: model, projector: $0, architecture: architecture, family: family) } ?? false
+        let vision = projector.map { supportsImages(model: model, projector: $0, family: family) } ?? false
         let maxContext = model.integer(architecture + ".context_length")
             .flatMap { $0 > 0 ? Int(exactly: $0) : nil }
         let defaultTemperature: Float?
@@ -62,8 +64,9 @@ enum ModelMetadata {
         return compact(name).contains("thinking") || compact(fineTune).contains("thinking") ? .always : .none
     }
 
-    private static func supportsImages(model: GGUFHeader, projector: GGUFHeader, architecture: String, family: ModelFamily) -> Bool {
-        guard projector.text("general.architecture") == "clip",
+    static func supportsImages(model: GGUFHeader, projector: GGUFHeader, family: ModelFamily) -> Bool {
+        guard let architecture = model.text("general.architecture"),
+              projector.text("general.architecture") == "clip",
               projector.integer("clip.has_vision_encoder") == 1,
               let projectorType = projector.text("clip.vision.projector_type") ?? projector.text("clip.projector_type")
         else { return false }
@@ -93,7 +96,7 @@ enum ModelMetadata {
     }
 }
 
-private struct GGUFHeader {
+struct GGUFHeader {
     private var strings: [String: String] = [:]
     private var integers: [String: UInt64] = [:]
     private var floats: [String: Float] = [:]

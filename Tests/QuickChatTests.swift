@@ -22,6 +22,14 @@ private actor PanelStream: ChatInference {
 @MainActor
 final class QuickChatTests: XCTestCase {
     func testScrollAwayDuringStreaming() async throws {
+        try await checkScrollAwayDuringStreaming(tracksGesture: true)
+    }
+
+    func testMouseWheelScrollAwayDuringStreaming() async throws {
+        try await checkScrollAwayDuringStreaming(tracksGesture: false)
+    }
+
+    private func checkScrollAwayDuringStreaming(tracksGesture: Bool) async throws {
         _ = NSApplication.shared
         let fixture = try ChatFixture()
         defer { fixture.close() }
@@ -51,6 +59,12 @@ final class QuickChatTests: XCTestCase {
         let scroll = try XCTUnwrap(history(in: host))
         let clip = scroll.contentView
         try await fixture.wait { clip.documentRect.height > 600 && abs(clip.documentRect.maxY - clip.bounds.maxY) < 1 }
+        let initialHeight = clip.bounds.height
+        window.setContentSize(NSSize(width: size.width, height: size.height - 70))
+        host.layoutSubtreeIfNeeded()
+        try await fixture.wait {
+            clip.bounds.height < initialHeight - 40 && abs(clip.documentRect.maxY - clip.bounds.maxY) < 1
+        }
         let start = clip.bounds.minY
         XCTAssertFalse(window.isVisible)
 
@@ -62,8 +76,10 @@ final class QuickChatTests: XCTestCase {
             XCTAssertTrue(hit.isDescendant(of: scroll))
             let wheel = try XCTUnwrap(CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 1,
                                              wheel1: 2, wheel2: 0, wheel3: 0))
-            let phase: CGScrollPhase = i == 0 ? .began : i == 8 ? .ended : .changed
-            wheel.setIntegerValueField(.scrollWheelEventScrollPhase, value: Int64(phase.rawValue))
+            if tracksGesture {
+                let phase: CGScrollPhase = i == 0 ? .began : i == 8 ? .ended : .changed
+                wheel.setIntegerValueField(.scrollWheelEventScrollPhase, value: Int64(phase.rawValue))
+            }
             hit.scrollWheel(with: try XCTUnwrap(NSEvent(cgEvent: wheel)))
             try await Task.sleep(for: .milliseconds(16))
         }

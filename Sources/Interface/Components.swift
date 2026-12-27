@@ -1,20 +1,5 @@
 import SwiftUI
 
-extension Color {
-    // macOS also uses the settings tint for unfilled buttons and picker labels.
-    static let accentForeground = adaptiveAccent(light: 0x0857AD, dark: 0x80C4FF)
-    static let reasoningForeground = adaptiveAccent(light: 0x5743AB, dark: 0xBCB1FF)
-    static let toolsForeground = adaptiveAccent(light: 0x006961, dark: 0x6CE1CF)
-
-    private static func adaptiveAccent(light: UInt32, dark: UInt32) -> Color {
-        Color(nsColor: NSColor(name: nil) { appearance in
-            let rgb = appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua ? dark : light
-            return NSColor(srgbRed: CGFloat(rgb >> 16) / 255, green: CGFloat((rgb >> 8) & 255) / 255,
-                           blue: CGFloat(rgb & 255) / 255, alpha: 1)
-        })
-    }
-}
-
 // The native macOS link button can keep its system blue even with an explicit tint.
 struct AccentLinkStyle: ButtonStyle {
     @Environment(\.isEnabled) private var enabled
@@ -46,7 +31,7 @@ struct Prism: View {
     var body: some View {
         Group {
             if let icon = Self.image { Image(nsImage: icon).resizable() }
-            else { Image(systemName: "hexagon.fill").resizable().foregroundStyle(Color.accentColor.gradient) }
+            else { Image(systemName: "hexagon.fill").resizable().foregroundStyle(Color.actionFill.gradient) }
         }
         .aspectRatio(contentMode: .fit)
         .frame(width: size, height: size)
@@ -58,7 +43,7 @@ struct RemovalStyle: ButtonStyle {
     var compact = false
     @Environment(\.isEnabled) private var enabled
     func makeBody(configuration: Configuration) -> some View {
-        let tint = enabled ? Color.red : Color.secondary
+        let tint = enabled ? Color.errorText : Color.secondary
         configuration.label
             .font(.callout.weight(.medium))
             .symbolRenderingMode(.monochrome)
@@ -253,10 +238,31 @@ struct ComputeModePicker: View {
     }
 }
 
+struct ModelMemoryButton: View {
+    @ObservedObject var memory: ModelMemory
+    var compact = false
+
+    private var title: String {
+        if memory.isLoading { return compact ? "Отменить" : "Отменить загрузку в память" }
+        if memory.isLoaded { return compact ? "Выгрузить" : "Выгрузить из памяти" }
+        return compact ? "Загрузить" : "Загрузить в память"
+    }
+
+    var body: some View {
+        Button(title) {
+            if memory.isLoaded || memory.isLoading { memory.unload() }
+            else { memory.load() }
+        }
+        .disabled(memory.target == nil)
+        .accessibilityIdentifier("ToggleModelMemory")
+    }
+}
+
 struct ModelMenu: View {
     @EnvironmentObject private var app: ApplicationController
     @ObservedObject var models: ModelCatalog
     @ObservedObject var chat: ChatSession
+    @ObservedObject var memory: ModelMemory
     var quick = false
 
     var body: some View {
@@ -282,6 +288,8 @@ struct ModelMenu: View {
                                 CPUThreadPicker(chat: chat, model: model).pickerStyle(.inline)
                             }
                         }
+                        ModelMemoryButton(memory: memory)
+                            .disabled(chat.localGenerationActive || models.checkingModel)
                     }
                 }
             }
@@ -332,8 +340,10 @@ struct ModelMenu: View {
                 Text(models.compactName)
                     .font(.system(size: quick ? 13 : 15, weight: .semibold))
                     .truncationMode(.middle).lineLimit(1)
-                if models.checkingModel {
+                if models.checkingModel || memory.isLoading {
                     ProgressView().controlSize(.mini)
+                } else if memory.loadError != nil {
+                    Image(systemName: "exclamationmark.triangle").foregroundStyle(Color.warningText)
                 }
             }.contentShape(Rectangle())
         }
@@ -341,7 +351,7 @@ struct ModelMenu: View {
         .tint(.accentForeground)
         .menuIndicator(.visible)
         .fixedSize(horizontal: false, vertical: true)
-        .help(models.activeName)
+        .help(memory.loadError ?? models.activeName)
         .accessibilityLabel("Модель")
         .accessibilityValue(models.activeName)
     }

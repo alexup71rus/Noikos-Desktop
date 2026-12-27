@@ -1,0 +1,161 @@
+import Combine
+import Foundation
+
+struct WeightTarget: Equatable, Sendable {
+    let file: URL
+    let mode: DesktopCompute.Mode
+}
+
+enum WeightState: Equatable, Sendable {
+    case empty
+    case loading(WeightTarget)
+    case ready(WeightTarget)
+    case failed(WeightTarget, String)
+}
+
+protocol ModelWeightManaging: ChatInference {
+    nonisolated var weightStates: AsyncStream<WeightState> { get }
+    func preload(_ target: WeightTarget) async
+    func setIdleTimeout(_ timeout: Duration?) async
+    func unloadIfMissing(from files: Set<URL>) async
+}
+
+/// One set of weights is shared by the chat, voice turns and the local API.
+/// A catalog refresh or a new conversation must not undo a manual or timed release.
+@MainActor
+final class ModelMemory: ObservableObject {
+    nonisolated static let defaultMinutes = 10
+    static let intervals = [1, 5, 10, 15, 30, 60, 120, 0]
+    private static let preloadKey = "local.preload"
+    private static let idleKey = "local.idleMinutes"
+    private let defaults: UserDefaults
+    private let models: ModelCatalog
+    private let engine: (any ModelWeightManaging)?
+    private var observations = Set<AnyCancellable>()
+    private var updates: Task<Void, Never>?
+    private var operation: Task<Void, Never>?
+    private var preloadPending = false
+    private var timeoutChange: Task<Void, Never>?
+    private var validation: Task<Void, Never>?
+    @Published private(set) var target: WeightTarget?
+    @Published private(set) var state: WeightState = .empty
+
+    @Published var preloadEnabled: Bool {
+        didSet {
+            guard preloadEnabled != oldValue else { return }
+            defaults.set(preloadEnabled, forKey: Self.preloadKey)
+            if preloadEnabled { load() }
+            else if preloadPending && !isLoaded { unload() }
+        }
+    }
+
+    @Published var idleMinutes: Int {
+        didSet {
+            guard idleMinutes != oldValue else { return }
+            defaults.set(idleMinutes, forKey: Self.idleKey)
+            applyTimeout()
+        }
+    }
+
+    var isLoaded: Bool {
+        if case .ready(let key) = state { return key == target }
+        return false
+    }
+
+    var isLoading: Bool {
+        if case .loading(let key) = state { return key == target }
+        return false
+    }
+
+    var loadError: String? {
+        if case .failed(let key, let error) = state, key == target { return error }
+        return nil
+    }
+
+    var otherResidentModel: ModelFile? {
+        guard case .ready(let key) = state, key != target else { return nil }
+        return models.installed.first { $0.localURL.standardizedFileURL == key.file }
+    }
+
+    init(models: ModelCatalog, engine: any ChatInference, defaults: UserDefaults) {
+        self.models = models
+        self.defaults = defaults
+        self.engine = engine as? any ModelWeightManaging
+        preloadEnabled = defaults.object(forKey: Self.preloadKey) as? Bool ?? true
+        let saved = defaults.object(forKey: Self.idleKey) as? Int
+        idleMinutes = saved.flatMap { Self.intervals.contains($0) ? $0 : nil } ?? Self.defaultMinutes
+        guard let engine = self.engine else { return }
+        let states = engine.weightStates
+        updates = Task { [weak self] in
+            for await state in states { self?.state = state }
+        }
+        models.selectionChanged.merge(with: models.localModelChanged)
+            .sink { [weak self] in self?.refresh() }
+            .store(in: &observations)
+        models.$installed.dropFirst().sink { [weak self] installed in
+            // The API can keep a different model resident, including with no idle timeout.
+            let files = Set(installed.filter(\.isAvailable).map { $0.localURL.standardizedFileURL })
+            self?.validation?.cancel()
+            self?.validation = Task { await engine.unloadIfMissing(from: files) }
+        }.store(in: &observations)
+        applyTimeout()
+        refresh()
+    }
+
+    private func applyTimeout() {
+        guard let engine else { return }
+        let delay: Duration? = idleMinutes == 0 ? nil : .seconds(idleMinutes * 60)
+        timeoutChange?.cancel()
+        timeoutChange = Task { await engine.setIdleTimeout(delay) }
+    }
+
+    private func refresh() {
+        let current = models.current
+        let next = current.map {
+            WeightTarget(file: $0.localURL.standardizedFileURL, mode: DesktopCompute.mode(for: $0.id, defaults: defaults))
+        }
+        guard next != target else { return }
+        // Metadata can arrive after selection, e.g. when an external drive reconnects.
+        if let model = current, models.installedCapabilities(model) == nil {
+            if target != nil { target = nil; unload() }
+            return
+        }
+        let previous = target
+        target = next
+        if next != nil, preloadEnabled { load() }
+        else if previous != nil { unload() }
+    }
+
+    func load() {
+        guard let engine, let target else { return }
+        operation?.cancel()
+        preloadPending = true
+        operation = Task { [weak self] in
+            guard !Task.isCancelled else { return }
+            await engine.preload(target)
+            if !Task.isCancelled { self?.preloadPending = false }
+        }
+    }
+
+    func unload() {
+        guard let engine else { return }
+        operation?.cancel()
+        preloadPending = false
+        operation = Task { await engine.unload() }
+    }
+
+    func stop() {
+        observations.removeAll()
+        updates?.cancel()
+        operation?.cancel()
+        timeoutChange?.cancel()
+        validation?.cancel()
+    }
+
+    deinit {
+        updates?.cancel()
+        operation?.cancel()
+        timeoutChange?.cancel()
+        validation?.cancel()
+    }
+}

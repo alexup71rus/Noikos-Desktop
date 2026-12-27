@@ -99,6 +99,18 @@ sed -i '' -e 's/фото или камера/фото/' -e 's/с фото или
 sed -i '' 's/на одном телефоне/на одном Mac/g' "$contents/Resources/Bundled/quiz/"{manifest.json,skill.md,card.html}
 ditto Vendor/SuperGem/Licenses "$contents/Resources/Licenses"
 cp LICENSE "$contents/Resources/Licenses/SuperGem.txt"
+cp PurismCore/LICENSE.txt "$contents/Resources/Licenses/PurismCore.txt"
+cp Resources/Live2D/Arch/LICENSE.md "$contents/Resources/Licenses/Arch-chan.md"
+ditto Resources/Live2D "$contents/Resources/Live2D"
+ditto Resources/TinyASR "$contents/Resources/TinyASR"
+mkdir "$contents/Resources/VoiceSilero"
+cp Resources/VoiceSilero/worker.py Scripts/silero-bootstrap.sh "$contents/Resources/VoiceSilero/"
+cp -p Vendor/VoiceASR/libtinyasr.dylib "$contents/Frameworks/"
+codesign --force --sign "${SIGN_IDENTITY:--}" --timestamp=none "$contents/Frameworks/libtinyasr.dylib"
+ditto Vendor/VoicePiper "$contents/Resources/VoicePiper"
+./Scripts/voices-sign.sh "$contents/Resources/VoicePiper"
+mv "$contents/Resources/VoicePiper/Licenses" "$contents/Resources/Licenses/Piper"
+cp Resources/TinyASR/*.txt "$contents/Resources/Licenses/"
 if [[ -d "$bin/ZIPFoundation_ZIPFoundation.bundle" ]]; then
     ditto "$bin/ZIPFoundation_ZIPFoundation.bundle" "$contents/Resources/ZIPFoundation_ZIPFoundation.bundle"
 fi

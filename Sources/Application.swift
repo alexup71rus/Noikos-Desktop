@@ -52,10 +52,14 @@ final class QuickPanel: NSPanel {
 final class ApplicationController: NSObject, NSApplicationDelegate, ObservableObject, NSWindowDelegate {
     private(set) lazy var workspace = DesktopWorkspace(models: ModelCatalog(), skills: SkillLibrary(), hub: ToolHub())
     private(set) lazy var localServer = LocalModelServer(workspace: workspace)
+    private let menuGem = MenuBarGem()
     private var statusItem: NSStatusItem!
     private var chatWindow: NSWindow?
     private var panel: QuickPanel?
     private var settingsWindow: NSWindow?
+    // Keep an explicit list: hidden/minimized windows still belong in the Dock.
+    // Voice controls, the menu extra and the companion never enter this list.
+    private var desktopWindows: [NSWindow] = []
     private var observations = Set<AnyCancellable>()
     private var panelObservers = Set<AnyCancellable>()
     private var closing = false
@@ -63,9 +67,26 @@ final class ApplicationController: NSObject, NSApplicationDelegate, ObservableOb
     private var transcriptHeight: CGFloat = 135
     private var quickControlsHeight = QuickPanelLayout.initialControls
     let voice = VoiceInput()
-    @Published var preferences = PreferencesPage.models
+    let voiceShortcut = VoiceShortcut()
+    let companion = DesktopCompanion()
+    let voices = VoiceLibrary()
+    lazy var dialogue = VoiceDialogue(input: TinyASRInput(), output: VoiceOutput(library: voices))
+    let voicePointer = VoicePointer()
+    let generalSettings = GeneralSettings()
+    @Published var preferences = PreferencesPage.general
+    @Published var modelSource = ModelSource.recommended
+
+    convenience init(workspace: DesktopWorkspace, dialogue: VoiceDialogue) {
+        self.init()
+        self.workspace = workspace
+        self.dialogue = dialogue
+    }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        let launchedAtLogin = GeneralSettings.launchedAtLogin(NSAppleEventManager.shared().currentAppleEvent)
+        generalSettings.$appearance.removeDuplicates().sink { appearance in
+            NSApp.appearance = appearance.appKitAppearance
+        }.store(in: &observations)
         do {
             try FileManager.default.createDirectory(at: DesktopPaths.root, withIntermediateDirectories: true,
                                                     attributes: [.posixPermissions: 0o700])
@@ -78,6 +99,26 @@ final class ApplicationController: NSObject, NSApplicationDelegate, ObservableOb
             button.sendAction(on: [.leftMouseUp, .rightMouseUp])
             button.setAccessibilityLabel("SuperGem")
         }
+        if workspace.models.isRemote { modelSource = .cloud }
+        else if !workspace.models.installed.isEmpty { modelSource = .local }
+        companion.app = self
+        companion.restore()
+        dialogue.$caption.removeDuplicates().sink { [weak self] value in
+            self?.companion.subtitle(value.text, reply: value.reply)
+        }.store(in: &observations)
+        dialogue.$enabled.removeDuplicates().sink { [weak self] enabled in
+            guard let self else { return }
+            if enabled {
+                self.voiceShortcut.start(onPress: { [weak self] in self?.startHold(.shortcut) },
+                                         onRelease: { [weak self] in self?.releaseShortcut() },
+                                         onCancel: { [weak self] in self?.cancelShortcut() })
+            } else {
+                self.voiceShortcut.stop()
+            }
+        }.store(in: &observations)
+        dialogue.$stage.filter { $0 == .off }.sink { [weak self] _ in
+            self?.voicePointer.stop()
+        }.store(in: &observations)
         workspace.$tab.sink { [weak self] tab in self?.watch(tab.chat) }.store(in: &observations)
         let volumes = NSWorkspace.shared.notificationCenter
         volumes.publisher(for: NSWorkspace.didMountNotification)
@@ -85,10 +126,16 @@ final class ApplicationController: NSObject, NSApplicationDelegate, ObservableOb
             .receive(on: DispatchQueue.main)
             .sink { [weak self] _ in self?.workspace.models.refreshDirectories() }
             .store(in: &observations)
+        volumes.publisher(for: NSWorkspace.willSleepNotification)
+            .merge(with: volumes.publisher(for: NSWorkspace.sessionDidResignActiveNotification))
+            .sink { [weak self] _ in self?.dialogue.end() }.store(in: &observations)
         localServer.launch()
         NotificationCenter.default.publisher(for: NSApplication.didChangeScreenParametersNotification)
-            .sink { [weak self] _ in self?.resizePanel() }.store(in: &observations)
-        eventMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+            .sink { [weak self] _ in self?.resizePanel(); self?.companion.resize() }.store(in: &observations)
+        eventMonitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .keyUp]) { [weak self] event in
+            if self?.voiceShortcut.isRecording == true { return event }
+            if self?.handleDialogueKey(event) == true { return nil }
+            guard event.type == .keyDown else { return event }
             guard let self, event.window?.attachedSheet == nil, !event.isARepeat,
                   event.modifierFlags.intersection(.deviceIndependentFlagsMask) == .command else { return event }
             switch event.charactersIgnoringModifiers {
@@ -100,21 +147,50 @@ final class ApplicationController: NSObject, NSApplicationDelegate, ObservableOb
             }
             return nil
         }
-        if !CommandLine.arguments.contains("--background") { showMain() }
+        if !launchedAtLogin && !CommandLine.arguments.contains("--background") { showMain() }
     }
 
     private func watch(_ chat: ChatSession) {
         panelObservers.removeAll()
+        dialogue.end()
         voice.stop()
-        chat.$busy.combineLatest(chat.$approval).receive(on: DispatchQueue.main)
-            .sink { [weak self] busy, approval in
+        let speech = dialogue.$stage.combineLatest(dialogue.levels, dialogue.$previewing, dialogue.$preparingPreview)
+        chat.$busy.combineLatest(voice.$listening, speech, chat.$approval)
+            .sink { [weak self] busy, dictating, state, approval in
+                guard let self else { return }
+                let (stage, level, preview, preparing) = state
+                if approval != nil { self.companion.update(.attention) }
+                else if preparing { self.companion.update(.thinking) }
+                else if preview || stage == .speaking { self.companion.update(.speaking, level: level) }
+                else if stage == .ready { self.companion.update(.ready) }
+                else if dictating || stage == .listening || stage == .starting { self.companion.update(.listening, level: level) }
+                else if busy || stage == .waiting || stage == .finishing { self.companion.update(.thinking) }
+                else { self.companion.update(.idle) }
+            }.store(in: &panelObservers)
+        chat.$busy.removeDuplicates().dropFirst().filter { !$0 }.receive(on: DispatchQueue.main)
+            .sink { [weak self, weak chat] _ in
+                if self?.dialogue.active == false, chat?.items.last?.problem == nil { self?.companion.react() }
+            }.store(in: &panelObservers)
+        chat.$busy.combineLatest(chat.$approval, dialogue.$stage, voice.$listening)
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] busy, approval, stage, dictating in
                 guard let self, let button = self.statusItem.button else { return }
-                let pending = approval != nil
-                let label = pending ? "SuperGem ждёт подтверждения" : (busy ? "SuperGem отвечает…" : "SuperGem")
-                button.image = NSImage(systemSymbolName: pending ? "questionmark.bubble.fill" :
-                    (busy ? "ellipsis.bubble.fill" : "hexagon"), accessibilityDescription: label)
-                if !busy && !pending { button.image = Self.statusIcon() }
-                button.toolTip = label
+                let state: (String?, String)
+                if approval != nil { state = ("questionmark.circle.fill", "SuperGem ждёт подтверждения") }
+                else if dictating { state = ("mic.fill", "Диктовка") }
+                else {
+                    state = switch stage {
+                    case .listening: (self.dialogue.symbol, self.dialogue.usesGPTLive ? "GPT Live · Слушаю" : "Слушаю")
+                    case .speaking: ("speaker.wave.2.fill", "Озвучиваю ответ")
+                    case .waiting, .finishing: (nil, "Готовлю ответ")
+                    case .starting: ("waveform", "Включаю микрофон")
+                    case .ready: ("pause.circle", "Разговор по кнопке")
+                    case .off: (nil, busy ? "SuperGem отвечает…" : "SuperGem")
+                    }
+                }
+                let waiting = busy || stage == .waiting || stage == .finishing
+                self.menuGem.display(on: button, waiting: waiting, symbol: state.0, label: state.1)
+                button.toolTip = state.1 + (stage == .off ? "" : " · Правая кнопка — меню разговора")
                 self.resizePanel()
             }.store(in: &panelObservers)
         chat.$items.map(\.isEmpty).removeDuplicates().receive(on: DispatchQueue.main)
@@ -123,38 +199,16 @@ final class ApplicationController: NSObject, NSApplicationDelegate, ObservableOb
             .sink { [weak self] _ in self?.showMain() }.store(in: &panelObservers)
     }
 
-    private static func statusIcon() -> NSImage {
-        let image = NSImage(size: .init(width: 19, height: 19), flipped: false) { _ in
-            let path = NSBezierPath()
-            for i in 0..<6 {
-                let angle = Double.pi * (Double(i) / 3 + 0.5)
-                let point = NSPoint(x: 9.5 + 9 * cos(angle), y: 9.5 + 9 * sin(angle))
-                if i == 0 { path.move(to: point) } else { path.line(to: point) }
-            }
-            path.close()
-            let cutout = NSBezierPath()
-            cutout.move(to: .init(x: 9.5, y: 16))
-            cutout.curve(to: .init(x: 15.5, y: 9.5), controlPoint1: .init(x: 10.7, y: 11.6), controlPoint2: .init(x: 11.3, y: 10.8))
-            cutout.curve(to: .init(x: 9.5, y: 3), controlPoint1: .init(x: 11.3, y: 8.2), controlPoint2: .init(x: 10.7, y: 7.4))
-            cutout.curve(to: .init(x: 3.5, y: 9.5), controlPoint1: .init(x: 8.3, y: 7.4), controlPoint2: .init(x: 7.7, y: 8.2))
-            cutout.curve(to: .init(x: 9.5, y: 16), controlPoint1: .init(x: 7.7, y: 10.8), controlPoint2: .init(x: 8.3, y: 11.6))
-            cutout.close()
-            path.append(cutout)
-            path.windingRule = .evenOdd
-            NSColor.black.setFill()
-            path.fill()
-            return true
-        }
-        image.isTemplate = true
-        return image
-    }
-
     @objc func togglePanel() {
         if NSApp.currentEvent?.type == .rightMouseUp || NSApp.currentEvent?.modifierFlags.contains(.control) == true {
             guard let button = statusItem.button else { return }
             let menu = NSMenu()
             menu.addItem(action("Открыть SuperGem", #selector(showMain), ""))
             menu.addItem(action("Новый чат", #selector(startChat), "n"))
+            menu.addItem(action(companion.enabled ? "Скрыть персонажа" : "Показать персонажа", #selector(toggleCompanion), ""))
+            if dialogue.enabled {
+                menu.addItem(action(dialogue.active ? "Завершить разговор" : "Начать Live", #selector(toggleDialogue), ""))
+            }
             menu.addItem(action("Настройки…", #selector(showSettings), ","))
             menu.addItem(.separator())
             menu.addItem(action("Завершить SuperGem", #selector(quit), "q"))
@@ -163,6 +217,62 @@ final class ApplicationController: NSObject, NSApplicationDelegate, ObservableOb
         }
         if panel?.isVisible == true { hidePanel(); return }
         showPanel()
+    }
+
+    @objc private func toggleCompanion() { companion.enabled.toggle() }
+
+    @objc func toggleDialogue() {
+        if dialogue.active { dialogue.end(); return }
+        beginConversation(.live)
+    }
+
+    private func beginConversation(_ activation: VoiceDialogue.Activation) {
+        guard dialogue.enabled else { openSettings(.voice); return }
+        if activation == .shortcut {
+            // Background dictation must leave the frontmost application untouched.
+            guard dialogue.usesGPTLive ? workspace.models.liveProvider(id: dialogue.liveProviderID) != nil
+                                      : workspace.models.hasSelection else { return }
+        } else if dialogue.usesGPTLive {
+            guard workspace.models.liveProvider(id: dialogue.liveProviderID) != nil else { openSettings(.voice); return }
+        } else if !workspace.models.hasSelection { openSettings(.models); return }
+        voice.stop()
+        dialogue.begin(in: workspace, activation: activation)
+    }
+
+    func startHold(_ source: VoiceDialogue.Activation) {
+        guard !closing, dialogue.enabled, source != .live, !dialogue.holding else { return }
+        if dialogue.takeOverReply(source) { return }
+        if dialogue.active {
+            // A held key must never inherit an open microphone from Live.
+            if dialogue.automatic || dialogue.stage == .speaking || dialogue.stage == .waiting {
+                dialogue.end()
+            } else { return }
+        }
+        guard !workspace.blocked else { return }
+        beginConversation(source)
+    }
+
+    func releaseShortcut() {
+        guard dialogue.holding, dialogue.activation == .shortcut else { return }
+        dialogue.finishPhrase()
+    }
+
+    func cancelShortcut() {
+        guard dialogue.holding, dialogue.activation == .shortcut else { return }
+        dialogue.end()
+    }
+
+    private func handleDialogueKey(_ event: NSEvent) -> Bool {
+        guard event.type == .keyDown, dialogue.active, let window = event.window,
+              (window === chatWindow || window === panel), window.attachedSheet == nil,
+              event.modifierFlags.intersection([.command, .control, .option, .shift]).isEmpty else { return false }
+        if let editor = window.firstResponder as? NSTextView, editor.isEditable { return false }
+        if event.keyCode == 53 { dialogue.end(); return true }
+        if event.keyCode == 36 && dialogue.stage == .listening && dialogue.automatic && !dialogue.usesGPTLive {
+            dialogue.finishPhrase()
+            return true
+        }
+        return false
     }
 
     func showPanel() {
@@ -174,6 +284,7 @@ final class ApplicationController: NSObject, NSApplicationDelegate, ObservableOb
             window.isFloatingPanel = true
             window.isReleasedWhenClosed = false
             window.hidesOnDeactivate = false
+            window.canHide = false
             window.collectionBehavior = [.moveToActiveSpace, .fullScreenAuxiliary, .transient, .ignoresCycle]
             window.isOpaque = false
             window.backgroundColor = .clear
@@ -207,13 +318,14 @@ final class ApplicationController: NSObject, NSApplicationDelegate, ObservableOb
     }
 
     func resizePanel() {
-        guard let panel, let button = statusItem.button else { return }
+        guard let panel else { return }
+        let button = statusItem?.button
         let chat = workspace.chat
-        let available = button.window?.screen?.visibleFrame.size ?? .init(width: 640, height: 720)
+        let available = button?.window?.screen?.visibleFrame.size ?? .init(width: 640, height: 720)
         let size = QuickPanelLayout.size(available: available, controls: quickControlsHeight,
-                                         transcript: chat.items.isEmpty ? nil : transcriptHeight)
+                                         transcript: chat.items.isEmpty || (dialogue.active && dialogue.usesGPTLive) ? nil : transcriptHeight)
         if panel.frame.size != size { panel.setContentSize(size) }
-        panel.position(below: button)
+        if let button { panel.position(below: button) }
         panel.invalidateShadow()
     }
 
@@ -227,7 +339,9 @@ final class ApplicationController: NSObject, NSApplicationDelegate, ObservableOb
     }
 
     func windowDidResignKey(_ notification: Notification) {
-        guard let window = notification.object as? NSWindow, window === panel else { return }
+        guard let window = notification.object as? NSWindow else { return }
+        voicePointer.cancelIfTracking(window: window, dialogue: dialogue)
+        guard window === panel else { return }
         DispatchQueue.main.async { [weak self] in
             guard let self, let panel = self.panel, !panel.isKeyWindow, panel.attachedSheet == nil,
                   NSApp.modalWindow == nil, NSApp.keyWindow?.isKind(of: NSOpenPanel.self) != true else { return }
@@ -235,13 +349,68 @@ final class ApplicationController: NSObject, NSApplicationDelegate, ObservableOb
         }
     }
 
+    private func bringForward(_ window: NSWindow) {
+        if !desktopWindows.contains(window) { desktopWindows.append(window) }
+        updateDock()
+        if window.isMiniaturized { window.deminiaturize(nil) }
+        window.makeKeyAndOrderFront(nil)
+        attachSettings()
+        var top = window
+        while let sheet = top.attachedSheet { top = sheet }
+        if top !== window { top.makeKeyAndOrderFront(nil) }
+        NSApp.activate()
+    }
+
+    private func attachSettings() {
+        guard let main = chatWindow, let settings = settingsWindow, settings.parent == nil,
+              desktopWindows.contains(main), desktopWindows.contains(settings),
+              !main.isMiniaturized, !settings.isMiniaturized else { return }
+        main.addChildWindow(settings, ordered: .above)
+    }
+
+    private func detachSettings() {
+        guard let settings = settingsWindow else { return }
+        settings.parent?.removeChildWindow(settings)
+    }
+
+    func windowWillMiniaturize(_ notification: Notification) {
+        guard let window = notification.object as? NSWindow else { return }
+        if window === chatWindow || window === settingsWindow { detachSettings() }
+    }
+
+    func windowDidDeminiaturize(_ notification: Notification) { attachSettings() }
+
+    private func updateDock() {
+        guard !closing, NSApp.delegate === self else { return }
+        let policy: NSApplication.ActivationPolicy = desktopWindows.isEmpty ? .accessory : .regular
+        if NSApp.activationPolicy() != policy { NSApp.setActivationPolicy(policy) }
+    }
+
+    func windowDidBecomeKey(_ notification: Notification) {
+        guard let window = notification.object as? NSWindow, let index = desktopWindows.firstIndex(of: window) else { return }
+        desktopWindows.remove(at: index)
+        desktopWindows.append(window)
+    }
+
     func windowWillClose(_ notification: Notification) {
         guard let window = notification.object as? NSWindow else { return }
+        voicePointer.cancelIfTracking(window: window, dialogue: dialogue)
+        if window === chatWindow || window === settingsWindow { detachSettings() }
         if window === chatWindow { voice.stop() }
+        if window === settingsWindow { dialogue.stopPreview() }
+        if let index = desktopWindows.firstIndex(of: window) {
+            desktopWindows.remove(at: index)
+            // Let AppKit finish closing sheets and ordering the window out first.
+            DispatchQueue.main.async { [weak self] in self?.updateDock() }
+        }
     }
 
     @objc func showMain() {
         hidePanel()
+        if let settingsWindow, settingsWindow.attachedSheet != nil {
+            bringForward(settingsWindow)
+            return
+        }
         if chatWindow == nil {
             let window = DesktopChat.makeWindow(workspace: workspace, app: self)
             window.delegate = self
@@ -249,20 +418,28 @@ final class ApplicationController: NSObject, NSApplicationDelegate, ObservableOb
             window.setFrameAutosaveName("SuperGem Main")
             chatWindow = window
         }
-        chatWindow?.makeKeyAndOrderFront(nil)
-        NSApp.activate()
+        if let chatWindow { bringForward(chatWindow) }
         workspace.focus += 1
     }
 
     @objc private func showSettings() { openSettings(preferences) }
 
-    func openSettings(_ page: PreferencesPage) {
+    func openSettings(_ page: PreferencesPage, source: ModelSource? = nil) {
         hidePanel()
+        if let settingsWindow, settingsWindow.attachedSheet != nil {
+            bringForward(settingsWindow)
+            return
+        }
+        if page == .models {
+            modelSource = source ?? (workspace.models.isRemote ? .cloud :
+                (workspace.models.installed.isEmpty ? .recommended : .local))
+        }
         preferences = page
         if settingsWindow == nil {
             let window = NSWindow(contentRect: .init(x: 0, y: 0, width: 858, height: 632),
-                                  styleMask: [.titled, .closable, .resizable, .fullSizeContentView], backing: .buffered, defer: false)
+                                  styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView], backing: .buffered, defer: false)
             window.title = "Настройки SuperGem"
+            window.delegate = self
             window.toolbarStyle = .unified
             window.isReleasedWhenClosed = false
             let initialFrame = window.frame
@@ -275,8 +452,7 @@ final class ApplicationController: NSObject, NSApplicationDelegate, ObservableOb
             window.setFrameAutosaveName("SuperGem Settings")
             settingsWindow = window
         }
-        settingsWindow?.makeKeyAndOrderFront(nil)
-        NSApp.activate()
+        if let settingsWindow { bringForward(settingsWindow) }
     }
 
     func openCard(_ id: String) {
@@ -297,14 +473,15 @@ final class ApplicationController: NSObject, NSApplicationDelegate, ObservableOb
         host.sizingOptions = []
         window.contentView = host
         window.center()
-        window.makeKeyAndOrderFront(nil)
-        NSApp.activate()
+        window.delegate = self
+        bringForward(window)
     }
 
     @objc func startChat() {
         guard !workspace.blocked else { NSSound.beep(); return }
         if panel?.isVisible != true { showMain() }
         voice.stop()
+        dialogue.end()
         Task { await workspace.newChat() }
     }
 
@@ -316,18 +493,30 @@ final class ApplicationController: NSObject, NSApplicationDelegate, ObservableOb
     @objc func quit() { NSApp.terminate(nil) }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
-        showMain()
-        return true
+        if let window = desktopWindows.last(where: { $0.attachedSheet != nil }) ?? desktopWindows.last {
+            bringForward(window)
+        } else {
+            showMain()
+        }
+        return false
     }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         if closing { return .terminateLater }
         closing = true
+        panelObservers.removeAll()
+        menuGem.stop()
+        voicePointer.stop()
+        voiceShortcut.stop()
+        workspace.modelMemory.stop()
         localServer.shutdown()
+        companion.dismiss()
+        dialogue.end()
         voice.stop()
         workspace.chat.stop()
         workspace.hub.mcp.shutdown()
         Task {
+            await voices.stopSynthesis()
             await workspace.chat.saveForBackground()
             sender.reply(toApplicationShouldTerminate: true)
         }

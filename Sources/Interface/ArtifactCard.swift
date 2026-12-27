@@ -27,6 +27,7 @@ struct ArtifactCard: View {
                     .frame(maxWidth: .infinity, maxHeight: expanded ? .infinity : nil)
             }
         }
+        .desktopPalette()
         .clipShape(RoundedRectangle(cornerRadius: expanded ? 0 : 17))
         .overlay {
             if !expanded { RoundedRectangle(cornerRadius: 17).strokeBorder(.primary.opacity(0.10)) }

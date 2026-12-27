@@ -32,7 +32,7 @@ struct SourcesPreferences: View {
                             }
                         }.toggleStyle(.checkbox)
                         if sources.unavailable.contains(source.id) {
-                            Image(systemName: "exclamationmark.triangle").foregroundStyle(.orange).help("Источник недоступен")
+                            Image(systemName: "exclamationmark.triangle").foregroundStyle(Color.warningText).help("Источник недоступен")
                         }
                         Spacer()
                         if source.isLocal {
@@ -54,7 +54,7 @@ struct SourcesPreferences: View {
                     Button("Добавить файлы…") { kind = .file; choosing = true }
                     if adding { ProgressView().controlSize(.small) }
                 }.disabled(adding)
-                if let problem { Text(problem).foregroundStyle(.red) }
+                if let problem { Text(problem).foregroundStyle(Color.errorText) }
             }
         }
         .formStyle(.grouped)
@@ -111,7 +111,7 @@ struct KnowledgePreferences: View {
                         }
                     }
                 }
-                if let error = store.error { Text(error).foregroundStyle(.red) }
+                if let error = store.error { Text(error).foregroundStyle(Color.errorText) }
                 HStack {
                     Button("Импорт ZIM…") { choosing = true }
                     Button("Каталог Kiwix…") { browsing = true }

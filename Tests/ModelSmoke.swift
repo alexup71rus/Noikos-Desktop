@@ -116,8 +116,19 @@ func runDesktopModelSmoke() async throws {
     let known = ModelFile.gigaChatLightning.last
     try expectModel(known?.family == .gigachat && known?.isLiteRT == false,
                     "Curated GigaChat Q6 uses GGUF")
-    try expectModel(configured.recommendations.allSatisfy { !$0.isLiteRT }, "Desktop offers only GGUF")
-    XCTAssertTrue(configured.recommendations.allSatisfy { $0.projector != nil || $0.family == .gigachat })
+    let recommendations = configured.recommendations
+    let sizes = recommendations.map(\.downloadSize)
+    XCTAssertEqual(sizes, sizes.sorted())
+    XCTAssertEqual(Set(recommendations.map(\.id)).count, recommendations.count)
+    XCTAssertTrue(recommendations.contains { $0.family == .lfm && $0.projector == nil })
+    XCTAssertTrue(recommendations.contains { $0.downloadSize < 1_000_000_000 && $0.projector != nil })
+    XCTAssertTrue(recommendations.contains { $0.downloadSize > 10_000_000_000 && $0.projector != nil })
+    for model in recommendations {
+        XCTAssertTrue(ModelDownloadStaging.valid(model), model.repo)
+        XCTAssertEqual(model.repositoryURL?.host, "huggingface.co", model.repo)
+        XCTAssertEqual(model.origin?.original.host, "huggingface.co", model.repo)
+        XCTAssertEqual(model.origin?.terms.scheme, "https", model.repo)
+    }
     try expectModel(!HuggingFace.validRepository("org/..") && !HuggingFace.validAssetPath("../model.gguf"),
                     "Catalogue paths stay inside Hugging Face repositories")
     try await checkDesktopModelCatalogue()

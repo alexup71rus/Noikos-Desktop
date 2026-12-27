@@ -26,7 +26,8 @@ struct ConversationSidebar: View {
                         Button { app.startChat() } label: {
                             Label("Новый чат", systemImage: "bubble.left")
                                 .padding(.horizontal, 10).frame(maxWidth: .infinity, minHeight: 34, alignment: .leading)
-                                .background(.primary.opacity(0.07), in: RoundedRectangle(cornerRadius: 9))
+                                .foregroundStyle(Color.selectedLabel)
+                                .background(Color.selectedSurface, in: RoundedRectangle(cornerRadius: 9))
                         }.buttonStyle(.plain).padding(.horizontal, 10)
                     } else {
                         let found = workspace.conversations.filter { query.isEmpty || $0.title.localizedStandardContains(query) }
@@ -43,12 +44,15 @@ struct ConversationSidebar: View {
                 }.padding(.bottom, 14)
             }
             VStack(spacing: 0) {
-                sectionButton("Навыки", icon: "square.stack.3d.up", page: .skills)
-                sectionButton("Настройки", icon: "gearshape", page: .models)
+                sectionButton("Голос", icon: "waveform", page: .voice)
+                sectionButton("Настройки", icon: "gearshape", page: app.preferences)
             }
             .padding(10)
         }
         .background(MaterialBackdrop(material: .sidebar))
+        .onChange(of: workspace.tab.id) { _, _ in
+            if workspace.chat.items.isEmpty { query = "" }
+        }
         .alert("Удалить все чаты?", isPresented: $clearAll) {
             Button("Отмена", role: .cancel) {}
             Button("Удалить все", role: .destructive) {
@@ -107,6 +111,8 @@ struct ConversationSidebar: View {
                 Task { await workspace.select(item.id) }
             } label: {
                 Text(item.title).lineLimit(1)
+                    .foregroundStyle(active ? Color.selectedLabel : .primary)
+                    .fontWeight(active ? .medium : .regular)
                     .frame(maxWidth: .infinity, minHeight: 34, alignment: .leading)
                     .padding(.leading, 10).contentShape(Rectangle())
             }
@@ -119,7 +125,7 @@ struct ConversationSidebar: View {
             .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize().padding(.trailing, 4)
             .accessibilityLabel("Действия с чатом")
         }
-        .background(.primary.opacity(active ? 0.083 : 0), in: RoundedRectangle(cornerRadius: 9))
+        .background(active ? Color.selectedSurface : .clear, in: RoundedRectangle(cornerRadius: 9))
         .contextMenu { actions(item) }
         .padding(.horizontal, 10)
     }

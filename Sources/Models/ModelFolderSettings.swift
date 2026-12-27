@@ -1,32 +1,57 @@
 import SwiftUI
 
 struct ModelFolderSettings: View {
+    @State private var filePanel = FilePanelHost()
     @ObservedObject var catalog: ModelCatalog
+    @State private var expanded = false
     @State private var editing: ModelFolders.Role?
     @State private var path = ""
     @State private var problem: String?
 
     var body: some View {
         Section {
-            row(.models, url: catalog.directory, standard: catalog.usingDefaultModels)
-            row(.adapters, url: catalog.adapterDirectory, standard: catalog.usingDefaultAdapters)
-            if !catalog.changingFoldersAllowed {
-                Text("Для смены папки приостановите загрузку или дождитесь проверки файлов.")
-                    .font(.caption).foregroundStyle(.secondary)
+            DisclosureGroup(isExpanded: $expanded) {
+                VStack(alignment: .leading, spacing: 10) {
+                    row(.models, url: catalog.directory, standard: catalog.usingDefaultModels)
+                    Divider()
+                    row(.adapters, url: catalog.adapterDirectory, standard: catalog.usingDefaultAdapters)
+                    HStack {
+                        Button { catalog.refreshDirectories() } label: {
+                            Label("Проверить папки", systemImage: "arrow.clockwise")
+                        }
+                        .disabled(!catalog.changingFoldersAllowed)
+                        .controlSize(.small)
+                        if catalog.scanningFolder {
+                            ProgressView().controlSize(.small)
+                        }
+                    }
+                    if !catalog.changingFoldersAllowed {
+                        Text("Для смены папки приостановите загрузку или дождитесь проверки файлов.")
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
+                }
+                .padding(.vertical, 8)
+            } label: {
+                HStack {
+                    Text("Папки на диске")
+                    if !expanded && catalog.directoryOffline {
+                        Spacer(minLength: 4)
+                        Label("Папка моделей недоступна", systemImage: "exclamationmark.triangle")
+                            .font(.caption).foregroundStyle(Color.warningText)
+                    }
+                }
             }
-        } header: {
-            HStack {
-                Text("Папки на диске")
-                Spacer()
-                Button("Обновить") { catalog.refreshDirectories() }
-                    .disabled(!catalog.changingFoldersAllowed).controlSize(.small)
+            if !catalog.scanningFolder && !catalog.folderIssues.isEmpty {
+                DisclosureGroup("Проблемы при проверке GGUF (\(catalog.folderIssues.count))") {
+                    Text(catalog.folderIssues.joined(separator: "\n")).font(.caption).textSelection(.enabled)
+                }
             }
         }
         .sheet(item: $editing) { role in
             VStack(alignment: .leading, spacing: 14) {
                 Text(role.title).font(.headline)
                 Text(role == .models
-                     ? "Выберите папку для загрузок. После переноса папки Models укажите здесь её новое расположение."
+                     ? "Выберите папку с моделями. SuperGem найдёт GGUF в ней и подпапках и будет сохранять новые загрузки сюда."
                      : "Выберите папку для чтения и импорта адаптеров. Ранее сохранённые файлы останутся на месте.")
                     .fixedSize(horizontal: false, vertical: true)
                 HStack {
@@ -35,7 +60,7 @@ struct ModelFolderSettings: View {
                         .onChange(of: path) { _, _ in problem = nil }
                     Button("Обзор…") { browse() }
                 }
-                if let problem { Text(problem).foregroundStyle(.red).fixedSize(horizontal: false, vertical: true) }
+                if let problem { Text(problem).foregroundStyle(Color.errorText).fixedSize(horizontal: false, vertical: true) }
                 HStack {
                     Button("По умолчанию") { apply(nil, to: role) }
                     Spacer()
@@ -46,6 +71,7 @@ struct ModelFolderSettings: View {
                     }.keyboardShortcut(.defaultAction)
                 }
             }.padding(20).frame(width: 530)
+            .background(filePanel)
         }
     }
 
@@ -57,14 +83,14 @@ struct ModelFolderSettings: View {
                 Text(url.path).lineLimit(1).truncationMode(.middle).font(.caption)
                     .foregroundStyle(.secondary).textSelection(.enabled).help(url.path)
                 if !standard && !accessible {
-                    Text("Папка недоступна. Подключите диск или измените путь.").font(.caption).foregroundStyle(.orange)
+                    Text("Папка недоступна. Подключите диск или измените путь.").font(.caption).foregroundStyle(Color.warningText)
                 } else if accessible && !FileManager.default.isWritableFile(atPath: url.path) {
-                    Text("Только чтение").font(.caption).foregroundStyle(.orange)
+                    Text("Только чтение").font(.caption).foregroundStyle(Color.warningText)
                 }
             }
             Spacer(minLength: 4)
             Button { NSWorkspace.shared.open(url) } label: { Image(systemName: "folder") }
-                .help("Открыть в Finder").disabled(!accessible)
+                .help("Открыть в Finder").accessibilityLabel("Открыть в Finder").disabled(!accessible)
             Button("Изменить…") {
                 path = url.path
                 problem = nil
@@ -81,7 +107,7 @@ struct ModelFolderSettings: View {
         panel.showsHiddenFiles = true
         panel.prompt = "Выбрать"
         if let url = try? ModelFolders.parse(path), ModelFolders.accessible(url) { panel.directoryURL = url }
-        if panel.runModal() == .OK, let url = panel.url { path = url.path }
+        filePanel.present(panel) { path = $0.path }
     }
 
     private func apply(_ url: URL?, to role: ModelFolders.Role) {

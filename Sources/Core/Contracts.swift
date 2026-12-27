@@ -325,13 +325,6 @@ struct LocalOptions: Sendable {
     var adapter: LocalAdapter? = nil
     var compute = DesktopCompute()
     var onDecode: @Sendable (DecodeSample) -> Void = { _ in }
-
-    // Both runtimes renew the lease after a request. Backgrounding by itself
-    // does not invalidate the model or the conversation.
-    static func idleMinutes(for contextLimit: Int) -> Int {
-        let tokens = min(16_384, max(4096, contextLimit))
-        return (tokens * 5 + 2048) / 4096
-    }
 }
 
 struct ContextUsage: Sendable {

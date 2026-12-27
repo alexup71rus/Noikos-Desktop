@@ -79,23 +79,9 @@ struct InferenceBridge {
         guard let rawMessages = json["messages"] as? [Object], !rawMessages.isEmpty else {
             throw Failure.invalid("Specify at least one message.")
         }
-        let messages: [Turn]
-        if model.family == .joyCaption {
-            guard let latestUser = rawMessages.last(where: { $0["role"] as? String == "user" }) else {
-                throw Failure.invalid("Specify at least one user message.")
-            }
-            let user = try parseMessage(latestUser)
-            guard user.images.count == 1 else { throw Failure.invalid("JoyCaption requires one image in the latest user message.") }
-            let system = try rawMessages.filter { message in
-                let role = message["role"] as? String
-                return role == "system" || role == "developer"
-            }.map(parseMessage)
-            messages = system + [user]
-        } else {
-            messages = try rawMessages.map(parseMessage)
-            guard messages.contains(where: { $0.role == "user" }) else {
-                throw Failure.invalid("Specify at least one user message.")
-            }
+        let messages = try rawMessages.map(parseMessage)
+        guard messages.contains(where: { $0.role == "user" }) else {
+            throw Failure.invalid("Specify at least one user message.")
         }
         let images = messages.reduce(0) { $0 + $1.images.count }
         if images > 12 { throw Failure.context }

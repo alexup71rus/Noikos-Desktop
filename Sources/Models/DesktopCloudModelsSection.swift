@@ -35,7 +35,7 @@ struct DesktopCloudModelsSection: View {
     var body: some View {
         Group {
             if let provider {
-                Section {
+                Section("Подключение API") {
                     HStack(spacing: 7) {
                         Picker("Провайдер", selection: Binding(
                             get: { provider.id },
@@ -47,12 +47,23 @@ struct DesktopCloudModelsSection: View {
                         .accessibilityLabel("Провайдер")
                         .accessibilityIdentifier("cloudProviderPicker")
                         Spacer(minLength: 4)
-                        RoundButton("plus", "Добавить провайдера") { editing = Edit(provider: nil) }
-                            .accessibilityIdentifier("addCloudProvider")
-                        RoundButton("pencil", "Изменить провайдера") { editing = Edit(provider: provider) }
-                            .accessibilityIdentifier("editCloudProvider")
-                        RemoveButton("Удалить провайдера") { removing = provider }
-                            .accessibilityIdentifier("removeCloudProvider")
+                        Button { editing = Edit(provider: nil) } label: {
+                            Label("Добавить", systemImage: "plus")
+                        }
+                        .accessibilityLabel("Добавить провайдера")
+                        .accessibilityIdentifier("addCloudProvider")
+                        Menu {
+                            Button("Изменить провайдера…") { editing = Edit(provider: provider) }
+                                .accessibilityIdentifier("editCloudProvider")
+                            Button("Удалить провайдера…", role: .destructive) { removing = provider }
+                                .accessibilityIdentifier("removeCloudProvider")
+                        } label: {
+                            Image(systemName: "ellipsis.circle")
+                        }
+                        .menuStyle(.borderlessButton)
+                        .menuIndicator(.hidden)
+                        .fixedSize()
+                        .accessibilityLabel("Действия провайдера")
                     }
                     Text(provider.profile.base).lineLimit(1).truncationMode(.middle).textSelection(.enabled)
                         .font(.callout).foregroundStyle(.secondary)
@@ -67,7 +78,7 @@ struct DesktopCloudModelsSection: View {
                         Button { editing = Edit(provider: nil) } label: {
                             Label("Добавить провайдера…", systemImage: "plus")
                         }
-                        .buttonStyle(.borderedProminent).accessibilityIdentifier("addCloudProvider")
+                        .buttonStyle(.borderedProminent).tint(.actionFill).accessibilityIdentifier("addCloudProvider")
                     }.padding(.vertical, 8)
                 }
             }
@@ -116,8 +127,9 @@ struct DesktopCloudModelsSection: View {
         }
         return Section("Модели провайдера") {
             HStack(spacing: 8) {
-                Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
-                TextField("Поиск моделей", text: $query).labelsHidden().textFieldStyle(.plain)
+                Image(systemName: "magnifyingglass").foregroundStyle(.secondary).accessibilityHidden(true)
+                TextField("Поиск моделей", text: $query, prompt: Text("Имя или ID модели"))
+                    .labelsHidden().textFieldStyle(.plain)
                     .multilineTextAlignment(.leading).accessibilityIdentifier("cloudModelSearch")
                 if !query.isEmpty {
                     RoundButton("xmark.circle.fill", "Сбросить поиск", diameter: 22) { query = "" }
@@ -240,7 +252,7 @@ private struct ProviderEditor: View {
                 }
                 .padding(.top, 6)
             }
-            if let status { Text(status).font(.callout).foregroundStyle(.red).fixedSize(horizontal: false, vertical: true) }
+            if let status { Text(status).font(.callout).foregroundStyle(Color.errorText).fixedSize(horizontal: false, vertical: true) }
             HStack {
                 Spacer()
                 Button("Отмена") { dismiss() }.keyboardShortcut(.cancelAction)

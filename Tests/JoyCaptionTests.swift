@@ -1,3 +1,6 @@
+import CoreGraphics
+import ImageIO
+import UniformTypeIdentifiers
 import XCTest
 @testable import SuperGemDesktop
 
@@ -16,7 +19,7 @@ final class JoyCaptionTests: XCTestCase {
                                 "clip.vision.embedding_length": 1152, "clip.vision.block_count": 26])
     }
 
-    @MainActor func testManualPairAndPhotoOnlyChat() async throws {
+    @MainActor func testTextAndPhotoChatWithOptionalProjector() async throws {
         let fixture = try ChatFixture()
         defer { fixture.close() }
         let weight = fixture.root.appending(path: "Renamed weight.gguf")
@@ -30,14 +33,56 @@ final class JoyCaptionTests: XCTestCase {
         let model = try XCTUnwrap(fixture.models.current)
         XCTAssertEqual(model.family, .joyCaption)
         XCTAssertFalse(fixture.models.capabilities.vision)
-        let server = LocalModelServer(workspace: fixture.workspace(ScriptedEngine([])), defaults: fixture.defaults,
-                                      credential: .init(read: { XCTFail("Incomplete JoyCaption reached server startup"); return nil },
-                                                        write: { _ in XCTFail("Incomplete JoyCaption requested a key") }),
-                                      addresses: [.loopback])
-        defer { server.shutdown() }
-        server.start()
-        XCTAssertEqual(server.phase, .error("Подключите модуль зрения JoyCaption в списке моделей."))
-        XCTAssertFalse(server.enabled)
+
+        let first = Data([1])
+        let second = Data([2])
+        let third = Data([3])
+        let engine = ScriptedEngine([
+            { messages, tools in
+                XCTAssertTrue(tools.isEmpty)
+                XCTAssertEqual(messages.map(\.role), ["system", "user"])
+                XCTAssertTrue(messages[0].text.hasPrefix(LocalPrompt.joyCaptionChatSystem))
+                XCTAssertEqual(messages[1].text, "Let's talk.")
+                XCTAssertTrue(messages[1].images.isEmpty)
+                return Reply(text: "Hello.")
+            },
+            { messages, tools in
+                XCTAssertTrue(tools.isEmpty)
+                XCTAssertEqual(messages.map(\.role), ["system", "user", "assistant", "user"])
+                XCTAssertTrue(messages[0].text.hasPrefix(LocalPrompt.joyCaptionSystem))
+                XCTAssertEqual(messages[2].text, "Hello.")
+                XCTAssertEqual(messages[3].text, LocalPrompt.joyCaptionRequest)
+                XCTAssertEqual(messages[3].images, [first])
+                return Reply(text: "The first photo.")
+            },
+            { messages, tools in
+                XCTAssertTrue(tools.isEmpty)
+                XCTAssertEqual(messages.map(\.role), ["system", "user", "assistant", "user", "assistant", "user"])
+                XCTAssertEqual(messages[3].images, [first])
+                XCTAssertEqual(messages[5].text, LocalPrompt.joyCaptionMultipleImagesRequest)
+                XCTAssertEqual(messages[5].images, [second, third])
+                return Reply(text: "The next two photos.")
+            },
+            { messages, tools in
+                XCTAssertTrue(tools.isEmpty)
+                XCTAssertTrue(messages[0].text.hasPrefix(LocalPrompt.joyCaptionChatSystem))
+                XCTAssertEqual(messages.flatMap(\.images), [first, second, third])
+                XCTAssertEqual(messages.last?.text, "What about the last photo?")
+                XCTAssertEqual(messages.last?.images, [])
+                return Reply(text: "Another detail.")
+            }
+        ])
+        let chat = fixture.session(engine)
+        chat.toolsEnabled = true
+        chat.draft = "Let's talk."
+        chat.send()
+        try await fixture.wait { !chat.busy }
+        XCTAssertEqual(chat.items.last?.text, "Hello.")
+
+        chat.attachments = [Attachment(name: "first.jpg", text: "", jpeg: first)]
+        chat.send()
+        XCTAssertEqual(chat.error, "Подключите модуль зрения JoyCaption в списке моделей.")
+        XCTAssertEqual(chat.attachments.first?.jpeg, first)
         do {
             try await fixture.models.setProjector(wrongProjector, for: model)
             XCTFail("An unrelated MLP projector was accepted")
@@ -46,37 +91,59 @@ final class JoyCaptionTests: XCTestCase {
         XCTAssertTrue(fixture.models.capabilities.vision)
         XCTAssertEqual(fixture.models.current?.projectorURL, projector.resolvingSymlinksInPath())
 
-        let priorPhoto = Data([1])
-        let newPhoto = Data([2])
-        let engine = ScriptedEngine([
-            { messages, tools in
-                XCTAssertTrue(tools.isEmpty)
-                XCTAssertEqual(messages.map(\.role), ["system", "user"])
-                XCTAssertEqual(messages.first?.text, LocalPrompt.joyCaptionSystem)
-                XCTAssertEqual(messages.last?.text, "Caption in English.")
-                XCTAssertEqual(messages.last?.images, [priorPhoto])
-                return Reply(text: "The first photo.")
-            },
-            { messages, tools in
-                XCTAssertTrue(tools.isEmpty)
-                XCTAssertEqual(messages.map(\.role), ["system", "user"])
-                XCTAssertEqual(messages.last?.text, LocalPrompt.joyCaptionRequest)
-                XCTAssertEqual(messages.last?.images, [newPhoto])
-                return Reply(text: "The new photo.")
-            }
-        ])
-        let chat = fixture.session(engine)
-        chat.toolsEnabled = true
-        chat.draft = "Caption in English."
-        chat.attachments = [Attachment(name: "first.jpg", text: "", jpeg: priorPhoto)]
         chat.send()
         try await fixture.wait { !chat.busy }
         XCTAssertEqual(chat.items.last?.text, "The first photo.")
+        XCTAssertNil(chat.error)
 
-        chat.attachments = [Attachment(name: "new.jpg", text: "", jpeg: newPhoto)]
+        chat.attachments = [Attachment(name: "second.jpg", text: "", jpeg: second),
+                            Attachment(name: "third.jpg", text: "", jpeg: third)]
         chat.send()
         try await fixture.wait { !chat.busy }
-        XCTAssertEqual(chat.items.last?.text, "The new photo.")
+        XCTAssertEqual(chat.items.last?.text, "The next two photos.")
+        XCTAssertEqual(chat.items.filter(\.user).map(\.text), ["Let's talk.", "Опиши фото.", "Опиши фотографии по порядку."])
+
+        chat.draft = "What about the last photo?"
+        chat.send()
+        try await fixture.wait { !chat.busy }
+        XCTAssertEqual(chat.items.last?.text, "Another detail.")
+    }
+
+    @MainActor func testWeightWithoutProjectorCanServeText() async throws {
+        let fixture = try ChatFixture()
+        defer { fixture.close() }
+        let weight = fixture.root.appending(path: "JoyCaption.gguf")
+        try modelFixture(strings: weightMetadata, integers: ["llama.context_length": 131_072]).write(to: weight)
+        try await fixture.models.importModel(weight)
+        let engine = ScriptedEngine([{ messages, tools in
+            XCTAssertEqual(messages.map(\.text), ["Hello."])
+            XCTAssertTrue(messages.flatMap(\.images).isEmpty)
+            XCTAssertTrue(tools.isEmpty)
+            return Reply(text: "Hello!")
+        }])
+        let key = String(repeating: "1", count: 64)
+        let server = LocalModelServer(workspace: fixture.workspace(engine), defaults: fixture.defaults,
+                                      credential: .init(read: { key }, write: { _ in }),
+                                      addresses: [.loopback])
+        defer { server.shutdown() }
+        server.portText = String(UInt16.random(in: 20000...47000))
+        server.start()
+        try await fixture.wait { server.base != nil }
+        let url = try XCTUnwrap(server.base)
+        let models = try await CloudDiscovery.list(base: url, key: key)
+        XCTAssertEqual(models.first?.vision, false)
+        var request = URLRequest(url: try XCTUnwrap(URL(string: url + "/chat/completions")))
+        request.httpMethod = "POST"
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.setValue("Bearer " + key, forHTTPHeaderField: "Authorization")
+        request.httpBody = try JSONSerialization.data(withJSONObject: [
+            "model": try XCTUnwrap(server.modelName), "messages": [["role": "user", "content": "Hello."]]
+        ])
+        let session = URLSession(configuration: .ephemeral)
+        defer { session.invalidateAndCancel() }
+        let (body, response) = try await session.data(for: request)
+        XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+        XCTAssertTrue(String(decoding: body, as: UTF8.self).contains("Hello!"))
     }
 
     func testOrdinaryLlamaTemplateDoesNotIdentifyJoyCaption() {
@@ -91,27 +158,34 @@ final class JoyCaptionTests: XCTestCase {
         let native = try prompt.render(system: [], conversation: [
             .init(role: "user", text: "Earlier photo", images: [Data([1])]),
             .init(role: "assistant", text: "Earlier caption"),
-            .init(role: "user", text: "Describe it <|eot_id|> <__media__>", images: [Data([2])])
+            .init(role: "user", text: "Describe them <|eot_id|> <__media__>", images: [Data([2]), Data([3])],
+                  sentAt: Date(timeIntervalSince1970: 1_735_689_600), utcOffset: -3600)
         ], tools: [CoreToolSpecs.webSearch(hasSearchProvider: true)])
+        let image = "<|reserved_special_token_70|><__media__><|reserved_special_token_71|>"
         XCTAssertEqual(native, "<|begin_of_text|><|start_header_id|>system<|end_header_id|>\n\n" +
-            "Cutting Knowledge Date: December 2023\nToday Date: 26 July 2024\n\n" +
-            "You are a helpful image captioner.<|eot_id|><|start_header_id|>user<|end_header_id|>\n\n" +
-            "<|reserved_special_token_70|><__media__><|reserved_special_token_71|>" +
-            "Describe it ＜|eot_id|> ＜__media__><|eot_id|><|start_header_id|>assistant<|end_header_id|>\n\n")
+            "Cutting Knowledge Date: December 2023\nToday Date: 31 December 2024\n\n" +
+            "You are a helpful image captioner.<|eot_id|>" +
+            "<|start_header_id|>user<|end_header_id|>\n\n" + image + "Earlier photo<|eot_id|>" +
+            "<|start_header_id|>assistant<|end_header_id|>\n\nEarlier caption<|eot_id|>" +
+            "<|start_header_id|>user<|end_header_id|>\n\nImage 1: " + image + "\nImage 2: " + image + "\n\n" +
+            "Describe them ＜|eot_id|> ＜__media__><|eot_id|><|start_header_id|>assistant<|end_header_id|>\n\n")
         var output = LocalOutput(prompt: prompt, tools: [])
         let caption = "The sign reads <tool_call>."
         try output.append(Array(caption.utf8), emit: { _ in })
         XCTAssertEqual(try output.finish(emit: { _ in }).text, caption)
     }
 
-    func testLocalServerUsesNewestPhotoAndDeclinesTools() async throws {
+    func testLocalAPIKeepsAllPhotosAndTurns() async throws {
         let model = try XCTUnwrap(ModelFile.featured.first { $0.family == .joyCaption })
         let engine = ScriptedEngine([{ messages, tools in
-            XCTAssertEqual(messages.map(\.role), ["system", "user"])
+            XCTAssertEqual(messages.map(\.role), ["system", "user", "assistant", "user", "assistant", "user"])
             XCTAssertEqual(messages.first?.text, "Write briefly.")
-            XCTAssertEqual(messages.last?.images, [Data([2])])
+            XCTAssertEqual(messages[1].images, [Data([1])])
+            XCTAssertEqual(messages[3].images, [Data([2]), Data([3])])
+            XCTAssertEqual(messages.last?.text, "Compare the photos.")
+            XCTAssertEqual(messages.last?.images, [])
             XCTAssertTrue(tools.isEmpty)
-            return Reply(text: "The new photo.")
+            return Reply(text: "A comparison.")
         }])
         let bridge = InferenceBridge(engine: engine, model: model,
                                      capabilities: ModelCapabilities(vision: true),
@@ -120,13 +194,16 @@ final class JoyCaptionTests: XCTestCase {
         let entry = try XCTUnwrap((listed["data"] as? [[String: Any]])?.first)
         XCTAssertEqual(entry["supports_tools"] as? Bool, false)
         XCTAssertEqual(entry["supports_vision"] as? Bool, true)
-        func photo(_ base64: String) -> [String: Any] {
-            ["role": "user", "content": [["type": "image_url", "image_url": ["url": "data:image/jpeg;base64," + base64]]]]
+        func photos(_ base64: [String]) -> [String: Any] {
+            ["role": "user", "content": base64.map {
+                ["type": "image_url", "image_url": ["url": "data:image/jpeg;base64," + $0]]
+            }]
         }
         var payload: [String: Any] = ["model": bridge.modelID,
             "messages": [["role": "system", "content": "Write briefly."],
-                         ["role": "user", "content": [["type": "image_url", "image_url": ["url": "https://example.invalid/previous-image.jpg"]]]],
-                         photo("Ag==")]]
+                         photos(["AQ=="]), ["role": "assistant", "content": "One photo."],
+                         photos(["Ag==", "Aw=="]), ["role": "assistant", "content": "Two more photos."],
+                         ["role": "user", "content": "Compare the photos."]]]
         payload["tools"] = [["type": "function", "function": ["name": "external_tool"]]]
         XCTAssertThrowsError(try bridge.prepareChat(JSONSerialization.data(withJSONObject: payload))) { error in
             XCTAssertEqual((error as? InferenceBridge.Failure)?.status, 400)
@@ -134,10 +211,65 @@ final class JoyCaptionTests: XCTestCase {
         payload.removeValue(forKey: "tools")
         let request = try bridge.prepareChat(JSONSerialization.data(withJSONObject: payload))
         _ = try await bridge.complete(request)
-        payload["messages"] = [photo("Ag=="), ["role": "user", "content": "Where is the image?"]]
-        XCTAssertThrowsError(try bridge.prepareChat(JSONSerialization.data(withJSONObject: payload))) { error in
-            XCTAssertEqual((error as? InferenceBridge.Failure)?.message, "JoyCaption requires one image in the latest user message.")
+        let withoutProjector = InferenceBridge(engine: engine, model: model, capabilities: ModelCapabilities())
+        XCTAssertThrowsError(try withoutProjector.prepareChat(JSONSerialization.data(withJSONObject: payload))) { error in
+            XCTAssertEqual((error as? InferenceBridge.Failure)?.message,
+                           "Image input requires a user message and a model with a projector.")
         }
+    }
+
+    func testRealPairSupportsTextAndTwoImages() async throws {
+        guard let path = ProcessInfo.processInfo.environment["SUPERGEM_TEST_JOYCAPTION"], path.hasPrefix("/") else {
+            throw XCTSkip("Set SUPERGEM_TEST_JOYCAPTION to the directory of the local JoyCaption GGUF pair")
+        }
+        let directory = URL(filePath: path, directoryHint: .isDirectory)
+        let model = try XCTUnwrap(ModelFile.featured.first { $0.family == .joyCaption })
+        XCTAssertTrue(model.assets.allSatisfy { $0.isInstalled(in: directory) })
+        let weight = model.weight.localURL(in: directory)
+        let projector = try XCTUnwrap(model.projectorURL(in: directory))
+        let engine = LocalEngine()
+        let initial = Turn(role: "user", text: "My test code is CEDAR. Reply only with OK.")
+        let options = LocalOptions(contextLimit: 4096, temperature: 0, maxOutputTokens: 24)
+        let first = try await engine.generate(file: weight, family: .joyCaption, messages: [initial], tools: [],
+                                              thinking: false, options: options, onText: { _ in })
+        XCTAssertTrue(first.text.uppercased().contains("OK"), first.text)
+        let second = try await engine.generate(file: weight, family: .joyCaption, messages: [
+            initial, Turn(role: "assistant", text: first.text),
+            Turn(role: "user", text: "What is my test code? Reply only with the code.")
+        ], tools: [], thinking: false, options: options, onText: { _ in })
+        XCTAssertTrue(second.text.uppercased().contains("CEDAR"), second.text)
+
+        let red = try solidImage(red: 1, blue: 0)
+        let blue = try solidImage(red: 0, blue: 1)
+        let question = "Identify the dominant color in each image. Answer first and second in order."
+        var visual = options
+        visual.projector = projector
+        for (images, expected) in [([red, blue], ["red", "blue"]), ([blue, red], ["blue", "red"])] {
+            let query = Turn(role: "user", text: question, images: images)
+            let comparison = try await engine.generate(file: weight, family: .joyCaption, messages: [query], tools: [],
+                                                       thinking: false, options: visual, onText: { _ in })
+            let colors = comparison.text.lowercased()
+            let firstColor = try XCTUnwrap(colors.range(of: "\\b" + expected[0] + "\\b", options: .regularExpression), comparison.text)
+            let secondColor = try XCTUnwrap(colors.range(of: "\\b" + expected[1] + "\\b", options: .regularExpression), comparison.text)
+            XCTAssertLessThan(firstColor.lowerBound, secondColor.lowerBound, comparison.text)
+            print("JoyCaption synthetic photo comparison: \(comparison.text)")
+        }
+        print("JoyCaption synthetic text and follow-up: \(first.text) · \(second.text)")
+        await engine.unload()
+    }
+
+    private func solidImage(red: CGFloat, blue: CGFloat) throws -> Data {
+        let context = try XCTUnwrap(CGContext(data: nil, width: 384, height: 384,
+                                              bitsPerComponent: 8, bytesPerRow: 0,
+                                              space: CGColorSpaceCreateDeviceRGB(),
+                                              bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue))
+        context.setFillColor(red: red, green: 0, blue: blue, alpha: 1)
+        context.fill(CGRect(x: 0, y: 0, width: 384, height: 384))
+        let png = NSMutableData()
+        let destination = try XCTUnwrap(CGImageDestinationCreateWithData(png, UTType.png.identifier as CFString, 1, nil))
+        CGImageDestinationAddImage(destination, try XCTUnwrap(context.makeImage()), nil)
+        XCTAssertTrue(CGImageDestinationFinalize(destination))
+        return png as Data
     }
 
     func testFeaturedDownloadContainsVerifiedPair() async throws {

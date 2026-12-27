@@ -96,7 +96,7 @@ private struct SecretEditor: View {
                     Button("Удалить…", role: .destructive) { confirm = true }
                 }
             }
-            if let problem { Text(problem).font(.caption).foregroundStyle(.red) }
+            if let problem { Text(problem).font(.caption).foregroundStyle(Color.errorText) }
         }
         .alert("Удалить ключ \(provider) с Mac?", isPresented: $confirm) {
             Button("Отмена", role: .cancel) {}
@@ -148,7 +148,7 @@ struct FactsPreferences: View {
                 .accessibilityIdentifier("FactEditor")
             HStack {
                 Text("\(value.count) / 400")
-                    .monospacedDigit().foregroundStyle(value.count > 400 ? Color.red : Color.secondary)
+                    .monospacedDigit().foregroundStyle(value.count > 400 ? Color.errorText : Color.secondary)
                 Spacer()
                 if editing != nil { Button("Отмена") { clear() } }
                 Button("Сохранить") {
@@ -178,7 +178,7 @@ struct FactsPreferences: View {
             }
             Section(editing == nil ? "Новый факт" : "Редактирование") {
                 factEditor
-                if let problem { Text(problem).foregroundStyle(.red) }
+                if let problem { Text(problem).foregroundStyle(Color.errorText) }
                 if editing == nil, hub.facts.count == ToolHub.factLimit {
                     Text("Память заполнена. Новый факт заменит самый старый.").foregroundStyle(.secondary)
                 }

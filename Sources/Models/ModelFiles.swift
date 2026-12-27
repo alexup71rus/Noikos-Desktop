@@ -81,9 +81,14 @@ struct ModelFile: Identifiable, Codable, Hashable, Sendable {
     var referencedWeight: ReferencedGGUF? = nil
     var referencedProjector: ReferencedGGUF? = nil
     var installedDirectory: URL? = nil
+    // Only files discovered in the active folder have a projector policy.
+    enum FolderProjector: String, Codable, Sendable { case automatic, manual }
+    var folderProjector: FolderProjector? = nil
+    var isDiscovered: Bool { folderProjector != nil }
     var isReferenced: Bool { referencedWeight != nil }
     var id: String { sha256 }
-    var formattedSize: String { Self.format(size + (projector?.size ?? 0)) }
+    var downloadSize: Int64 { size + (projector?.size ?? 0) }
+    var formattedSize: String { Self.format(downloadSize) }
     var formattedWeightSize: String { Self.format(size) }
     var formattedProjectorSize: String? { projector.map { Self.format($0.size) } }
     var formattedInstalledSize: String { Self.format(size + (projectorURL == nil ? 0 : (projector?.size ?? 0))) }
@@ -146,7 +151,33 @@ struct ModelFile: Identifiable, Codable, Hashable, Sendable {
         ModelFile(title: "LFM 2.5 · 1.2B", repo: "LiquidAI/LFM2.5-1.2B-Instruct-GGUF", file: "LFM2.5-1.2B-Instruct-Q4_K_M.gguf", size: 730895168, sha256: "b1b3de114215d9507409a662a501a631095a479a419584e8a2ded6304b19b4f5", family: .lfm),
         ModelFile(title: "Qwen 3 · 1.7B", repo: "unsloth/Qwen3-1.7B-GGUF", file: "Qwen3-1.7B-Q4_K_M.gguf", size: 1107409472, sha256: "b139949c5bd74937ad8ed8c8cf3d9ffb1e99c866c823204dc42c0d91fa181897", family: .qwen3),
         ModelFile(title: "Gemma 3 · 1B", repo: "unsloth/gemma-3-1b-it-GGUF", file: "gemma-3-1b-it-Q4_K_M.gguf", size: 806058272, sha256: "8270790f3ab69fdfe860b7b64008d9a19986d8df7e407bb018184caa08798ebd", family: .gemma3),
-        ModelFile(title: "LFM 2.5 · 350M", repo: "LiquidAI/LFM2.5-350M-GGUF", file: "LFM2.5-350M-Q4_K_M.gguf", size: 229312224, sha256: "7e6f72643caafc9a68256686638c4d7916f2cec76d1df478d4c3ddcd95a6aed4", family: .lfm)
+        ModelFile(title: "LFM 2.5 · 350M", repo: "LiquidAI/LFM2.5-350M-GGUF", file: "LFM2.5-350M-Q4_K_M.gguf", size: 229312224, sha256: "7e6f72643caafc9a68256686638c4d7916f2cec76d1df478d4c3ddcd95a6aed4", family: .lfm),
+        ModelFile(title: "Qwen 3.5 · 0.8B", repo: "unsloth/Qwen3.5-0.8B-GGUF",
+                  file: "Qwen3.5-0.8B-Q4_K_M.gguf", size: 532_517_120,
+                  sha256: "bd258782e35f7f458f8aced1adc053e6e92e89bc735ba3be89d38a06121dc517", family: .qwen35,
+                  projector: .init(file: "mmproj-F16.gguf", size: 204_987_232,
+                                   sha256: "56e4c6cfe73b0c82e3e82bc518d7591997e61d81f723fc41a586f4fa69ea2453")),
+        ModelFile(title: "Qwen 3.5 · 2B", repo: "unsloth/Qwen3.5-2B-GGUF",
+                  file: "Qwen3.5-2B-Q4_K_M.gguf", size: 1_280_835_840,
+                  sha256: "aaf42c8b7c3cab2bf3d69c355048d4a0ee9973d48f16c731c0520ee914699223", family: .qwen35,
+                  projector: .init(file: "mmproj-F16.gguf", size: 668_227_264,
+                                   sha256: "7035e9cb8d7c6a9681d07eef9a364783e86ea4cd73faab2eabb4f43a101830c7")),
+        ModelFile(title: "LFM 2.5 Thinking · 1.2B", repo: "LiquidAI/LFM2.5-1.2B-Thinking-GGUF",
+                  file: "LFM2.5-1.2B-Thinking-Q4_K_M.gguf", size: 730_899_072,
+                  sha256: "4a1e1824f71091f368137b6966094461019f6af3a5aadd96033bee59fc9eaeea", family: .lfm),
+        ModelFile(title: "Qwen 3 Instruct · 4B", repo: "unsloth/Qwen3-4B-Instruct-2507-GGUF",
+                  file: "Qwen3-4B-Instruct-2507-Q4_K_M.gguf", size: 2_497_281_120,
+                  sha256: "3605803b982cb64aead44f6c1b2ae36e3acdb41d8e46c8a94c6533bc4c67e597", family: .qwen3),
+        ModelFile(title: "Qwen 3.5 · 27B", repo: "unsloth/Qwen3.5-27B-GGUF",
+                  file: "Qwen3.5-27B-Q4_K_M.gguf", size: 16_740_812_704,
+                  sha256: "84b5f7f112156d63836a01a69dc3f11a6ba63b10a23b8ca7a7efaf52d5a2d806", family: .qwen35,
+                  projector: .init(file: "mmproj-F16.gguf", size: 927_607_040,
+                                   sha256: "458bc46d8f275866fde5d88c9c554d9d462a6e8e3a028090d9850e17ab6a1217")),
+        ModelFile(title: "Gemma 4 · 26B A4B", repo: "unsloth/gemma-4-26B-A4B-it-GGUF",
+                  file: "gemma-4-26B-A4B-it-UD-Q4_K_M.gguf", size: 16_947_541_728,
+                  sha256: "f2c28b3dc4776931ac6f879e11f203dec637ea0f14267a86ec8f6165f63f293f", family: .gemma4,
+                  projector: .init(file: "mmproj-F16.gguf", size: 1_193_058_784,
+                                   sha256: "418a6d8723067cd712235facbbc5cba6c8fbbd413fc1292d2aace5a027d5a42f"))
     ]
 
     static let gigaChatLightning = [

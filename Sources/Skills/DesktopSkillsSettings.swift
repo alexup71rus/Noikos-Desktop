@@ -314,7 +314,7 @@ struct DesktopSkillsSettings: View {
                     }
                 }
                 .keyboardShortcut(.defaultAction)
-                .buttonStyle(.borderedProminent)
+                .buttonStyle(.borderedProminent).tint(.actionFill)
             }
             .padding(16)
         }

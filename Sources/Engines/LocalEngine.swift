@@ -7,7 +7,7 @@ import CryptoKit
 import ImageIO
 import OSLog
 
-actor LocalEngine {
+actor LocalEngine: ModelWeightManaging {
     private static let log = Logger(subsystem: "SuperGemDesktop", category: "GGUF")
     private static let maximumContextTokens = 16_384
     private static let backend: Void = {
@@ -26,6 +26,10 @@ actor LocalEngine {
             ?? ggml_backend_dev_by_type(GGML_BACKEND_DEVICE_TYPE_IGPU)
     }()
     private var loaded: Model?
+    private nonisolated let events = AsyncStream<WeightState>.makeStream(bufferingPolicy: .bufferingNewest(1))
+    nonisolated var weightStates: AsyncStream<WeightState> { events.stream }
+    private var idleTimeout: Duration? = .seconds(ModelMemory.defaultMinutes * 60)
+    private var lastUse: ContinuousClock.Instant?
     private var idleUnload: Task<Void, Never>?
     private(set) var weightLoadCount = 0
     private(set) var reusedTokenCount = 0
@@ -50,7 +54,7 @@ actor LocalEngine {
             try cancellation.check()
             idleUnload?.cancel()
             reusedTokenCount = 0
-            defer { scheduleIdleUnload(contextLimit: options.contextLimit) }
+            defer { finishUse() }
             return try run(file: file, family: family, messages: messages, tools: tools,
                     thinking: thinking, forceTool: forceTool, options: options, cancellation: cancellation, onText: onText)
         } onCancel: {
@@ -58,18 +62,36 @@ actor LocalEngine {
         }
     }
 
+    // Load only the GGUF weights. KV, LoRA and the image encoder depend on the actual request.
+    func preload(_ target: WeightTarget) async {
+        let cancellation = CancellationFlag()
+        await withTaskCancellationHandler {
+            guard !Task.isCancelled else { return }
+            idleUnload?.cancel()
+            defer { finishUse() }
+            do {
+                _ = try load(target.file, compute: target.mode, cancellation: cancellation, onLoad: {})
+            } catch {
+                // load publishes errors to settings. An actual request can retry normally.
+            }
+        } onCancel: {
+            cancellation.cancel()
+        }
+    }
+
     func unload() {
+        guard !Task.isCancelled else { return }
         idleUnload?.cancel()
         idleUnload = nil
+        lastUse = nil
         if loaded != nil { Self.log.debug("Released GGUF weights") }
         loaded = nil
         reusedTokenCount = 0
+        events.continuation.yield(.empty)
     }
 
-    func releaseIfComputeChanged(file: URL, mode: DesktopCompute.Mode) {
-        guard !Task.isCancelled, let loaded,
-              loaded.url == file.standardizedFileURL, loaded.compute != mode else { return }
-        unload()
+    func unloadIfMissing(from files: Set<URL>) {
+        if let loaded, !files.contains(loaded.url) { unload() }
     }
 
     func resetConversation() async {
@@ -78,21 +100,33 @@ actor LocalEngine {
         reusedTokenCount = 0
     }
 
-    private func scheduleIdleUnload(contextLimit: Int) {
-        guard let loaded else { return }
-        let limit = min(contextLimit, Int(llama_model_n_ctx_train(loaded.pointer)))
-        let minutes = LocalOptions.idleMinutes(for: limit)
+    func setIdleTimeout(_ timeout: Duration?) {
+        guard !Task.isCancelled else { return }
+        idleTimeout = timeout
+        scheduleIdleUnload()
+    }
+
+    private func finishUse() {
+        lastUse = loaded == nil ? nil : .now
+        scheduleIdleUnload()
+    }
+
+    private func scheduleIdleUnload() {
+        idleUnload?.cancel()
+        idleUnload = nil
+        guard let lastUse, let idleTimeout else { return }
+        let deadline = lastUse.advanced(by: idleTimeout)
+        if deadline <= .now { unload(); return }
         idleUnload = Task { [weak self] in
-            do { try await Task.sleep(for: .seconds(minutes * 60)) } catch { return }
-            await self?.unloadAfterIdle()
+            do { try await Task.sleep(until: deadline, clock: .continuous) } catch { return }
+            await self?.unload()
         }
     }
 
-    private func unloadAfterIdle() {
-        if !Task.isCancelled { unload() }
+    deinit {
+        idleUnload?.cancel()
+        events.continuation.finish()
     }
-
-    deinit { idleUnload?.cancel() }
 
     private func run(
         file: URL, family: ModelFamily, messages: [Turn], tools: [ToolSpec], thinking: Bool,
@@ -118,15 +152,7 @@ actor LocalEngine {
         let requestedThinking = LocalPrompt.shouldThink(requested: thinking && model.supportsThinking,
                                                        required: model.qwen3Thinking == .always,
                                                        forcedTool: single?.name)
-        let imageData: [Data]
-        if model.family == .joyCaption {
-            guard let user = messages.last(where: { $0.role == "user" }), user.images.count == 1 else {
-                throw LocalEngineError.invalidImage
-            }
-            imageData = user.images
-        } else {
-            imageData = messages.filter { $0.role == "user" }.flatMap(\.images)
-        }
+        let imageData = messages.filter { $0.role == "user" }.flatMap(\.images)
         let projector: VisionProjector?
         if imageData.isEmpty {
             model.visionProjector = nil
@@ -378,8 +404,12 @@ actor LocalEngine {
     private func load(_ file: URL, compute: DesktopCompute.Mode, cancellation: CancellationFlag,
                       onLoad: () -> Void) throws -> Model {
         let url = file.standardizedFileURL
+        try cancellation.check()
+        let target = WeightTarget(file: url, mode: compute)
         guard let identity = try? url.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey, .contentModificationDateKey]),
               identity.isRegularFile == true, let size = identity.fileSize, size > 0 else {
+            unload()
+            events.continuation.yield(.failed(target, LocalEngineError.load.localizedDescription))
             throw LocalEngineError.load
         }
         if let loaded,
@@ -388,11 +418,29 @@ actor LocalEngine {
             Self.log.debug("Reusing GGUF weights")
             return loaded
         }
+        try cancellation.check()
         loaded = nil
+        reusedTokenCount = 0
+        events.continuation.yield(.loading(target))
+        onLoad()
+        do {
+            let model = try openWeights(url, size: size, modified: identity.contentModificationDate,
+                                        compute: compute, cancellation: cancellation)
+            try cancellation.check()
+            loaded = model
+            weightLoadCount += 1
+            events.continuation.yield(.ready(target))
+            return model
+        } catch {
+            events.continuation.yield(error is CancellationError ? .empty : .failed(target, error.localizedDescription))
+            throw error
+        }
+    }
+
+    private func openWeights(_ url: URL, size: Int, modified: Date?, compute: DesktopCompute.Mode,
+                             cancellation: CancellationFlag) throws -> Model {
         var parameters = llama_model_default_params()
         parameters.load_mode = LLAMA_LOAD_MODE_MMAP
-        try cancellation.check()
-        onLoad()
         Self.log.debug("Loading GGUF weights with \(compute.rawValue, privacy: .public)")
         _ = Self.backend
         let metalDevice = compute.usesGPU ? Self.metalDevice : nil
@@ -431,11 +479,8 @@ actor LocalEngine {
         }
         do {
             try cancellation.check()
-            let model = try Model(pointer: pointer, url: url, size: size, modified: identity.contentModificationDate,
-                                  compute: compute, metalDevice: metalDevice)
-            loaded = model
-            weightLoadCount += 1
-            return model
+            return try Model(pointer: pointer, url: url, size: size, modified: modified,
+                             compute: compute, metalDevice: metalDevice)
         } catch {
             llama_model_free(pointer)
             throw error

@@ -1,0 +1,442 @@
+import AppKit
+import SwiftUI
+
+enum CompanionFrameRate: Int, CaseIterable {
+    case low = 15, film = 24, normal = 30, smooth = 60
+    var interval: TimeInterval { 1 / Double(rawValue) }
+}
+
+@MainActor
+final class DesktopCompanion: ObservableObject {
+    nonisolated static let cloud = "cloud", arch = "arch"
+    static let heightRange: ClosedRange<Double> = 64...560
+    private let defaults: UserDefaults
+    private let modelStore: CompanionModelStore
+    private var window: NSPanel?
+    private var subtitles: CompanionSubtitles?
+    private var caption = ""
+    private var captionIsReply = false
+    weak var app: ApplicationController?
+    private var reaction: Task<Void, Never>?
+    private var restingPhase: CompanionPhase = .idle
+    @Published private(set) var phase: CompanionPhase = .idle
+    @Published private(set) var level = 0.0
+    @Published private(set) var character: LiveCharacter?
+    @Published private(set) var sprite: CompanionSprite?
+    @Published private(set) var selection: String
+    @Published private(set) var recent: [String]
+    @Published private(set) var installedModels: Set<CompanionModelPack>
+    @Published private(set) var downloadingModels: Set<CompanionModelPack> = []
+    @Published private(set) var modelErrors: [CompanionModelPack: String] = [:]
+    @Published var error: String?
+    @Published var enabled: Bool {
+        didSet {
+            defaults.set(enabled, forKey: "companion.enabled")
+            if enabled { show() } else { dismiss() }
+        }
+    }
+    @Published private var customHeight: Double?
+    var height: Double {
+        get { customHeight ?? (selection == Self.cloud ? 98 : 210) }
+        set {
+            guard newValue.isFinite else { return }
+            let size = min(Self.heightRange.upperBound, max(Self.heightRange.lowerBound, newValue.rounded()))
+            defaults.set(size, forKey: Self.heightKey(for: selection))
+            customHeight = size
+            resize()
+        }
+    }
+    var hasCustomHeight: Bool { customHeight != nil }
+    @Published var frameRate: CompanionFrameRate {
+        didSet { defaults.set(frameRate.rawValue, forKey: "companion.fps") }
+    }
+    @Published var followsPointer: Bool {
+        didSet { defaults.set(followsPointer, forKey: "companion.followsPointer") }
+    }
+    @Published var animateIdle: Bool {
+        didSet { defaults.set(animateIdle, forKey: "companion.animateIdle") }
+    }
+    @Published var opacity: Double {
+        didSet {
+            defaults.set(opacity, forKey: "companion.opacity")
+            window?.alphaValue = opacity
+        }
+    }
+    @Published var showInFullScreen: Bool {
+        didSet {
+            defaults.set(showInFullScreen, forKey: "companion.fullScreen")
+            window?.collectionBehavior = spaceBehavior
+            subtitles?.spaceBehavior = spaceBehavior
+        }
+    }
+    var spaceBehavior: NSWindow.CollectionBehavior {
+        [.canJoinAllSpaces, .ignoresCycle, showInFullScreen ? .fullScreenAuxiliary : .fullScreenNone]
+    }
+    @Published var clickThrough: Bool {
+        didSet {
+            defaults.set(clickThrough, forKey: "companion.clickThrough")
+            window?.ignoresMouseEvents = clickThrough
+        }
+    }
+    @Published var subtitlesEnabled: Bool {
+        didSet {
+            defaults.set(subtitlesEnabled, forKey: "companion.subtitles")
+            refreshSubtitle()
+        }
+    }
+    init(defaults: UserDefaults = .standard, modelStore: CompanionModelStore = .init()) {
+        self.defaults = defaults
+        self.modelStore = modelStore
+        frameRate = CompanionFrameRate(rawValue: defaults.integer(forKey: "companion.fps")) ?? .normal
+        followsPointer = defaults.object(forKey: "companion.followsPointer") as? Bool ?? true
+        animateIdle = defaults.object(forKey: "companion.animateIdle") as? Bool ?? true
+        let alpha = defaults.double(forKey: "companion.opacity")
+        opacity = (0.35...1).contains(alpha) ? alpha : 1
+        showInFullScreen = defaults.object(forKey: "companion.fullScreen") as? Bool ?? true
+        installedModels = Set(CompanionModelPack.allCases.filter(modelStore.isInstalled))
+        enabled = defaults.bool(forKey: "companion.enabled")
+        clickThrough = defaults.bool(forKey: "companion.clickThrough")
+        subtitlesEnabled = defaults.object(forKey: "companion.subtitles") == nil || defaults.bool(forKey: "companion.subtitles")
+        let selected = defaults.string(forKey: "companion.selection") ?? Self.cloud
+        selection = selected
+        recent = defaults.stringArray(forKey: "companion.recent") ?? []
+        // Before per-model sizing, one height was shared by all Live2D models.
+        // Transfer it once to the model that was on screen at upgrade time.
+        if selected != Self.cloud, selected != Self.arch,
+           !defaults.bool(forKey: "companion.perModelHeight"),
+           Self.savedHeight(for: selected, defaults: defaults) == nil,
+           let previous = Self.savedHeight(for: Self.arch, defaults: defaults) {
+            defaults.set(previous, forKey: Self.heightKey(for: selected))
+        }
+        if !defaults.bool(forKey: "companion.perModelHeight") {
+            defaults.set(true, forKey: "companion.perModelHeight")
+        }
+        customHeight = Self.savedHeight(for: selected, defaults: defaults)
+    }
+
+    private static func heightKey(for selection: String) -> String {
+        // Keep the original preference keys for the two bundled characters.
+        if selection == cloud { return "companion.height.cloud" }
+        if selection == arch { return "companion.height.live" }
+        return "companion.height.model." + selection
+    }
+
+    private static func savedHeight(for selection: String, defaults: UserDefaults) -> Double? {
+        let saved = defaults.double(forKey: heightKey(for: selection))
+        return heightRange.contains(saved) ? saved : nil
+    }
+
+    func resetHeight() {
+        defaults.removeObject(forKey: Self.heightKey(for: selection))
+        customHeight = nil
+        resize()
+    }
+
+    func resetPosition() {
+        defaults.removeObject(forKey: "companion.position")
+        defaults.removeObject(forKey: "companion.positionOffset")
+        resize()
+    }
+
+    func restore() {
+        if enabled { show() }
+    }
+
+    func loadPreview() {
+        if selection != Self.cloud, character == nil, sprite == nil {
+            select(selection)
+            if character == nil, sprite == nil {
+                selection = Self.cloud
+                defaults.set(selection, forKey: "companion.selection")
+                customHeight = Self.savedHeight(for: selection, defaults: defaults)
+            }
+        }
+    }
+
+    func select(_ id: String) {
+        do {
+            let previous = selection
+            let requested = CompanionModelPack(rawValue: id)
+            switch id {
+            case Self.cloud:
+                character = nil
+                sprite = nil
+                selection = Self.cloud
+            case Self.arch:
+                character = try LiveCharacter(url: LiveCharacter.bundledURL)
+                sprite = nil
+                selection = Self.arch
+            default:
+                if let requested, let rows = requested.spriteRows {
+                    sprite = try CompanionSprite(pack: requested, url: modelStore.entryURL(requested), rows: rows)
+                    character = nil
+                    selection = requested.id
+                } else {
+                    let url = requested.map(modelStore.entryURL) ?? URL(fileURLWithPath: id)
+                    let manifest = try LiveCharacter.manifest(at: url)
+                    let pack = requested ?? CompanionModelPack.allCases.first {
+                        $0.spriteRows == nil && modelStore.entryURL($0).standardizedFileURL.resolvingSymlinksInPath() == manifest
+                    }
+                    character = try LiveCharacter(url: manifest, displayName: pack?.name)
+                    sprite = nil
+                    selection = pack?.id ?? manifest.path
+                    if pack == nil {
+                        recent = [selection] + recent.filter { $0 != selection }
+                        defaults.set(recent, forKey: "companion.recent")
+                    }
+                }
+            }
+            defaults.set(selection, forKey: "companion.selection")
+            if previous != selection { customHeight = Self.savedHeight(for: selection, defaults: defaults) }
+            error = nil
+            resize()
+            react()
+        } catch { self.error = error.localizedDescription }
+    }
+
+    func refreshModels() {
+        let installed = Set(CompanionModelPack.allCases.filter(modelStore.isInstalled))
+        if installed != installedModels { installedModels = installed }
+    }
+
+    func downloadModel(_ pack: CompanionModelPack) {
+        guard !installedModels.contains(pack), downloadingModels.insert(pack).inserted else { return }
+        modelErrors[pack] = nil
+        Task { [weak self, modelStore] in
+            do {
+                try await modelStore.download(pack)
+                self?.refreshModels()
+            } catch {
+                self?.modelErrors[pack] = error.localizedDescription
+            }
+            self?.downloadingModels.remove(pack)
+        }
+    }
+
+    func deleteModel(_ pack: CompanionModelPack) {
+        guard !downloadingModels.contains(pack) else { return }
+        do {
+            try modelStore.remove(pack)
+            if selection == pack.id { select(Self.cloud) }
+            let modelPath = modelStore.entryURL(pack).path
+            if recent.contains(modelPath) { forget(modelPath) }
+            modelErrors[pack] = nil
+        } catch {
+            modelErrors[pack] = error.localizedDescription
+        }
+        refreshModels()
+    }
+
+    func forget(_ path: String) {
+        if selection == path { select(Self.cloud) }
+        recent.removeAll { $0 == path }
+        defaults.removeObject(forKey: Self.heightKey(for: path))
+        defaults.set(recent, forKey: "companion.recent")
+    }
+
+    func update(_ next: CompanionPhase, level: Double = 0) {
+        if next == .idle || next == .ready {
+            restingPhase = next
+            if phase == .happy { return }
+        } else if phase == .happy {
+            reaction?.cancel()
+            reaction = nil
+        }
+        if phase != next { phase = next }
+        if self.level != level { self.level = level }
+    }
+
+    func react() {
+        guard phase == .idle || phase == .ready || phase == .happy else { return }
+        reaction?.cancel()
+        phase = .happy
+        reaction = Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(1500))
+            guard !Task.isCancelled, let self, self.phase == .happy else { return }
+            self.phase = self.restingPhase
+            self.reaction = nil
+        }
+    }
+
+    func subtitle(_ text: String, reply: Bool) {
+        let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard text != caption || reply != captionIsReply else { return }
+        caption = text
+        captionIsReply = reply
+        refreshSubtitle()
+    }
+
+    private func refreshSubtitle() {
+        guard subtitlesEnabled, !caption.isEmpty, let window, window.isVisible else {
+            subtitles?.hide()
+            return
+        }
+        if subtitles == nil { subtitles = CompanionSubtitles() }
+        subtitles?.show(caption, reply: captionIsReply, over: window)
+    }
+
+    func drag(to origin: NSPoint) {
+        guard let window else { return }
+        window.setFrameOrigin(origin)
+        subtitles?.reposition(over: window)
+    }
+
+    private func show() {
+        loadPreview()
+        if window == nil {
+            let panel = CompanionPanel(contentRect: .zero, styleMask: [.borderless, .nonactivatingPanel],
+                                       backing: .buffered, defer: true)
+            panel.isReleasedWhenClosed = false
+            panel.backgroundColor = .clear
+            panel.isOpaque = false
+            panel.hasShadow = false
+            panel.hidesOnDeactivate = false
+            panel.canHide = false
+            panel.level = .floating
+            panel.collectionBehavior = spaceBehavior
+            panel.alphaValue = opacity
+            panel.ignoresMouseEvents = clickThrough
+            panel.setAccessibilityLabel("Персонаж SuperGem")
+            window = panel
+            let host = CompanionHost(rootView: CompanionPortrait(companion: self, pointer: { [weak panel] in
+                guard let panel, panel.isVisible, (panel.contentView as? CompanionHost)?.isDragging != true
+                else { return .neutral }
+                // A global location keeps working when the panel passes mouse events through.
+                return CloudPointer(location: NSEvent.mouseLocation, frame: panel.frame)
+            }))
+            host.wantsLayer = true
+            host.sizingOptions = []
+            host.toolTip = "Открыть чат • Правая кнопка — меню"
+            panel.contentView = host
+        }
+        resize()
+        window?.orderFrontRegardless()
+        refreshSubtitle()
+    }
+
+    func dismiss() {
+        subtitles?.dismiss()
+        window?.orderOut(nil)
+        window?.contentView = nil
+        window = nil
+    }
+
+    func moved() {
+        guard let window, let screen = window.screen ?? NSScreen.main else { return }
+        guard let placement = Self.placement(of: window.frame, on: screen.frame) else { return }
+        defaults.set(NSStringFromPoint(placement.anchor), forKey: "companion.position")
+        defaults.set(NSStringFromPoint(placement.offset), forKey: "companion.positionOffset")
+        subtitles?.reposition(over: window, on: screen)
+    }
+
+    // Keep an on-screen point stable when resizing a cropped character. The feet
+    // can be several hundred points below the display and cannot identify it.
+    static func placement(of frame: CGRect, on screen: CGRect) -> (anchor: CGPoint, offset: CGPoint)? {
+        let overlap = frame.intersection(screen)
+        guard !overlap.isEmpty else { return nil }
+        let anchor = CGPoint(x: overlap.midX, y: frame.minY < screen.minY ? overlap.midY : frame.minY)
+        return (anchor, CGPoint(x: (anchor.x - frame.minX) / frame.width,
+                                y: (anchor.y - frame.minY) / frame.height))
+    }
+
+    func resize() {
+        guard let window else { return }
+        let anchor = defaults.string(forKey: "companion.position").map(NSPointFromString)
+        let savedScreen = anchor.flatMap { point in NSScreen.screens.first { $0.frame.contains(point) } }
+        guard let screen = savedScreen ?? NSScreen.main else { return }
+        // Positions saved before free dragging used the bottom centre.
+        let offset = defaults.string(forKey: "companion.positionOffset").map(NSPointFromString) ?? CGPoint(x: 0.5, y: 0)
+        let aspect = character?.aspect ?? sprite?.aspect
+        let ratio = aspect.map { min(1.7, $0 + 0.1) } ?? 1.0
+        let frame = Self.frame(in: screen.visibleFrame, anchor: savedScreen == nil ? nil : anchor,
+                               height: height, aspect: ratio, offset: offset)
+        if window.frame != frame { window.setFrame(frame, display: true) }
+        subtitles?.reposition(over: window, on: screen)
+    }
+
+    static func frame(in visible: CGRect, anchor: CGPoint?, height: Double, aspect: Double,
+                      offset: CGPoint = .init(x: 0.5, y: 0)) -> CGRect {
+        let width = (height * aspect).rounded()
+        if let anchor {
+            return CGRect(x: (anchor.x - width * offset.x).rounded(), y: (anchor.y - height * offset.y).rounded(),
+                          width: width, height: height)
+        }
+        // Only the default/reset location avoids the Dock and menu bar.
+        return CGRect(x: max(visible.minX, visible.maxX - width - 20),
+                      y: min(visible.minY + 12, visible.maxY - height), width: width, height: height)
+    }
+}
+
+private final class CompanionPanel: NSPanel {
+    override func constrainFrameRect(_ frameRect: NSRect, to screen: NSScreen?) -> NSRect { frameRect }
+}
+
+struct CompanionPortrait: View {
+    @ObservedObject var companion: DesktopCompanion
+    var pointer: (() -> CloudPointer)? = nil
+
+    var body: some View {
+        if let model = companion.character {
+            LiveCharacterView(character: model, phase: companion.phase, level: companion.level,
+                              frameRate: companion.frameRate, followsPointer: companion.followsPointer,
+                              animateIdle: companion.animateIdle)
+        } else if let sprite = companion.sprite {
+            CompanionSpriteView(sprite: sprite, phase: companion.phase,
+                                frameInterval: companion.frameRate.interval, animateIdle: companion.animateIdle)
+                .id(companion.selection)
+        } else {
+            GemCloud(phase: companion.phase, level: companion.level, pointer: companion.followsPointer ? pointer : nil,
+                     frameRate: companion.frameRate, animateIdle: companion.animateIdle)
+        }
+    }
+}
+
+private final class CompanionHost: NSHostingView<CompanionPortrait> {
+    private var origin: NSPoint?
+    private var offset: NSPoint?
+    var isDragging: Bool { offset != nil && origin == nil && NSEvent.pressedMouseButtons & 1 != 0 }
+    private var companion: DesktopCompanion { rootView.companion }
+    override func hitTest(_ point: NSPoint) -> NSView? { self }
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+    override func mouseDown(with event: NSEvent) {
+        if event.modifierFlags.contains(.control) { rightMouseDown(with: event); return }
+        origin = NSEvent.mouseLocation
+        offset = event.locationInWindow
+    }
+
+    override func mouseDragged(with event: NSEvent) {
+        guard let offset else { return }
+        let pointer = NSEvent.mouseLocation
+        if let origin, hypot(pointer.x - origin.x, pointer.y - origin.y) < 3 { return }
+        origin = nil
+        companion.drag(to: .init(x: pointer.x - offset.x, y: pointer.y - offset.y))
+    }
+
+    override func mouseUp(with event: NSEvent) {
+        guard offset != nil else { return }
+        let click = origin != nil
+        offset = nil
+        origin = nil
+        if click { openChat() } else { companion.moved() }
+    }
+
+    override func rightMouseDown(with event: NSEvent) {
+        let menu = NSMenu()
+        func add(_ title: String, _ selector: Selector) {
+            menu.addItem(withTitle: title, action: selector, keyEquivalent: "").target = self
+        }
+        add("Открыть чат", #selector(openChat))
+        if let app = companion.app, app.dialogue.enabled {
+            add(app.dialogue.active ? "Завершить разговор" : "Начать Live", #selector(toggleDialogue))
+        }
+        menu.addItem(.separator())
+        add("Настроить персонажа…", #selector(settings))
+        add("Скрыть", #selector(hideCompanion))
+        NSMenu.popUpContextMenu(menu, with: event, for: self)
+    }
+
+    @objc private func openChat() { companion.react(); companion.app?.showMain() }
+    @objc private func toggleDialogue() { companion.app?.toggleDialogue() }
+    @objc private func settings() { companion.app?.openSettings(.companion) }
+    @objc private func hideCompanion() { companion.enabled = false }
+}

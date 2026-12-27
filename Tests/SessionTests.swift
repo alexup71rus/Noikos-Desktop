@@ -80,6 +80,64 @@ final class SessionTests: XCTestCase {
         XCTAssertTrue(FileManager.default.fileExists(atPath: selected.localURL.path))
     }
 
+    @MainActor func testClearAllFindsUnlistedFoldersAndSkipsUnrelatedEntries() async throws {
+        let data = try ChatFixture()
+        defer { data.close() }
+        let files = FileManager.default
+        let root = data.root.appending(path: "conversations")
+        let orphan = root.appending(path: UUID().uuidString)
+        try files.createDirectory(at: orphan, withIntermediateDirectories: true)
+        try Data([1]).write(to: orphan.appending(path: UUID().uuidString + ".jpeg"))
+        let engine = ScriptedEngine([])
+        let app = data.workspace(engine)
+        XCTAssertTrue(app.conversations.isEmpty)
+        XCTAssertTrue(app.hasUnlistedChats)
+
+        let late = root.appending(path: UUID().uuidString)
+        try files.createDirectory(at: late, withIntermediateDirectories: false)
+        try Data([2]).write(to: late.appending(path: "Index.plist"))
+        let unrelated = root.appending(path: "Other")
+        try files.createDirectory(at: unrelated, withIntermediateDirectories: false)
+        let link = root.appending(path: UUID().uuidString)
+        try files.createSymbolicLink(at: link, withDestinationURL: unrelated)
+        let file = root.appending(path: UUID().uuidString)
+        try Data([3]).write(to: file)
+
+        await app.removeAllChats()
+        XCTAssertNil(app.message)
+        XCTAssertFalse(app.hasUnlistedChats)
+        XCTAssertFalse(files.fileExists(atPath: orphan.path))
+        XCTAssertFalse(files.fileExists(atPath: late.path))
+        XCTAssertTrue(files.fileExists(atPath: link.path))
+        XCTAssertEqual(try Data(contentsOf: file), Data([3]))
+        let restored = data.workspace(engine)
+        XCTAssertTrue(restored.conversations.isEmpty)
+        XCTAssertFalse(restored.hasUnlistedChats)
+    }
+
+    @MainActor func testClearAllRefusesLinkedHistoryRootAndCanRetry() async throws {
+        let data = try ChatFixture()
+        defer { data.close() }
+        let files = FileManager.default
+        let root = data.root.appending(path: "conversations")
+        let outside = data.root.appending(path: "other")
+        let entry = outside.appending(path: UUID().uuidString)
+        try files.createDirectory(at: entry, withIntermediateDirectories: true)
+        try files.createSymbolicLink(at: root, withDestinationURL: outside)
+        let app = data.workspace(ScriptedEngine([]))
+        app.chat.draft = "Черновик"
+        await app.removeAllChats()
+        XCTAssertNotNil(app.message)
+        XCTAssertEqual(app.chat.draft, "Черновик")
+        XCTAssertTrue(files.fileExists(atPath: entry.path))
+
+        try files.removeItem(at: root)
+        await app.removeAllChats()
+        XCTAssertNil(app.message)
+        XCTAssertTrue(app.chat.draft.isEmpty)
+        XCTAssertFalse(app.hasUnlistedChats)
+    }
+
     @MainActor func testSwitchPreservesHistoryAndDrafts() async throws {
         let data = try ChatFixture()
         defer { data.close() }

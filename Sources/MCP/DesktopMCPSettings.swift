@@ -205,7 +205,7 @@ private struct MCPServerEditor: View {
             Form {
                 Section {
                     TextField("Имя", text: $draft.name)
-                    TextField("Адрес", text: $draft.address, prompt: Text("https://example.com/mcp"))
+                    TextField("Адрес", text: $draft.address, prompt: Text(verbatim: "https://example.com/mcp"))
                 } footer: {
                     Text("Для локального сервера можно указать http://127.0.0.1:порт/mcp.")
                 }
@@ -227,7 +227,7 @@ private struct MCPServerEditor: View {
             .formStyle(.grouped)
             .frame(height: 270)
             if let error {
-                Text(error).font(.callout).foregroundStyle(.red)
+                Text(error).font(.callout).foregroundStyle(Color.errorText)
                     .padding(.horizontal, 20)
             }
             HStack {

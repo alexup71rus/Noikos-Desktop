@@ -5,6 +5,27 @@ import UniformTypeIdentifiers
 
 @MainActor
 final class MessageEditorTests: XCTestCase {
+    func testReadOnlyEditorDoesNotSubmitDraft() throws {
+        _ = NSApplication.shared
+        let editor = MessageEditor.Editor(frame: NSRect(x: 0, y: 0, width: 280, height: 30))
+        editor.string = "Черновик"
+        var submissions = 0
+        editor.submit = { submissions += 1 }
+
+        let enter = try XCTUnwrap(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [],
+            timestamp: 0, windowNumber: 0, context: nil, characters: "\r", charactersIgnoringModifiers: "\r",
+            isARepeat: false, keyCode: 36))
+        editor.isEditable = false
+        editor.keyDown(with: enter)
+        XCTAssertEqual(submissions, 0)
+        XCTAssertEqual(editor.string, "Черновик")
+
+        editor.isEditable = true
+        editor.keyDown(with: enter)
+        XCTAssertEqual(submissions, 1)
+        XCTAssertEqual(editor.string, "Черновик")
+    }
+
     func testImagePasteFromMenuAndControlV() async throws {
         _ = NSApplication.shared
         let board = NSPasteboard.withUniqueName()

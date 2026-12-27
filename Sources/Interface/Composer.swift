@@ -1,12 +1,26 @@
 import SwiftUI
 import UniformTypeIdentifiers
 
+enum ComposerAction: Equatable {
+    case voice, send, stop, selectModel
+
+    static func resolve(busy: Bool, draft: String, attachments: Bool, voiceEnabled: Bool,
+                        direct: Bool, selected: Bool) -> Self {
+        if busy { return .stop }
+        if voiceEnabled && draft.isEmpty && !attachments && (direct || selected) {
+            return .voice
+        }
+        return selected ? .send : .selectModel
+    }
+}
+
 struct Composer: View {
     @EnvironmentObject private var app: ApplicationController
     @ObservedObject var workspace: DesktopWorkspace
     @ObservedObject var chat: ChatSession
     @ObservedObject var models: ModelCatalog
     @ObservedObject var voice: VoiceInput
+    @ObservedObject var dialogue: VoiceDialogue
     var quick = false
     @State private var height: CGFloat = 23
     @State private var adding = false
@@ -26,74 +40,10 @@ struct Composer: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: quick ? 7 : 10) {
-            if chat.modelSupportsTools && (chat.selectedGroup != nil || chat.selectedSkill != nil) {
-                selection
-            }
-            if !chat.attachments.isEmpty {
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 6) {
-                        ForEach(chat.attachments) { file in
-                            HStack(spacing: 5) {
-                                Image(systemName: file.jpeg == nil ? "doc.text" : "photo")
-                                Text(file.name).lineLimit(1).truncationMode(.middle).frame(maxWidth: 140)
-                                RoundButton("xmark", "Открепить файл", diameter: 19) {
-                                    chat.attachments.removeAll { $0.id == file.id }
-                                }
-                            }.font(.caption).padding(.leading, 9).padding(.trailing, 4).padding(.vertical, 4)
-                            .background(.primary.opacity(0.06), in: Capsule())
-                            .help(file.summary)
-                        }
-                    }
-                }
-                .frame(height: 29)
-                .padding(.horizontal, 4)
-            }
-            if quick {
-                HStack(alignment: .bottom, spacing: 6) {
-                    options
-                    editor.padding(.vertical, 5)
-                    thinkingControl
-                    microphone
-                    control
-                }
+            if dialogue.active {
+                DialogueBar(dialogue: dialogue, approval: chat.approval != nil, quick: quick)
             } else {
-                editor.padding(.horizontal, 8).padding(.top, 5)
-                HStack(spacing: 6) {
-                    options
-                    if chat.modelSupportsTools && chat.toolsEnabled {
-                        Button { picking.toggle() } label: {
-                            Label("Навыки", systemImage: "square.stack.3d.up")
-                                .font(.system(size: 12.5, weight: .medium))
-                                .padding(.horizontal, 10).frame(height: 29)
-                                .background(.indigo.opacity(0.075), in: Capsule())
-                        }
-                        .buttonStyle(.plain)
-                        .disabled(workspace.blocked)
-                        .accessibilityIdentifier("ChooseSkill")
-                        .popover(isPresented: $picking, arrowEdge: .top) {
-                            SkillPicker(chat: chat, skills: workspace.skills, hub: workspace.hub)
-                                .environmentObject(app)
-                        }
-                    } else if chat.modelSupportsTools {
-                        Button { chat.toolsEnabled = true } label: {
-                            Label("Выкл.", systemImage: "slash.circle")
-                                .font(.callout.weight(.medium))
-                                .padding(.horizontal, 10).frame(height: 29)
-                                .background(.secondary.opacity(0.07), in: Capsule())
-                        }
-                        .buttonStyle(.plain).foregroundStyle(.secondary)
-                        .disabled(workspace.blocked)
-                        .help("Включить инструменты")
-                        .accessibilityLabel("Включить инструменты")
-                    }
-                    thinkingControl
-                    Spacer(minLength: 2)
-                    if chat.usage > 0 {
-                        ContextGauge(usage: chat.usage, limit: chat.contextLimit, compactions: chat.memory.compressions)
-                    }
-                    microphone
-                    control
-                }
+                regularControls
             }
         }
         .padding(.horizontal, quick ? 6 : 12)
@@ -108,6 +58,76 @@ struct Composer: View {
             switch result {
             case .success(let urls): workspace.attach(urls)
             case .failure(let error): workspace.message = error.localizedDescription
+            }
+        }
+    }
+
+    @ViewBuilder private var regularControls: some View {
+        if chat.modelSupportsTools && (chat.selectedGroup != nil || chat.selectedSkill != nil) {
+            selection
+        }
+        if !chat.attachments.isEmpty {
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 6) {
+                    ForEach(chat.attachments) { file in
+                        HStack(spacing: 5) {
+                            Image(systemName: file.jpeg == nil ? "doc.text" : "photo")
+                            Text(file.name).lineLimit(1).truncationMode(.middle).frame(maxWidth: 140)
+                            RoundButton("xmark", "Открепить файл", diameter: 19) {
+                                chat.attachments.removeAll { $0.id == file.id }
+                            }
+                        }.font(.caption).padding(.leading, 9).padding(.trailing, 4).padding(.vertical, 4)
+                        .background(.primary.opacity(0.06), in: Capsule())
+                        .help(file.summary)
+                    }
+                }
+            }
+            .frame(height: 29)
+            .padding(.horizontal, 4)
+        }
+        if quick {
+            HStack(alignment: .center, spacing: 6) {
+                options
+                editor.padding(.vertical, 5)
+                thinkingControl
+                control
+            }
+        } else {
+            editor.padding(.horizontal, 8).padding(.top, 5)
+            HStack(spacing: 6) {
+                options
+                if chat.modelSupportsTools && chat.toolsEnabled {
+                    Button { picking.toggle() } label: {
+                        Label("Навыки", systemImage: "square.stack.3d.up")
+                            .font(.system(size: 12.5, weight: .medium))
+                            .padding(.horizontal, 10).frame(height: 29)
+                            .background(Color.messageSurface, in: Capsule())
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(workspace.blocked)
+                    .accessibilityIdentifier("ChooseSkill")
+                    .popover(isPresented: $picking, arrowEdge: .top) {
+                        SkillPicker(chat: chat, skills: workspace.skills, hub: workspace.hub)
+                            .environmentObject(app)
+                    }
+                } else if chat.modelSupportsTools {
+                    Button { chat.toolsEnabled = true } label: {
+                        Label("Навыки", systemImage: "slash.circle")
+                            .font(.callout.weight(.medium))
+                            .padding(.horizontal, 10).frame(height: 29)
+                            .background(.secondary.opacity(0.07), in: Capsule())
+                    }
+                    .buttonStyle(.plain).foregroundStyle(.secondary)
+                    .disabled(workspace.blocked)
+                    .help("Включить навыки и инструменты")
+                    .accessibilityLabel("Включить инструменты")
+                }
+                thinkingControl
+                Spacer(minLength: 2)
+                if chat.usage > 0 {
+                    ContextGauge(usage: chat.usage, limit: chat.contextLimit, compactions: chat.memory.compressions)
+                }
+                control
             }
         }
     }
@@ -129,7 +149,8 @@ struct Composer: View {
             } label: {
                 thinkingIcon(enabled: chat.settings.effort != .none && chat.settings.effort != .automatic)
             }
-            .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
+            .menuStyle(.borderlessButton).menuIndicator(.hidden)
+            .frame(width: quick ? 32 : 30, height: quick ? 32 : 30)
             .help("Усилие рассуждений · \(chat.settings.effort.title)")
             .accessibilityLabel("Усилие рассуждений")
             .accessibilityValue(chat.settings.effort.title)
@@ -146,15 +167,16 @@ struct Composer: View {
         Image(systemName: "brain.head.profile")
             .font(.system(size: 15, weight: .medium))
             .frame(width: quick ? 32 : 30, height: quick ? 32 : 30)
-            .foregroundStyle(enabled ? Color.white : .secondary)
-            .background(enabled ? Color.indigo : Color.secondary.opacity(0.07), in: Circle())
+            .foregroundStyle(enabled ? Color.selectedLabel : .secondary)
+            .background(enabled ? Color.selectedSurface : Color.secondary.opacity(0.07), in: Circle())
             .contentShape(Circle())
     }
 
     private var editorPlaceholder: String {
         if voice.listening { return "Слушаю…" }
-        guard models.current?.family == .joyCaption else { return "Сообщение" }
-        return chat.attachments.contains(where: { $0.jpeg != nil }) ? "Как описать фото" : "Прикрепите одно фото"
+        if dialogue.showHoldHint { return quick ? "Удерживайте для записи" : "Удерживайте для записи • Потяните вверх для Live" }
+        if chat.attachments.contains(where: { $0.jpeg != nil }) { return "Что узнать о фото?" }
+        return "Сообщение"
     }
 
     private var editor: some View {
@@ -188,6 +210,18 @@ struct Composer: View {
     private var options: some View {
         Menu {
             Button { adding = true } label: { Label("Прикрепить файл…", systemImage: "paperclip") }
+            Button(action: dictate) {
+                Label(voice.listening ? "Завершить диктовку" : "Диктовать текст в macOS", systemImage: "mic")
+            }
+            if dialogue.enabled && !voice.listening {
+                Button { app.toggleDialogue() } label: {
+                    Label("Начать Live", systemImage: dialogue.symbol)
+                }
+            }
+            if quick {
+                RoleMenu(roles: workspace.roles, compact: true)
+            }
+            Button { app.openSettings(.voice) } label: { Label("Настройки голоса…", systemImage: "waveform") }
             if chat.modelSupportsTools && chat.toolsEnabled {
                 if quick {
                     Menu("Навыки", systemImage: "square.stack.3d.up") {
@@ -237,27 +271,39 @@ struct Composer: View {
         .accessibilityLabel("Вложения и инструменты")
     }
 
-    private var microphone: some View {
-        RoundButton(voice.listening ? "waveform" : "mic", voice.listening ? "Завершить диктовку" : "Диктовать", diameter: 32) {
-            // A system permission dialog dismisses the nonactivating panel and cancels dictation.
-            if quick && !voice.listening && voice.needsPermissionPrompt { app.showMain() }
-            voice.toggle(in: workspace)
-        }
-        .foregroundStyle(voice.listening ? Color.accentForeground : .primary)
-        .disabled(workspace.blocked && !voice.listening)
+    private func dictate() {
+        dialogue.stopPreview()
+        voice.toggle(in: workspace, language: dialogue.choice.language)
     }
 
-    private var control: some View {
-        let active = chat.busy || canSend || !models.hasSelection
+    @ViewBuilder private var control: some View {
+        let action = ComposerAction.resolve(busy: chat.busy, draft: chat.draft, attachments: !chat.attachments.isEmpty,
+                                            voiceEnabled: dialogue.enabled && !voice.listening, direct: dialogue.usesGPTLive,
+                                            selected: models.hasSelection)
+        if voice.listening {
+            RoundButton("mic.slash.fill", "Завершить диктовку", diameter: 32, action: voice.stop)
+                .foregroundStyle(Color.accentForeground)
+        }
+        if action == .voice {
+            VoiceHoldButton(symbol: dialogue.symbol)
+                .frame(width: 33, height: 33)
+                .background(Color.actionFill, in: Circle())
+                .opacity(workspace.blocked || (!dialogue.usesGPTLive && models.checkingModel) ? 0.5 : 1)
+                .disabled(workspace.blocked || (!dialogue.usesGPTLive && models.checkingModel))
+        } else { sendControl(action) }
+    }
+
+    private func sendControl(_ action: ComposerAction) -> some View {
+        let active = action != .send || canSend
         let label = chat.busy ? "Остановить ответ" : (!models.hasSelection ? "Выбрать модель" : "Отправить")
         return Button {
             if chat.busy { chat.stop() } else { send() }
         } label: {
-            Image(systemName: chat.busy ? "stop.fill" : "arrow.up")
+            Image(systemName: action == .stop ? "stop.fill" : action == .selectModel ? "cpu" : "arrow.up")
                 .font(.system(size: chat.busy ? 14 : 18, weight: .semibold))
                 .foregroundStyle(.white)
                 .frame(width: 33, height: 33)
-                .background(Color.accentColor.opacity(active ? 1 : 0.44), in: Circle())
+                .background(Color.actionFill.opacity(active ? 1 : 0.44), in: Circle())
                 .contentShape(Circle())
         }.buttonStyle(.plain)
         .disabled(!active)
@@ -277,7 +323,7 @@ private struct ContextGauge: View {
         Circle()
             .stroke(Color.secondary.opacity(0.22), lineWidth: 2.5)
             .overlay(Circle().trim(from: 0, to: progress)
-                .stroke(progress > 0.8 ? Color.orange : .secondary, style: StrokeStyle(lineWidth: 2.5, lineCap: .round))
+                .stroke(progress > 0.8 ? Color.warningText : .secondary, style: StrokeStyle(lineWidth: 2.5, lineCap: .round))
                 .rotationEffect(.degrees(-90)))
             .frame(width: 13, height: 13).padding(5).help(help).accessibilityLabel(help)
     }

@@ -11,10 +11,15 @@ struct Transcript: View {
     @Namespace private var end
 
     var body: some View {
-        if quick {
-            quickHistory
-        } else {
-            mainHistory
+        Group {
+            if quick { quickHistory }
+            else { mainHistory }
+        }
+        .id(chat.items.first?.id)
+        .onAppear {
+            follow = true
+            nearEnd = true
+            scrolling = false
         }
     }
 
@@ -27,14 +32,15 @@ struct Transcript: View {
 
     private var quickHistory: some View {
         ScrollViewReader { reader in
-            ScrollView {
+            let history = ScrollView {
                 // Panel height must come from measured rows, never a lazy estimate
                 // that changes when a long reply or a tool trace enters the viewport.
                 VStack(alignment: .leading, spacing: 13) {
                     let items = chat.items
                     ForEach(Array(items.enumerated()), id: \.element.id) { index, item in
                         if index == 0 || item.createdAt.timeIntervalSince(items[index - 1].createdAt) > 1800 {
-                            Text(item.createdAt, format: .dateTime.day().month().hour().minute())
+                            Text(verbatim: item.createdAt.formatted(.dateTime.day().month().hour().minute()
+                                .locale(Locale(identifier: "ru_RU"))))
                                 .font(.caption.weight(.medium)).foregroundStyle(.secondary)
                                 .frame(maxWidth: .infinity)
                         }
@@ -50,39 +56,22 @@ struct Transcript: View {
             }
             .defaultScrollAnchor(.bottom, for: .initialOffset)
             .defaultScrollAnchor(.top, for: .alignment)
-            .onScrollPhaseChange { _, phase in
-                scrolling = phase == .tracking || phase == .interacting || phase == .decelerating
-                if scrolling { follow = false }
-                if phase == .idle { follow = nearEnd }
-            }
-            .onScrollGeometryChange(for: Bool.self) { geometry in
-                geometry.contentSize.height - geometry.visibleRect.maxY <= 1
-            } action: { _, atEnd in
-                nearEnd = atEnd
-                if atEnd && !scrolling { follow = true }
-            }
-            .onScrollGeometryChange(for: CGFloat.self) { $0.contentSize.height } action: { _, _ in
-                if chat.busy && follow && !scrolling { reader.scrollTo(end, anchor: .bottom) }
-            }
-            .onChange(of: chat.items.count) { _, _ in
-                follow = true
-                reader.scrollTo(end, anchor: .bottom)
-            }
-            .mask {
-                VStack(spacing: 0) {
-                    LinearGradient(colors: [.clear, .black], startPoint: .top, endPoint: .bottom).frame(height: 8)
-                    Color.black
-                    LinearGradient(colors: [.black, .clear], startPoint: .top, endPoint: .bottom).frame(height: 8)
+            trackHistory(history) { reader.scrollTo(end, anchor: .bottom) }
+                .mask {
+                    VStack(spacing: 0) {
+                        LinearGradient(colors: [.clear, .black], startPoint: .top, endPoint: .bottom).frame(height: 8)
+                        Color.black
+                        LinearGradient(colors: [.black, .clear], startPoint: .top, endPoint: .bottom).frame(height: 8)
+                    }
                 }
-            }
-            .overlay(alignment: .bottom) {
-                jumpButton { reader.scrollTo(end, anchor: .bottom) }
-            }
+                .overlay(alignment: .bottom) {
+                    jumpButton { reader.scrollTo(end, anchor: .bottom) }
+                }
         }
     }
 
     private var mainHistory: some View {
-        ScrollView {
+        let history = ScrollView {
             LazyVStack(alignment: .leading, spacing: 23) {
                 ForEach(chat.items) { row($0) }
             }
@@ -90,28 +79,58 @@ struct Transcript: View {
             .padding(.vertical, 18)
         }
         .scrollPosition($position)
+        .defaultScrollAnchor(.bottom, for: .initialOffset)
         .defaultScrollAnchor(.top, for: .alignment)
-        .onScrollGeometryChange(for: Bool.self) { g in
-            g.contentSize.height - g.visibleRect.maxY < 48
-        } action: { _, close in
-            nearEnd = close
-            if close { follow = true }
-        }
-        .onScrollPhaseChange { _, phase in
-            if phase == .interacting || phase == .decelerating { follow = false }
-            if phase == .idle { follow = nearEnd }
-        }
-        .onScrollGeometryChange(for: CGFloat.self) { $0.contentSize.height } action: { _, _ in
-            guard follow, chat.busy else { return }
-            position.scrollTo(edge: .bottom)
-        }
-        .onChange(of: chat.items.count, initial: true) { _, _ in
-            follow = true
-            position.scrollTo(edge: .bottom)
-        }
-        .overlay(alignment: .bottom) {
-            jumpButton { position.scrollTo(edge: .bottom) }
-        }
+        return trackHistory(history) { position.scrollTo(edge: .bottom) }
+            .overlay(alignment: .bottom) {
+                jumpButton { position.scrollTo(edge: .bottom) }
+            }
+    }
+
+    private struct HistoryTail: Equatable {
+        let last: UUID?
+        let lastUser: UUID?
+    }
+
+    private struct HistoryGeometry: Equatable {
+        let contentHeight: CGFloat
+        let visible: CGRect
+    }
+
+    private func trackHistory<History: View>(_ history: History, scroll: @escaping () -> Void) -> some View {
+        let tail = HistoryTail(last: chat.items.last?.id, lastUser: chat.items.last(where: \.user)?.id)
+        return history
+            .onScrollPhaseChange { _, phase in
+                switch phase {
+                case .tracking, .interacting, .decelerating:
+                    scrolling = true
+                    follow = false
+                case .idle where scrolling:
+                    scrolling = false
+                    follow = nearEnd
+                default:
+                    break
+                }
+            }
+            .onScrollGeometryChange(for: HistoryGeometry.self) { geometry in
+                HistoryGeometry(contentHeight: geometry.contentSize.height, visible: geometry.visibleRect)
+            } action: { old, current in
+                nearEnd = current.contentHeight - current.visible.maxY <= (quick ? 1 : 24)
+                let resized = old.contentHeight != current.contentHeight || old.visible.size != current.visible.size
+                guard !scrolling else { return }
+                if resized {
+                    if follow && !nearEnd { scroll() }
+                } else if current.visible.minY < old.visible.minY && !nearEnd {
+                    // A plain mouse wheel can move the offset without a tracking phase.
+                    follow = false
+                } else if nearEnd {
+                    follow = true
+                }
+            }
+            .onChange(of: tail) { previous, current in
+                if previous.lastUser != current.lastUser { follow = true }
+                if follow && !scrolling { scroll() }
+            }
     }
 
     @ViewBuilder private func jumpButton(_ scroll: @escaping () -> Void) -> some View {
@@ -124,7 +143,8 @@ struct Transcript: View {
                         in: Circle())
             .overlay(Circle().strokeBorder(.primary.opacity(quick ? 0.14 : 0)).allowsHitTesting(false))
             .shadow(color: .black.opacity(0.13), radius: 4)
-            .help("К последнему ответу")
+            .help("К последнему сообщению")
+            .accessibilityLabel("К последнему сообщению")
             .padding(.bottom, 6)
         }
     }
@@ -150,13 +170,15 @@ private struct MessageRow: View {
                         Label(file.name, systemImage: "doc.text").font(.callout).lineLimit(1).foregroundStyle(.secondary)
                     }
                 }
-                Text(verbatim: item.text)
-                    .textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
-                    .font(.system(size: quick ? 14 : 15)).lineSpacing(2)
-                    .padding(.horizontal, 15).padding(.vertical, 10)
-                    .background(Color.accentColor.opacity(quick ? 0.21 : 0.105), in: RoundedRectangle(cornerRadius: 18, style: .continuous))
-                    .contextMenu { Button("Скопировать", action: copy) }
-                    .padding(.leading, quick ? 14 : 70)
+                if !item.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    Text(verbatim: item.text)
+                        .textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+                        .font(.system(size: quick ? 14 : 15)).lineSpacing(2)
+                        .padding(.horizontal, 15).padding(.vertical, 10)
+                        .background(Color.messageSurface, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+                        .contextMenu { Button("Скопировать", action: copy) }
+                        .padding(.leading, quick ? 14 : 70)
+                }
             } else {
                 if item.isReasoning || !item.reasoning.isEmpty {
                     ReasoningPanel(text: item.reasoning, duration: item.reasoningDuration, running: item.isReasoning)
@@ -201,7 +223,7 @@ private struct MessageRow: View {
                             ForEach(item.sources) { source in
                                 if ["https", "http"].contains(source.url.scheme?.lowercased()) {
                                     Link(source.title, destination: source.url).help(source.url.absoluteString)
-                                        .tint(.accentForeground)
+                                        .buttonStyle(AccentLinkStyle())
                                 }
                             }
                             ForEach(item.references) { reference in
@@ -272,7 +294,7 @@ private struct ReasoningPanel: View {
                         .font(.caption2.weight(.semibold)).foregroundStyle(.secondary)
                 }
                 .padding(.horizontal, 11).frame(height: 30)
-                .background(.indigo.opacity(0.09), in: Capsule())
+                .background(Color.reasoningForeground.opacity(0.09), in: Capsule())
                 .contentShape(Capsule())
             }
             .buttonStyle(.plain)

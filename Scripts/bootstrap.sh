@@ -45,3 +45,6 @@ if [[ ! -f Vendor/CoreKiwix.xcframework/macos-arm64_x86_64/merged.a ]]; then
     tar -xzf .build/kiwix.tar.gz --strip-components=2 -C "$stage"
     mv "$stage/CoreKiwix.xcframework" Vendor/
 fi
+
+./Scripts/tinyasr-build.sh
+./Scripts/voices-bootstrap.sh

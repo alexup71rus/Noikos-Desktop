@@ -5,6 +5,9 @@ struct DesktopChat: View {
     @ObservedObject var workspace: DesktopWorkspace
 
     @State private var clearAll = false
+    @State private var talking = false
+
+    private var direct: Bool { talking && app.dialogue.usesGPTLive }
 
     @MainActor static func makeWindow(workspace: DesktopWorkspace, app: ApplicationController) -> NSWindow {
         // Keep the entire toolbar outside the hosting view, including the file drop target.
@@ -30,10 +33,14 @@ struct DesktopChat: View {
                 ConversationSidebar(workspace: workspace, clearAll: $clearAll).frame(width: 228)
                 Divider().opacity(0.55)
             }
-            MainConversation(workspace: workspace, chat: workspace.chat, models: workspace.models, skills: workspace.skills)
+            MainConversation(workspace: workspace, chat: workspace.chat, models: workspace.models, skills: workspace.skills,
+                             talking: talking, direct: direct)
                 .id(workspace.tab.id)
         }
+        .desktopPalette()
+        .onReceive(app.dialogue.$stage.map { $0 != .off }.removeDuplicates()) { talking = $0 }
         .dropDestination(for: URL.self) { urls, _ in
+            guard !talking else { return false }
             let files = urls.filter(\.isFileURL)
             guard !files.isEmpty else { return false }
             workspace.attach(files)
@@ -58,17 +65,31 @@ struct DesktopChat: View {
                 .help(workspace.sidebarVisible ? "Скрыть чаты" : "Показать чаты")
             }
             ToolbarItem {
-                ModelMenu(models: workspace.models, chat: workspace.chat)
-                    .frame(maxWidth: 310, alignment: .leading).fixedSize(horizontal: true, vertical: false)
-                    .padding(.horizontal, 8)
+                if direct {
+                    Label("GPT Live · " + app.dialogue.liveVoice.capitalized, systemImage: "waveform")
+                        .labelStyle(.titleAndIcon).padding(.horizontal, 8)
+                } else {
+                    ModelMenu(models: workspace.models, chat: workspace.chat, memory: workspace.modelMemory)
+                        .frame(maxWidth: 260, alignment: .leading).fixedSize(horizontal: true, vertical: false)
+                        .padding(.horizontal, 8).disabled(talking)
+                }
             }
             ToolbarItem { Spacer() }
+            if !direct {
+                ToolbarItem {
+                    RoleMenu(roles: workspace.roles)
+                        .labelStyle(.titleAndIcon).frame(maxWidth: 146)
+                        .disabled(workspace.blocked)
+                }
+            }
             if !workspace.sidebarVisible {
                 ToolbarItem { newChat }
             }
             ToolbarItem {
-                Button("Параметры ответа", systemImage: "slider.horizontal.3") { app.openSettings(.generation) }
-                    .help("Параметры ответа")
+                Button(talking ? "Настройки голоса" : "Параметры ответа",
+                       systemImage: talking ? "waveform" : "slider.horizontal.3") {
+                    app.openSettings(talking ? .voice : .generation)
+                }.help(talking ? "Настройки голоса" : "Параметры ответа")
             }
         }
     }
@@ -86,12 +107,12 @@ private struct ClearChatsButton: View {
     let action: () -> Void
 
     var body: some View {
-        let empty = workspace.conversations.isEmpty && chat.items.isEmpty && !chat.hasUnavailableHistory &&
-            chat.draft.isEmpty && chat.attachments.isEmpty
+        let empty = workspace.conversations.isEmpty && !workspace.hasUnlistedChats && chat.items.isEmpty &&
+            !chat.hasUnavailableHistory && chat.draft.isEmpty && chat.attachments.isEmpty
         let disabled = empty || workspace.blocked
-        Button(role: .destructive, action: action) {
+        Button(action: action) {
             Image(systemName: "trash")
-                .foregroundStyle(disabled ? Color.gray.opacity(0.65) : .red)
+                .foregroundStyle(.secondary)
         }
         .help("Удалить все чаты…")
         .disabled(disabled)
@@ -102,26 +123,44 @@ private struct ClearChatsButton: View {
 
 private struct MainConversation: View {
     @EnvironmentObject private var app: ApplicationController
+    @State private var offerDirect = false
     @ObservedObject var workspace: DesktopWorkspace
     @ObservedObject var chat: ChatSession
     @ObservedObject var models: ModelCatalog
     @ObservedObject var skills: SkillLibrary
+    let talking: Bool
+    let direct: Bool
 
     var body: some View {
-        let empty = chat.items.isEmpty
+        let empty = direct || chat.items.isEmpty
+        let onboarding = !models.hasSelection && empty && !talking
         VStack(spacing: 0) {
             if empty {
                 Spacer(minLength: 10)
-                if models.hasSelection {
+                if talking {
+                    Prism(size: 58).shadow(color: Color.indigo.opacity(0.16), radius: 18, y: 6)
+                    if direct {
+                        LiveSubtitle(dialogue: app.dialogue).padding(.top, 16)
+                    } else {
+                        Text(models.compactName).font(.title2.weight(.medium)).padding(.top, 15)
+                    }
+                } else if models.hasSelection {
                     Prism(size: 66).shadow(color: Color.indigo.opacity(0.12), radius: 15, y: 7)
-                    Text("Чем помочь?").font(.system(size: 28, weight: .semibold)).padding(.top, 17)
+                    Text("Чем помочь?")
+                        .font(.system(size: 28, weight: .semibold)).padding(.top, 17)
                 } else {
                     Prism(size: 70)
                     Text("SuperGem").font(.system(size: 28, weight: .semibold)).padding(.top, 12)
-                    Text("Выберите локальную модель или подключите сервер.")
+                    Text("Выберите модель для первого чата.")
                         .foregroundStyle(.secondary).padding(.top, 6)
-                    Button("Выбрать модель…") { app.openSettings(.models) }.buttonStyle(.borderedProminent)
-                        .controlSize(.large).padding(.top, 14)
+                    HStack(spacing: 10) {
+                        Button("Скачать модель") { app.openSettings(.models, source: .recommended) }.buttonStyle(.borderedProminent).tint(.actionFill)
+                        Button("На Mac") { app.openSettings(.models, source: .local) }
+                        Button("Подключить API") { app.openSettings(.models, source: .cloud) }
+                    }.controlSize(.large).padding(.top, 16)
+                    if offerDirect {
+                        Button("Начать GPT Live") { app.toggleDialogue() }.buttonStyle(AccentLinkStyle()).padding(.top, 12)
+                    }
                 }
                 Spacer().frame(height: 24)
             } else {
@@ -132,16 +171,20 @@ private struct MainConversation: View {
                     ApprovalBar(approval: approval, chat: chat)
                 }
                 Notice(workspace: workspace, chat: chat)
-                Composer(workspace: workspace, chat: chat, models: models, voice: app.voice)
+                if !onboarding || !chat.draft.isEmpty || !chat.attachments.isEmpty {
+                    Composer(workspace: workspace, chat: chat, models: models, voice: app.voice, dialogue: app.dialogue)
+                }
             }
             .frame(maxWidth: 716)
             .padding(.horizontal, 28).padding(.bottom, empty ? 0 : 20)
             .padding(.top, empty ? 0 : 6)
             if empty {
-                if models.hasSelection && chat.modelSupportsTools && chat.toolsEnabled {
+                if !talking && models.hasSelection && chat.modelSupportsTools && chat.toolsEnabled {
+                    let hide = !chat.draft.isEmpty || !chat.attachments.isEmpty || chat.selectedGroup != nil || chat.selectedSkill != nil
                     Shortcuts(skills: skills, chat: chat)
                         .padding(.horizontal, 18)
                         .padding(.top, 16)
+                        .opacity(hide ? 0 : 1).allowsHitTesting(!hide).accessibilityHidden(hide)
                 }
                 Spacer(minLength: 18)
                 Spacer().frame(height: 48)
@@ -149,9 +192,29 @@ private struct MainConversation: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(Color(nsColor: .textBackgroundColor))
+        .onReceive(app.dialogue.$enabled.combineLatest(app.dialogue.$usesGPTLive).map { $0 && $1 }.removeDuplicates()) {
+            offerDirect = $0
+        }
         .sheet(item: $chat.skillDraft) { draft in
             DesktopSkillEditor(skills: skills, draft: draft) { id in chat.didCreateSkill(id) }
         }
+    }
+}
+
+private struct LiveSubtitle: View {
+    let dialogue: VoiceDialogue
+    @State private var caption = VoiceDialogue.Caption()
+
+    var body: some View {
+        let user = !caption.reply && !caption.text.isEmpty
+        let words = caption.text.isEmpty ? "GPT Live" : SpokenText.tail(caption.text, limit: 123)
+        let prefix = user ? Text(Image(systemName: "mic.fill")) + Text("  ") : Text("")
+        return (prefix + Text(verbatim: words))
+            .font(.system(size: user ? 18 : 21, weight: user ? .regular : .medium))
+            .foregroundStyle(user ? Color.userCaption : .primary)
+            .multilineTextAlignment(.center).lineLimit(4).truncationMode(.head)
+            .frame(maxWidth: 560, minHeight: 100).padding(.horizontal, 24)
+            .onReceive(dialogue.$caption.removeDuplicates()) { caption = $0 }
     }
 }
 
@@ -200,6 +263,7 @@ private struct Shortcuts: View {
 }
 
 struct QuickChat: View {
+    @EnvironmentObject private var app: ApplicationController
     @ObservedObject var workspace: DesktopWorkspace
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
 
@@ -210,8 +274,10 @@ struct QuickChat: View {
             .padding(.top, QuickPanelLayout.top)
             .padding(.bottom, QuickPanelLayout.bottom)
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+            .desktopPalette()
             .modifier(QuickSurface(solid: reduceTransparency))
             .dropDestination(for: URL.self) { urls, _ in
+                guard !app.dialogue.active else { return false }
                 let files = urls.filter(\.isFileURL)
                 guard !files.isEmpty else { return false }
                 workspace.attach(files)
@@ -227,7 +293,7 @@ private struct QuickSurface: ViewModifier {
         let shape = RoundedRectangle(cornerRadius: 30, style: .continuous)
         // Keep one persistent behind-window blur, independent of scrolling overlays.
         content
-            .background(Color(nsColor: .windowBackgroundColor).opacity(solid ? 1 : 0.22))
+            .background(Color(nsColor: .windowBackgroundColor).opacity(solid ? 1 : 0.64))
             .background {
                 if !solid {
                     MaterialBackdrop(material: .popover).allowsHitTesting(false)
@@ -247,26 +313,32 @@ private struct QuickContent: View {
     @EnvironmentObject private var app: ApplicationController
     @ObservedObject var workspace: DesktopWorkspace
     @ObservedObject var chat: ChatSession
+    @State private var talking = false
 
     var body: some View {
+        let direct = talking && app.dialogue.usesGPTLive
         VStack(spacing: QuickPanelLayout.gap) {
             HStack(spacing: 6) {
-                if chat.items.isEmpty {
-                    RoundButton("gearshape", "Настройки") { app.openSettings(app.preferences) }
+                if chat.items.isEmpty || talking {
+                    RoundButton("gearshape", "Настройки") { app.openSettings(talking ? .voice : app.preferences) }
                 } else {
                     RoundButton("square.and.pencil", "Новый чат") { app.startChat() }.disabled(workspace.blocked)
                 }
                 Spacer(minLength: 4)
                 HStack(spacing: 7) {
                     Prism(size: 24)
-                    ModelMenu(models: workspace.models, chat: chat, quick: true)
-                        .frame(maxWidth: 206, alignment: .leading)
+                    if direct {
+                        Text("GPT Live · " + app.dialogue.liveVoice.capitalized).font(.headline)
+                    } else {
+                        ModelMenu(models: workspace.models, chat: chat, memory: workspace.modelMemory, quick: true)
+                            .frame(maxWidth: 206, alignment: .leading).disabled(talking)
+                    }
                 }.fixedSize(horizontal: true, vertical: false)
                 Spacer(minLength: 4)
                 RoundButton("arrow.up.left.and.arrow.down.right", "Открыть полное окно") { app.showMain() }
                     .accessibilityIdentifier("OpenMain")
             }.frame(height: QuickPanelLayout.header).padding(.horizontal, 3)
-            if !chat.items.isEmpty {
+            if !direct && !chat.items.isEmpty {
                 Transcript(chat: chat, quick: true)
             }
             VStack(spacing: 8) {
@@ -274,13 +346,14 @@ private struct QuickContent: View {
                 if workspace.message != nil || chat.error != nil {
                     Notice(workspace: workspace, chat: chat)
                 }
-                Composer(workspace: workspace, chat: chat, models: workspace.models, voice: app.voice, quick: true)
+                Composer(workspace: workspace, chat: chat, models: workspace.models, voice: app.voice, dialogue: app.dialogue, quick: true)
             }
             .fixedSize(horizontal: false, vertical: true)
             .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height in
                 app.fitQuickControls(height)
             }
         }
+        .onReceive(app.dialogue.$stage.map { $0 != .off }.removeDuplicates()) { talking = $0 }
     }
 }
 
@@ -301,7 +374,7 @@ private struct ApprovalBar: View {
                 Spacer()
                 Button("Отклонить") { chat.answer(false) }
                 Button("Разрешить один раз") { chat.answer(true) }
-                    .buttonStyle(.borderedProminent).accessibilityIdentifier("AllowOnce")
+                    .buttonStyle(.borderedProminent).tint(.actionFill).accessibilityIdentifier("AllowOnce")
             }
         }
         .padding(13).background(.quaternary.opacity(0.55), in: RoundedRectangle(cornerRadius: 16))
@@ -315,7 +388,7 @@ private struct Notice: View {
     var body: some View {
         if let message = workspace.message ?? chat.error {
             HStack(spacing: 8) {
-                Image(systemName: "exclamationmark.triangle").foregroundStyle(.orange)
+                Image(systemName: "exclamationmark.triangle").foregroundStyle(Color.warningText)
                 Text(message).font(.callout).lineLimit(3).textSelection(.enabled).help(message)
                 Spacer(minLength: 0)
                 RoundButton("xmark", "Закрыть", diameter: 23) {
