@@ -147,7 +147,7 @@ final class GPTLiveVoicePreview: GPTLivePreviewing {
             }
         case .failure(let message):
             complete(.failure(message))
-        case .subtitle, .interrupted, .webSearchStarted, .webSearchFinished:
+        case .subtitle, .interrupted, .delegatedWorkStarted, .webSearchStarted, .delegatedWorkFinished:
             break
         }
     }

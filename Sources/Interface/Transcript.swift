@@ -213,6 +213,9 @@ private struct MessageRow: View {
                 .padding(.leading, quick ? 0 : 40)
                 editedLabel
             } else {
+                if item.screenComment == true {
+                    Label("С экрана", systemImage: "macwindow").font(.caption.weight(.medium)).foregroundStyle(.secondary)
+                }
                 if item.isReasoning || !item.reasoning.isEmpty {
                     ReasoningPanel(text: item.reasoning, duration: item.reasoningDuration, running: item.isReasoning)
                 }

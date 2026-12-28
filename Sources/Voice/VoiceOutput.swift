@@ -37,7 +37,7 @@ struct SpeechChoice: Codable, Equatable {
 @MainActor
 protocol DialogueOutput: AnyObject {
     func prepare(_ choice: SpeechChoice)
-    func speak(_ text: String, choice: SpeechChoice, onCaption: @escaping (String) -> Void,
+    func speak(_ text: String, choice: SpeechChoice, shouldPlay: () -> Bool, onCaption: @escaping (String) -> Void,
                onLevel: @escaping (Double) -> Void) async throws
     func stop()
 }
@@ -164,7 +164,7 @@ final class VoiceOutput: NSObject, DialogueOutput, AVSpeechSynthesizerDelegate, 
         library.prepare(choice.voiceID)
     }
 
-    func speak(_ text: String, choice: SpeechChoice, onCaption: @escaping (String) -> Void = { _ in },
+    func speak(_ text: String, choice: SpeechChoice, shouldPlay: () -> Bool = { true }, onCaption: @escaping (String) -> Void = { _ in },
                onLevel: @escaping (Double) -> Void) async throws {
         stop()
         let id = generation
@@ -204,11 +204,13 @@ final class VoiceOutput: NSObject, DialogueOutput, AVSpeechSynthesizerDelegate, 
                 guard id == generation else { throw CancellationError() }
                 pending = index + 1 < phrases.count ? generate(phrases[index + 1]) : nil
                 if index == 0 { try await expected?.waitForPlayback(until: deadline) }
+                guard shouldPlay() else { return }
                 try await play(audio, speed: choice.speed, generation: id)
             } else {
                 if index == 0 { try await expected?.waitForPlayback(until: deadline) }
                 try Task.checkCancellation()
                 guard id == generation else { throw CancellationError() }
+                guard shouldPlay() else { return }
                 let voice = choice.voiceID.isEmpty ? AVSpeechSynthesisVoice(language: choice.locale)
                     : AVSpeechSynthesisVoice(identifier: choice.voiceID)
                 guard let voice else { throw SuperGemError("Голос недоступен. Выберите другой голос в настройках.") }

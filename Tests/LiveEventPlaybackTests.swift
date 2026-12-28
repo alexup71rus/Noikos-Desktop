@@ -4,6 +4,21 @@ import XCTest
 
 final class LiveEventPlaybackTests: XCTestCase {
     @MainActor
+    func testClickUsesDeclaredFadeForAnAssignedMotion() async throws {
+        let character = try fixture(fade: 0.25)
+        let entry = try XCTUnwrap(character.motionLibrary.first { $0.name == "lift" })
+        try character.configureAnimations([entry.bindingID: [.click]])
+        var animation = LiveCharacterAnimation(character: character)
+        func step(_ count: Int) -> Float {
+            advance(&animation, .click, frames: count)["ParamAngleX", default: 0]
+        }
+        XCTAssertEqual(step(10), 16 * poseEase(0.4), accuracy: 0.001)
+        XCTAssertEqual(step(15), 16, accuracy: 0.001)
+        XCTAssertEqual(step(25), 16 * poseEase(0.4), accuracy: 0.001)
+        XCTAssertEqual(step(10), 0, accuracy: 0.001)
+    }
+
+    @MainActor
     func testManualClipsCanPlayTogetherForMultipleEventsAndLeaveDefaultSpeechIntact() async throws {
         let character = try fixture()
         let motion = try XCTUnwrap(character.motionLibrary.first { $0.name == "lift" })
@@ -95,14 +110,18 @@ final class LiveEventPlaybackTests: XCTestCase {
     }
 
     @MainActor
-    private func fixture() throws -> LiveCharacter {
+    private func fixture(fade: Double? = nil) throws -> LiveCharacter {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
         try FileManager.default.copyItem(at: LiveCharacter.bundledURL, to: root)
         addTeardownBlock { try FileManager.default.removeItem(at: root) }
         let manifestURL = try LiveCharacter.manifest(at: root)
         var manifest = try XCTUnwrap(try JSONSerialization.jsonObject(with: Data(contentsOf: manifestURL)) as? [String: Any])
         var files = try XCTUnwrap(manifest["FileReferences"] as? [String: Any])
-        files["Motions"] = ["Custom": ["lift", "lower", "invalid"].map { ["File": "\($0).motion3.json"] }]
+        files["Motions"] = ["Custom": ["lift", "lower", "invalid"].map { name -> [String: Any] in
+            var entry: [String: Any] = ["File": "\(name).motion3.json"]
+            if let fade { entry["FadeInTime"] = fade; entry["FadeOutTime"] = fade }
+            return entry
+        }]
         files["Expressions"] = [["File": "look.exp3.json"]]
         manifest["FileReferences"] = files
         try JSONSerialization.data(withJSONObject: manifest).write(to: manifestURL)

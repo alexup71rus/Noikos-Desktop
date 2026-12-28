@@ -145,12 +145,26 @@ struct CompanionFrames {
         case .speaking: choices = ["speaking", "talking", "talk", "speak", "speech"]
         case .attention: choices = ["attention", "waiting", "scratch-head", "tease", "shy"]
         case .happy: choices = ["happy", "heart", "dance-sway", "shy", "tongue", "done"]
+        case .dance: return emotionTracks(for: .joy).first ?? idle
+        case .sad: return emotionTracks(for: .sad).first ?? idle
         }
         for key in choices {
             if let name = phases[key], clips[name] != nil { return name }
             if clips[key] != nil { return key }
         }
         return idle
+    }
+
+    func emotionTracks(for event: CompanionEvent) -> [String] {
+        let keys = event == .joy
+            ? ["happy", "joy", "smile", "heart", "dance", "dance-sway", "cheer", "celebrate", "jump"]
+            : ["sad", "sadness", "cry", "crying", "unhappy", "failed"]
+        var seen: Set<String> = [idle]
+        return keys.compactMap { key in
+            let name = phases[key] ?? key
+            guard clips[name] != nil, seen.insert(name).inserted else { return nil }
+            return name
+        }
     }
 
     func fallback(for clip: Clip) -> String? {

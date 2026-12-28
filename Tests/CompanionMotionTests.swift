@@ -140,6 +140,85 @@ final class CompanionMotionTests: XCTestCase {
         XCTAssertNil(data.defaults.object(forKey: "companion.positionOffset"))
     }
 
+    @MainActor func testSpriteAlphaRespectsTransparentPixelsAndImageOrigin() throws {
+        let context = try XCTUnwrap(CGContext(data: nil, width: 10, height: 10, bitsPerComponent: 8, bytesPerRow: 40,
+                                               space: CGColorSpaceCreateDeviceRGB(),
+                                               bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+        context.fill(CGRect(x: 0, y: 5, width: 5, height: 5))
+        let image = try XCTUnwrap(context.makeImage())
+        let frame = CGRect(x: 20, y: 10, width: 100, height: 100)
+        XCTAssertTrue(CompanionHitRegion.covers(CGPoint(x: 30, y: 20), in: frame, image: image))
+        for point in [CGPoint(x: 40, y: 100), CGPoint(x: 90, y: 25), CGPoint(x: 10, y: 20)] {
+            XCTAssertFalse(CompanionHitRegion.covers(point, in: frame, image: image))
+        }
+    }
+
+    @MainActor func testPanelRoutesTransparentAreasAndKeepsPressAcrossPoseChanges() async throws {
+        guard ProcessInfo.processInfo.environment["SUPERGEM_TEST_PANEL"] == "1" else {
+            throw XCTSkip("Set SUPERGEM_TEST_PANEL=1 to check desktop mouse routing")
+        }
+        _ = NSApplication.shared
+        let data = try ChatFixture()
+        defer { data.close() }
+        let model = DesktopCompanion(defaults: data.defaults)
+        defer { model.dismiss() }
+        model.opacity = 0.02
+        model.animateIdle = false
+        model.followsPointer = false
+        model.enabled = true
+        let panel = try XCTUnwrap(NSApp.windows.compactMap { $0 as? CompanionPanel }.first(where: \.isVisible))
+        let host = try XCTUnwrap(panel.contentView)
+        func check(_ unit: CGPoint, hits: Bool) async throws {
+            let point = CGPoint(x: panel.frame.minX + unit.x * panel.frame.width,
+                                y: panel.frame.maxY - unit.y * panel.frame.height)
+            try await data.wait(seconds: 2) {
+                panel.routeMouse(at: point)
+                let target = NSWindow.windowNumber(at: point, belowWindowWithWindowNumber: 0)
+                return panel.ignoresMouseEvents != hits && (target == panel.windowNumber) == hits
+            }
+        }
+        func mouse(_ type: NSEvent.EventType) throws -> NSEvent {
+            try XCTUnwrap(NSEvent.mouseEvent(with: type, location: CGPoint(x: host.bounds.midX, y: host.bounds.midY),
+                                            modifierFlags: [], timestamp: 0, windowNumber: panel.windowNumber,
+                                            context: nil, eventNumber: 1, clickCount: 1, pressure: 1))
+        }
+        let corner = CGPoint(x: 0.05, y: 0.05), center = CGPoint(x: 0.5, y: 0.45)
+        for id in [DesktopCompanion.cloud, DesktopCompanion.arch] {
+            if model.selection != id { model.select(id) }
+            XCTAssertEqual(model.selection, id)
+            try await check(corner, hits: false)
+            try await check(center, hits: true)
+            host.mouseDown(with: try mouse(.leftMouseDown))
+            panel.routeMouse(at: panel.frame.origin)
+            XCTAssertFalse(panel.ignoresMouseEvents)
+            host.mouseUp(with: try mouse(.leftMouseUp))
+            XCTAssertEqual(model.event, .click)
+            model.clickThrough = true
+            try await check(center, hits: false)
+            model.clickThrough = false
+            try await check(corner, hits: false)
+            try await check(center, hits: true)
+        }
+
+        // Change renderer in the same window. A late Metal frame must not
+        // fill a transparent hole in the middle of a sprite.
+        let manifest = data.root.appending(path: "pet.json")
+        let spec = #"{"petManifestVersion":2,"renderer":"frames2d","frames2d":{"phases":{"idle":"idle"},"tracks":{"idle":{}}}}"#
+        try Data(spec.utf8).write(to: manifest)
+        try FileManager.default.createDirectory(at: data.root.appending(path: "idle"), withIntermediateDirectories: false)
+        let canvas = try XCTUnwrap(CGContext(data: nil, width: 100, height: 100, bitsPerComponent: 8, bytesPerRow: 400,
+                                             space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+        canvas.fill(CGRect(x: 10, y: 10, width: 80, height: 80))
+        canvas.clear(CGRect(x: 30, y: 30, width: 40, height: 40))
+        let frame = NSBitmapImageRep(cgImage: try XCTUnwrap(canvas.makeImage()))
+        try XCTUnwrap(frame.representation(using: .png, properties: [:])).write(to: data.root.appending(path: "idle/a.png"))
+        model.select(manifest.path)
+        XCTAssertNotNil(model.sprite)
+        try await check(center, hits: false)
+        try await check(CGPoint(x: 0.25, y: 0.5), hits: true)
+        try await check(corner, hits: false)
+    }
+
     @MainActor func testLivePanelPresentsPixelsOnRestoreAndReshow() async throws {
         guard ProcessInfo.processInfo.environment["SUPERGEM_TEST_PANEL"] == "1" else {
             throw XCTSkip("Set SUPERGEM_TEST_PANEL=1 to capture the test panel in a Mac desktop session")

@@ -1,0 +1,96 @@
+import CoreGraphics
+import XCTest
+@testable import SuperGemDesktop
+
+@MainActor
+final class ScreenSnapshotTests: XCTestCase {
+    private let app: pid_t = 42
+    private let display = CGRect(x: 0, y: 0, width: 1440, height: 900)
+
+    func testUsesFirstVisibleNormalWindowOwnedByForegroundApplication() {
+        let windows = [window(1, owner: 23), window(2, layer: 3), window(3, alpha: 0), window(4), window(5)]
+
+        XCTAssertEqual(ScreenSnapshot.frontWindowID(windows, processID: app, awakeDisplays: [display]), 4)
+        XCTAssertNil(ScreenSnapshot.frontWindowID(windows, processID: 99, awakeDisplays: [display]))
+    }
+
+    func testProtectedForegroundWindowDoesNotFallBackToAnotherWindow() {
+        let windows = [window(1, sharing: .none), window(2)]
+
+        XCTAssertNil(ScreenSnapshot.frontWindowID(windows, processID: app, awakeDisplays: [display]))
+    }
+
+    func testForegroundWindowMustIntersectAnAwakeDisplay() {
+        let bounds = CGRect(x: 1600, y: 100, width: 300, height: 200)
+        let windows = [window(1, bounds: bounds), window(2)]
+        let secondDisplay = CGRect(x: 1440, y: 0, width: 1440, height: 900)
+
+        XCTAssertNil(ScreenSnapshot.frontWindowID(windows, processID: app, awakeDisplays: []))
+        XCTAssertNil(ScreenSnapshot.frontWindowID(windows, processID: app, awakeDisplays: [display]))
+        XCTAssertEqual(ScreenSnapshot.frontWindowID(windows, processID: app, awakeDisplays: [display, secondDisplay]), 1)
+    }
+
+    func testRequiresAnUnlockedLoggedInConsoleSession() {
+        let session = ["kCGSSessionOnConsoleKey": true, "kCGSessionLoginDoneKey": true]
+
+        XCTAssertTrue(ScreenSnapshot.sessionAllowsCapture(session))
+        XCTAssertFalse(ScreenSnapshot.sessionAllowsCapture(nil))
+        var changed = session
+        changed["CGSSessionScreenIsLocked"] = true
+        XCTAssertFalse(ScreenSnapshot.sessionAllowsCapture(changed))
+        changed["CGSSessionScreenIsLocked"] = false
+        XCTAssertTrue(ScreenSnapshot.sessionAllowsCapture(changed))
+        changed = session
+        changed["kCGSSessionOnConsoleKey"] = false
+        XCTAssertFalse(ScreenSnapshot.sessionAllowsCapture(changed))
+        changed = session
+        changed["kCGSessionLoginDoneKey"] = false
+        XCTAssertFalse(ScreenSnapshot.sessionAllowsCapture(changed))
+    }
+
+    func testRejectsMissingLoginAndUnrecognizedLockState() {
+        XCTAssertFalse(ScreenSnapshot.sessionAllowsCapture([
+            "kCGSSessionOnConsoleKey": true, "kCGSSessionLoginDoneKey": true
+        ]))
+        XCTAssertFalse(ScreenSnapshot.sessionAllowsCapture([
+            "kCGSSessionOnConsoleKey": true, "kCGSessionLoginDoneKey": true,
+            "CGSSessionScreenIsLocked": "unknown"
+        ]))
+    }
+
+    func testLimitsPixelSizeWithoutChangingAspectRatioOrUpscaling() throws {
+        let wide = try XCTUnwrap(ScreenSnapshot.pixelSize(points: CGSize(width: 1280, height: 800), scale: 2))
+        XCTAssertEqual(wide.width, 1280)
+        XCTAssertEqual(wide.height, 800)
+        let tall = try XCTUnwrap(ScreenSnapshot.pixelSize(points: CGSize(width: 500, height: 1000), scale: 2))
+        XCTAssertEqual(tall.width, 640)
+        XCTAssertEqual(tall.height, 1280)
+        let small = try XCTUnwrap(ScreenSnapshot.pixelSize(points: CGSize(width: 200, height: 100), scale: 2))
+        XCTAssertEqual(small.width, 400)
+        XCTAssertEqual(small.height, 200)
+        XCTAssertNil(ScreenSnapshot.pixelSize(points: .zero, scale: 2))
+    }
+
+    func testCancelledCaptureStopsBeforeCheckingSystemAccess() async {
+        let task = Task { @MainActor in
+            withUnsafeCurrentTask { $0?.cancel() }
+            return try await ScreenSnapshot.capture()
+        }
+
+        do {
+            _ = try await task.value
+            XCTFail("Cancelled capture returned an image")
+        } catch is CancellationError {
+        } catch {
+            XCTFail("Expected cancellation, received \(error)")
+        }
+    }
+
+    private func window(_ id: CGWindowID, owner: pid_t = 42, layer: Int = 0, alpha: Double = 1,
+                        bounds: CGRect = CGRect(x: 20, y: 20, width: 300, height: 200),
+                        sharing: CGWindowSharingType = .readOnly) -> [String: Any] {
+        [kCGWindowNumber as String: id, kCGWindowOwnerPID as String: owner, kCGWindowLayer as String: layer,
+         kCGWindowAlpha as String: alpha, kCGWindowBounds as String: bounds.dictionaryRepresentation,
+         kCGWindowSharingState as String: sharing.rawValue]
+    }
+}

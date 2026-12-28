@@ -17,16 +17,24 @@ enum ClipError: LocalizedError {
 struct MotionClip {
     let duration: Double
     let loops: Bool
+    let fadeIn: Double?
+    let fadeOut: Double?
     private let curves: [Curve]
     private let restrictedBezier: Bool
 
-    init(data: Data) throws {
+    init(data: Data, fadeIn: Double? = nil, fadeOut: Double? = nil) throws {
         let file = try JSONDecoder().decode(MotionFile.self, from: data)
         guard file.meta.duration.isFinite, file.meta.duration >= 0 else {
             throw ClipError.invalidDuration
         }
         duration = file.meta.duration
         loops = file.meta.loop ?? false
+        func fade(_ override: Double?, _ fallback: Double?) -> Double? {
+            [override, fallback].compactMap { $0 }.first { $0.isFinite && $0 >= 0 }
+                .map { min($0, file.meta.duration / 2) }
+        }
+        self.fadeIn = fade(fadeIn, file.meta.fadeIn)
+        self.fadeOut = fade(fadeOut, file.meta.fadeOut)
         restrictedBezier = file.meta.restrictedBezier ?? false
         curves = try file.curves.filter { $0.target == "Parameter" }.map {
             try Curve(id: $0.id, values: $0.segments)
@@ -58,11 +66,15 @@ struct MotionClip {
             let duration: Double
             let restrictedBezier: Bool?
             let loop: Bool?
+            let fadeIn: Double?
+            let fadeOut: Double?
 
             enum CodingKeys: String, CodingKey {
                 case duration = "Duration"
                 case restrictedBezier = "AreBeziersRestricted"
                 case loop = "Loop"
+                case fadeIn = "FadeInTime"
+                case fadeOut = "FadeOutTime"
             }
         }
 

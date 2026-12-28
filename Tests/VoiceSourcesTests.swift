@@ -186,11 +186,40 @@ final class VoiceSourcesTests: XCTestCase {
         var sources = VoiceSources()
         sources.memory = true
         sources.documents = true
+        var seen: [VoiceCue] = []
+        let observation = chat.voiceLookup.sink { notice in
+            if case .started(let cue) = notice.event { seen.append(cue) }
+        }
+        defer { observation.cancel() }
 
         chat.send(spokenText: "Where do I board the train?", voiceSources: sources)
         try await fixture.wait { chat.approval != nil || !chat.busy }
         XCTAssertNil(chat.approval)
         XCTAssertEqual(chat.items.last?.text, "Ticket 716, platform four.")
+        XCTAssertEqual(seen, [.memory, .documents])
         XCTAssertEqual(fixture.hub.facts.map(\.text), [fact])
+    }
+}
+
+extension VoiceSourcesTests {
+    func testInvalidWebLookupNeverSignalsProgress() async throws {
+        let data = try ChatFixture(webSearch: { _, _, _ in
+            XCTFail("Unexpected web search")
+            return ""
+        })
+        defer { data.close() }
+        data.hub.webEnabled = true
+        for call in [ToolCall(name: "web_search", arguments: ["query": "https://example.invalid/path"]),
+                     ToolCall(name: "web_read", arguments: ["url": "https://other.invalid"])] {
+            do {
+                _ = try await data.hub.execute(call, question: "https://example.invalid") {
+                    XCTFail("An invalid lookup shouldn't start")
+                }
+                XCTFail("Expected invalid request to be rejected")
+            } catch { }
+        }
+        for name in ["activate_skill", "list_skills", "mcp_call", "fact_add", "tool_search"] {
+            XCTAssertNil(VoiceCue(tool: name))
+        }
     }
 }

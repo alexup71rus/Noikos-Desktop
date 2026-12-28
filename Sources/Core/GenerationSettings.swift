@@ -79,7 +79,9 @@ struct ContextMemory: Codable {
             if question.removed == true {
                 guard !answer.text.isEmpty, answer.interruption == nil, answer.problem == nil,
                       !answer.failedToolResponse else { continue }
-                result.append((i, Turn(role: "user", text: "[Вопрос удалён]")))
+                // Automatic observations have no user-authored text or persistent image.
+                let marker = answer.screenComment == true ? "[Автоматический комментарий к снимку окна]" : "[Вопрос удалён]"
+                result.append((i, Turn(role: "user", text: marker)))
                 result.append((i + 1, Turn(role: "assistant", text: answer.text)))
                 continue
             }

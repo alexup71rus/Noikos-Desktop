@@ -1,11 +1,11 @@
 import SwiftUI
 
 enum CompanionPhase: Equatable {
-    case idle, ready, listening, thinking, attention, speaking, happy
+    case idle, ready, listening, thinking, attention, speaking, happy, dance, sad
 
     var accessibilityValue: String {
         switch self {
-        case .idle, .happy: ""
+        case .idle, .happy, .dance, .sad: ""
         case .ready: "Готов к разговору"
         case .listening: "Слушает"
         case .thinking: "Готовит ответ"
@@ -22,6 +22,8 @@ struct GemCloud: View {
     var frameRate: CompanionFrameRate = .normal
     var animateIdle = true
     var previewing = false
+    var speechActive = false
+    var hitRegion: CompanionHitRegion? = nil
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var motion = GemCloudMotion()
     @State private var settled = true
@@ -31,13 +33,14 @@ struct GemCloud: View {
         let paused = (reduceMotion && !previewing) || (resting && settled)
         TimelineView(.animation(minimumInterval: frameRate.interval, paused: paused)) { _ in
             let pose = paused ? CloudPose(phase: phase) : motion.advance(
-                time: ProcessInfo.processInfo.systemUptime, phase: phase, level: level(), pointer: pointer?() ?? .neutral)
+                time: ProcessInfo.processInfo.systemUptime, phase: phase, level: level(),
+                pointer: pointer?() ?? .neutral, speechActive: speechActive)
             Canvas { context, size in
                 let scale = min(size.width / 184, size.height / 184)
                 context.translateBy(x: size.width / 2, y: size.height / 2)
                 context.scaleBy(x: scale, y: scale)
                 context.translateBy(x: -105, y: -92)
-                paint(&context, pose: pose)
+                paint(&context, pose: pose, size: size)
             }
         }
         .task(id: resting) {
@@ -48,7 +51,7 @@ struct GemCloud: View {
         }
         .onChange(of: paused) { motion.reset() }
         .accessibilityLabel("Облако SuperGem")
-        .accessibilityValue(phase.accessibilityValue)
+        .accessibilityValue((speechActive ? CompanionPhase.speaking : phase).accessibilityValue)
     }
 
     private let ink = Color(red: 0.085, green: 0.047, blue: 0.2)
@@ -57,21 +60,23 @@ struct GemCloud: View {
     private let lavender = Color(red: 0.67, green: 0.53, blue: 0.97)
     private let lilac = Color(red: 0.83, green: 0.76, blue: 1)
 
-    private func paint(_ c: inout GraphicsContext, pose: CloudPose) {
+    private func paint(_ c: inout GraphicsContext, pose: CloudPose, size: CGSize) {
         let t = pose.elapsed
         let gaze = pose.pointer
-        let movement = animateIdle ? 1 : pose.attention + pose.ready + pose.listening + pose.thinking + pose.speaking + pose.happy
+        let movement = animateIdle ? 1 : pose.attention + pose.ready + pose.listening + pose.thinking + pose.speaking + pose.happy + pose.sad
         let stillness = movement * (1 - pose.attention * 0.50 - pose.ready * 0.22 - pose.listening * 0.25)
         let wave = sin(t * 2.1) * stillness
         let pulse = pose.speaking * pose.sound
+        let dance = sin(t * 11) * pose.dance
         let lift = wave * 3.5 - pose.happy * (2.7 + wave) - pose.listening * pose.sound * 3
+            - abs(dance) * 9 + pose.sad * 7
             - pose.ready * 1.3 - pose.attention * 3.8 - gaze.hover * 1.5
         let shadow = ellipse(105, 173, 47 + lift, 4)
         c.fill(shadow, with: .radialGradient(Gradient(colors: [ink.opacity(0.17), ink.opacity(0)]),
                center: CGPoint(x: 105, y: 173), startRadius: 0, endRadius: 52))
-        c.translateBy(x: 105 + sin(t * 1.15) * 2 * stillness + gaze.x * 2.3, y: 92 + lift + gaze.y * 1.6)
+        c.translateBy(x: 105 + sin(t * 1.15) * 2 * stillness + gaze.x * 2.3 + dance * 7, y: 92 + lift + gaze.y * 1.6)
         c.rotate(by: .degrees(-7 * pose.thinking + 5 * pose.listening + 2 * pose.ready
-                              - 3.5 * pose.attention + sin(t * 1.83) * 2 * stillness + gaze.x * 4))
+                              - 3.5 * pose.attention + 7 * dance - 4 * pose.sad + sin(t * 1.83) * 2 * stillness + gaze.x * 4))
         c.concatenate(CGAffineTransform(a: 1 - abs(gaze.x) * 0.05, b: gaze.x * 0.032,
                                         c: gaze.y * 0.045, d: 1 - abs(gaze.y) * 0.04, tx: 0, ty: 0))
         c.scaleBy(x: 1 - wave * 0.012 + gaze.hover * 0.026,
@@ -104,7 +109,7 @@ struct GemCloud: View {
                 var eyeContext = face
                 eyeContext.opacity *= 1 - pose.happy
                 let openness = 9.4 + pose.ready * 0.65 + pose.listening * 1.6 + pose.attention * 2.5 + gaze.hover * 0.6
-                let ry = openness * blink * (1 - pose.happy * 0.7)
+                let ry = openness * blink * (1 - pose.happy * 0.7 - pose.sad * 0.22)
                 let eye = ellipse(x, 84 + pose.happy * 1.5, 6.7, ry)
                 eyeContext.fill(eye, with: .linearGradient(Gradient(colors: [ink, violet]),
                           startPoint: .init(x: x, y: 83), endPoint: .init(x: x, y: 95)))
@@ -121,10 +126,30 @@ struct GemCloud: View {
                 face.stroke(smile, with: .color(ink.opacity(pose.happy)),
                             style: StrokeStyle(lineWidth: 4.4, lineCap: .round))
             }
+            if pose.sad > 0 {
+                var brow = Path()
+                brow.move(to: .init(x: x - side * 5, y: 69))
+                brow.addQuadCurve(to: .init(x: x + side * 5, y: 74),
+                                  control: .init(x: x, y: 69))
+                face.stroke(brow, with: .color(ink.opacity(pose.sad)), style: StrokeStyle(lineWidth: 3, lineCap: .round))
+            }
+        }
+        if pose.sad > 0 {
+            var frown = Path()
+            frown.move(to: .init(x: 99, y: 111))
+            frown.addQuadCurve(to: .init(x: 111, y: 111), control: .init(x: 105, y: 102))
+            face.stroke(frown, with: .color(ink.opacity(pose.sad)), style: StrokeStyle(lineWidth: 3, lineCap: .round))
         }
         var jewel = c
         jewel.translateBy(x: 68 + gaze.x * 2, y: 38 - wave * 1.2 + gaze.y * 1.6)
         jewel.rotate(by: .degrees(-18 + wave * 4 + gaze.x * 2.5))
+        if let hitRegion {
+            let body = c.transform.inverted(), gem = jewel.transform.inverted()
+            hitRegion.update { [cloud, outline = Self.outline] unit in
+                let point = CGPoint(x: unit.x * size.width, y: unit.y * size.height)
+                return cloud.contains(point.applying(body)) || outline.contains(point.applying(gem))
+            }
+        }
         let tones = [iris, violet, ink, iris, violet, lavender]
         for (i, facet) in Self.facets.enumerated() {
             jewel.fill(facet.path, with: .linearGradient(Gradient(colors: [tones[i], tones[(i + 1) % 6]]),

@@ -115,10 +115,12 @@ final class PuppetPhysics {
             length = end.radius > 0
                 ? min(PuppetPhysics.limit, end.radius)
                 : hypot(difference.x, difference.y)
-            restoringAcceleration = 70 * min(4, max(0, end.acceleration)) * length
             let mobility = min(1, max(0, end.mobility))
             let delay = min(4, max(0, end.delay))
-            drag = 2 + 8 * (1 - mobility) / (0.25 + delay)
+            // Delay scales the integration step in 30 Hz units. Convert the
+            // authored acceleration and velocity retention to seconds.
+            restoringAcceleration = min(4, max(0, end.acceleration)) * pow(30 * delay, 2)
+            drag = -30 * log(max(0.000001, mobility))
         }
     }
 
@@ -211,7 +213,7 @@ final class PuppetPhysics {
         guard delta.isFinite, delta >= 0.000001, strength.isFinite, strength > 0 else { return }
         let strength = min(2, strength)
         let base = strength == 1 ? [:] : parameters
-        let duration = min(delta, 0.05)
+        let duration = min(delta, 0.085)
         let steps = Int(ceil(duration * 120))
         let stepDuration = duration / Double(steps)
 

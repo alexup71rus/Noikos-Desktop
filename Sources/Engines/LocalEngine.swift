@@ -177,6 +177,8 @@ actor LocalEngine: ModelWeightManaging {
             model.textContext = nil
             projector = try visionProjector(file, model: model, threads: threads, cancellation: cancellation, onLoad: options.onLoad)
         }
+        // The native projector retains image embeddings. Screen observations end with the request.
+        defer { if options.releaseProjector { model.visionProjector = nil } }
         var prompt = LocalPrompt(
             family: model.family, thinking: requestedThinking, lfmThinking: model.lfmThinking,
             forcedTool: single?.name,

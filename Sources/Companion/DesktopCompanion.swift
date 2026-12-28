@@ -12,19 +12,24 @@ final class DesktopCompanion: ObservableObject {
     static let heightRange: ClosedRange<Double> = 64...800
     private let defaults: UserDefaults
     private let modelStore: CompanionModelStore
-    private var window: NSPanel?
+    private var window: CompanionPanel?
     private var subtitles: CompanionSubtitles?
     private var caption = ""
     private var captionIsReply = false
     weak var app: ApplicationController?
     private var reaction: Task<Void, Never>?
     private var pendingThought: Task<Void, Never>?
+    private var lastTextReplyID: UUID?
+    private var voiceEmotion: CompanionEvent?
+    private var pendingVoiceEmotion = false
+    private var lastEmotionAt = -Double.infinity
     @Published private(set) var phase: CompanionPhase = .idle {
         didSet { if oldValue != phase, reactionEvent == nil, !dragging { chooseReaction() } }
     }
     @Published private var reactionEvent: CompanionEvent?
     @Published private(set) var eventRevision: UInt64 = 0
-    private var reactionChoices: [CompanionEvent: [CompanionPhase]]?
+    private var reactionChoices: [CompanionEvent: [CompanionPhase]] = [:]
+    private var usesCustomReactions = false
     private var variations: [CompanionEvent: CompanionVariation] = [:]
     private(set) var visualPhase: CompanionPhase = .idle
     var event: CompanionEvent {
@@ -110,7 +115,7 @@ final class DesktopCompanion: ObservableObject {
     @Published var clickThrough: Bool {
         didSet {
             defaults.set(clickThrough, forKey: "companion.clickThrough")
-            window?.ignoresMouseEvents = clickThrough
+            if oldValue != clickThrough { window?.setClickThrough(clickThrough) }
         }
     }
     @Published var subtitlesEnabled: Bool {
@@ -250,24 +255,27 @@ final class DesktopCompanion: ObservableObject {
 
     private func configureReactions(_ model: CompanionModel, bindings: CompanionBindings) {
         variations.removeAll()
-        reactionChoices = nil
-        if bindings.changes.keys.contains(where: { $0.hasPrefix("reaction-") }) {
-            var choices: [CompanionEvent: [CompanionPhase]] = [:]
-            for item in model.animationSections.flatMap(\.rows) {
-                guard case .reaction(let phase) = item else { continue }
-                for event in bindings[item] { choices[event, default: []].append(phase) }
-            }
-            reactionChoices = choices
+        usesCustomReactions = bindings.changes.keys.contains { $0.hasPrefix("reaction-") }
+        reactionChoices.removeAll()
+        for item in model.animationSections.flatMap(\.rows) {
+            guard case .reaction(let phase) = item else { continue }
+            for event in bindings[item] { reactionChoices[event, default: []].append(phase) }
+        }
+        if let current = reactionEvent, current.isReplyEmotion,
+           reactionChoices[current]?.isEmpty != false, reactionDuration(for: current) == 0 {
+            reaction?.cancel()
+            reaction = nil
+            reactionEvent = nil
         }
         chooseReaction()
     }
 
     private func chooseReaction() {
-        guard let reactionChoices else {
-            visualPhase = (event == .click || event == .happy) ? .happy : phase
+        let current = event
+        if !current.isReplyEmotion && !usesCustomReactions {
+            visualPhase = (current == .click || current == .happy) ? .happy : phase
             return
         }
-        let current = event
         guard let options = reactionChoices[current], !options.isEmpty else { visualPhase = .idle; return }
         visualPhase = options[variations[current, default: .init()].next(count: options.count)]
     }
@@ -287,6 +295,8 @@ final class DesktopCompanion: ObservableObject {
                     settings = CompanionBindings()
                 }
             }
+            // A late frame from the previous character must not replace the new silhouette.
+            window?.region = CompanionHitRegion()
             switch model {
             case .cloud: character = nil; sprite = nil
             case .live(let model): character = model; sprite = nil
@@ -367,9 +377,13 @@ final class DesktopCompanion: ObservableObject {
     }
 
     func update(_ next: CompanionPhase, level: Double = 0) {
+        update(next, level: level, allowSpeechGap: true)
+    }
+
+    private func update(_ next: CompanionPhase, level: Double = 0, allowSpeechGap: Bool) {
         // The player can report silence between two sentences while generation continues.
         // Close the mouth immediately, but do not start a new thinking gesture for each pause.
-        if phase == .speaking && next == .thinking {
+        if allowSpeechGap && phase == .speaking && next == .thinking {
             deferThinkingGesture()
             return
         }
@@ -381,6 +395,7 @@ final class DesktopCompanion: ObservableObject {
         }
         if phase != next { phase = next }
         self.level = level.isFinite ? min(1, max(0, level)) : 0
+        if next == .speaking { playPendingVoiceEmotion() }
     }
 
     private func deferThinkingGesture() {
@@ -390,19 +405,75 @@ final class DesktopCompanion: ObservableObject {
             do { try await Task.sleep(for: .milliseconds(260)) } catch { return }
             guard let self, !Task.isCancelled, self.phase == .speaking else { return }
             self.pendingThought = nil
-            self.phase = .thinking
+            self.update(.thinking, allowSpeechGap: false)
         }
     }
 
     func react(to event: CompanionEvent = .click) {
         guard !dragging, event == .click || (event == .happy && (phase == .idle || phase == .ready)) else { return }
+        let duration = reactionDuration(for: event)
+        startReaction(event, duration: min(30, max(1.5, duration)))
+    }
+
+    func completedTextReply(_ text: String, id: UUID) {
+        guard id != lastTextReplyID else { return }
+        lastTextReplyID = id
+        guard phase == .idle || phase == .ready else { return }
+        if let emotion = CompanionEmoji.event(in: text) {
+            reactToEmotion(emotion)
+        } else if reactionEvent?.isReplyEmotion != true {
+            react(to: .happy)
+        }
+    }
+
+    func voiceReplyCaption(_ text: String) {
+        guard voiceEmotion == nil, let event = CompanionEmoji.event(in: text) else { return }
+        voiceEmotion = event
+        pendingVoiceEmotion = true
+        if phase == .speaking { playPendingVoiceEmotion() }
+    }
+
+    func completedVoiceReply() {
+        defer { resetVoiceReply() }
+        if voiceEmotion == nil, reactionEvent?.isReplyEmotion != true {
+            react(to: .happy)
+        } else if phase == .idle || phase == .ready {
+            playPendingVoiceEmotion()
+        }
+    }
+
+    func resetVoiceReply() {
+        voiceEmotion = nil
+        pendingVoiceEmotion = false
+    }
+
+    private func playPendingVoiceEmotion() {
+        guard pendingVoiceEmotion, let voiceEmotion else { return }
+        pendingVoiceEmotion = false
+        reactToEmotion(voiceEmotion)
+    }
+
+    private func reactionDuration(for event: CompanionEvent) -> TimeInterval {
+        character?.reactionDuration(for: event) ?? sprite?.reactionDuration(for: event) ?? 0
+    }
+
+    private func reactToEmotion(_ event: CompanionEvent) {
+        let now = ProcessInfo.processInfo.systemUptime
+        guard !dragging, reactionEvent != .click, reactionEvent?.isReplyEmotion != true,
+              now - lastEmotionAt >= 3 else { return }
+        let duration = reactionDuration(for: event)
+        guard duration > 0 || reactionChoices[event]?.isEmpty == false else { return }
+        lastEmotionAt = now
+        startReaction(event, duration: min(3.5, max(1.8, duration)))
+    }
+
+    private func startReaction(_ event: CompanionEvent, duration: TimeInterval) {
         reaction?.cancel()
         reactionEvent = event
         chooseReaction()
         eventRevision &+= 1
-        let duration = character?.reactionDuration(for: event) ?? sprite?.reactionDuration(for: event) ?? 0
         reaction = Task { [weak self] in
-            try? await Task.sleep(for: .seconds(min(30, max(1.5, duration))))
+            try? await Task.sleep(for: .seconds(duration))
             guard !Task.isCancelled, let self else { return }
             self.reactionEvent = nil
             self.reaction = nil
@@ -449,7 +520,7 @@ final class DesktopCompanion: ObservableObject {
             panel.level = .floating
             panel.collectionBehavior = spaceBehavior
             panel.alphaValue = opacity
-            panel.ignoresMouseEvents = clickThrough
+            panel.setClickThrough(clickThrough)
             panel.setAccessibilityLabel("Персонаж SuperGem")
             window = panel
             let host = CompanionHost(rootView: CompanionPortrait(companion: self, pointer: { [weak panel] in
@@ -457,7 +528,7 @@ final class DesktopCompanion: ObservableObject {
                 else { return .neutral }
                 // A global location keeps working when the panel passes mouse events through.
                 return CloudPointer(location: NSEvent.mouseLocation, frame: panel.frame)
-            }))
+            }, panel: panel))
             host.wantsLayer = true
             host.sizingOptions = []
             host.toolTip = "Клик — анимация • Правая кнопка — меню"
@@ -472,7 +543,13 @@ final class DesktopCompanion: ObservableObject {
 
     func dismiss() {
         dragging = false
+        resetVoiceReply()
+        reaction?.cancel()
+        reaction = nil
+        reactionEvent = nil
+        chooseReaction()
         subtitles?.dismiss()
+        window?.stopTracking()
         window?.orderOut(nil)
         window?.contentView = nil
         window = nil
@@ -500,6 +577,7 @@ final class DesktopCompanion: ObservableObject {
         guard let window else { return }
         let (frame, screen) = placement()
         if window.frame != frame { window.setFrame(frame, display: true) }
+        window.updatePointer()
         subtitles?.reposition(over: window, on: screen)
     }
 
@@ -529,21 +607,20 @@ final class DesktopCompanion: ObservableObject {
     }
 }
 
-private final class CompanionPanel: NSPanel {
-    override func constrainFrameRect(_ frameRect: NSRect, to screen: NSScreen?) -> NSRect { frameRect }
-}
-
 struct CompanionPortrait: View {
     @ObservedObject var companion: DesktopCompanion
     var pointer: (() -> CloudPointer)? = nil
     var speechPreview: Double? = nil
+    weak var panel: CompanionPanel?
 
     var body: some View {
         let phase: CompanionPhase = speechPreview == nil ? companion.visualPhase : .speaking
         let event: CompanionEvent = speechPreview == nil ? companion.event : .speaking
+        let speechActive = companion.phase == .speaking && event.isReplyEmotion
+        let region = companion.clickThrough ? nil : panel?.region
         let level = { [weak companion, speechPreview] in
             if let speechPreview { return speechPreview }
-            if phase == .speaking && event != .speaking {
+            if phase == .speaking && event != .speaking && !speechActive {
                 return 0.6 * abs(sin(ProcessInfo.processInfo.systemUptime * 11))
             }
             return companion?.level ?? 0
@@ -552,15 +629,18 @@ struct CompanionPortrait: View {
             LiveCharacterView(character: model, phase: phase, level: level,
                               frameRate: companion.frameRate, followsPointer: companion.followsPointer,
                               animateIdle: companion.animateIdle, physicsStrength: companion.physicsStrength,
-                              eventRevision: companion.eventRevision, event: event)
+                              eventRevision: companion.eventRevision, event: event, speechActive: speechActive,
+                              hitRegion: region)
         } else if let sprite = companion.sprite {
             CompanionSpriteView(sprite: sprite, phase: phase, level: level, dragging: companion.dragging,
                                 frameInterval: companion.frameRate.interval, animateIdle: companion.animateIdle,
-                                eventRevision: companion.eventRevision, event: event)
+                                eventRevision: companion.eventRevision, event: event, speechActive: speechActive,
+                                hitRegion: region)
                 .id(companion.selection)
         } else {
             GemCloud(phase: phase, level: level, pointer: companion.followsPointer ? pointer : nil,
-                     frameRate: companion.frameRate, animateIdle: companion.animateIdle)
+                     frameRate: companion.frameRate, animateIdle: companion.animateIdle, speechActive: speechActive,
+                     hitRegion: region)
         }
     }
 }
@@ -574,6 +654,7 @@ private final class CompanionHost: NSHostingView<CompanionPortrait> {
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
     override func mouseDown(with event: NSEvent) {
         if event.modifierFlags.contains(.control) { rightMouseDown(with: event); return }
+        (window as? CompanionPanel)?.trackingPress = true
         origin = NSEvent.mouseLocation
         offset = event.locationInWindow
     }
@@ -594,6 +675,10 @@ private final class CompanionHost: NSHostingView<CompanionPortrait> {
         offset = nil
         origin = nil
         if click { companion.react() } else { companion.moved() }
+        if let panel = window as? CompanionPanel {
+            panel.trackingPress = false
+            panel.updatePointer()
+        }
     }
 
     override func rightMouseDown(with event: NSEvent) {
@@ -602,9 +687,7 @@ private final class CompanionHost: NSHostingView<CompanionPortrait> {
             menu.addItem(withTitle: title, action: selector, keyEquivalent: "").target = self
         }
         add("Открыть чат", #selector(openChat))
-        if let app = companion.app, app.dialogue.enabled {
-            add(app.dialogue.active ? "Завершить разговор" : "Начать Live", #selector(toggleDialogue))
-        }
+        companion.app?.addConversationControls(to: menu)
         menu.addItem(.separator())
         add("Настроить персонажа…", #selector(settings))
         add("Скрыть", #selector(hideCompanion))
@@ -612,7 +695,6 @@ private final class CompanionHost: NSHostingView<CompanionPortrait> {
     }
 
     @objc private func openChat() { companion.app?.showMain() }
-    @objc private func toggleDialogue() { companion.app?.toggleDialogue() }
     @objc private func settings() { companion.app?.openSettings(.companion) }
     @objc private func hideCompanion() { companion.enabled = false }
 }

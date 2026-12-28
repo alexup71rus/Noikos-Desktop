@@ -38,6 +38,28 @@ check_destination() {
 }
 
 check_destination
+# Keep a developer's release identity across local builds, including the Piper
+# subprocess. Treat the local file as data, never as a shell script.
+identity_file=.local/signing-identity
+if [[ $configuration == release && -z ${SIGN_IDENTITY:-} && ( -e $identity_file || -L $identity_file ) ]]; then
+    if [[ ! -f $identity_file || -L $identity_file || ! -r $identity_file ]]; then
+        echo "Expected a readable local certificate fingerprint in $identity_file." >&2
+        exit 1
+    fi
+    SIGN_IDENTITY=$(<"$identity_file")
+    if [[ ! $SIGN_IDENTITY =~ ^[[:xdigit:]]{40}$ ]]; then
+        echo "Expected a 40-character certificate fingerprint in $identity_file." >&2
+        exit 1
+    fi
+    if ! security find-identity -v -p codesigning | awk -v id="$SIGN_IDENTITY" '
+        $2 == toupper(id) { found = 1 }
+        END { exit !found }
+    '; then
+        echo "No valid signing identity matches $identity_file. Check Keychain or renew the certificate." >&2
+        exit 1
+    fi
+    export SIGN_IDENTITY
+fi
 export SDKROOT="$(xcrun --sdk macosx --show-sdk-path)"
 ./Scripts/bootstrap.sh
 # Swift Build can link the executable with the deployment target as its SDK,

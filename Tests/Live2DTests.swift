@@ -285,6 +285,39 @@ final class Live2DTests: XCTestCase {
         return try LiveCharacter(url: root)
     }
 
+    func testLinkedPhysicsStaysContinuousDuringRhythmicSway() throws {
+        let fixture = Data("""
+        {"Version":3,"PhysicsSettings":[{
+          "Input":[{"Source":{"Target":"Parameter","Id":"Drive"},"Weight":75,"Type":"X","Reflect":false}],
+          "Output":[{"Destination":{"Target":"Parameter","Id":"Tip"},"VertexIndex":3,
+                     "Scale":0.08,"Weight":100,"Type":"Angle","Reflect":false}],
+          "Vertices":[
+            {"Position":{"X":0,"Y":0},"Mobility":1,"Delay":1,"Acceleration":1,"Radius":0},
+            {"Position":{"X":0,"Y":10},"Mobility":0.9,"Delay":0.33,"Acceleration":1.5,"Radius":10},
+            {"Position":{"X":0,"Y":16},"Mobility":0.9,"Delay":0.3,"Acceleration":1.2,"Radius":6},
+            {"Position":{"X":0,"Y":22},"Mobility":0.88,"Delay":0.28,"Acceleration":1,"Radius":6}
+          ],
+          "Normalization":{"Position":{"Minimum":-10,"Default":0,"Maximum":10},
+                           "Angle":{"Minimum":-10,"Default":0,"Maximum":10}}
+        }]}
+        """.utf8)
+        for fps in [15, 24, 30, 60] {
+            let sim = try PuppetPhysics(data: fixture, defaults: ["Drive": 0, "Tip": 0])
+            var last: Float = 0, peak: Float = 0, jump: Float = 0
+            for frame in 0..<(4 * fps) {
+                let time = Double(frame) / Double(fps)
+                var pose: [String: Float] = ["Drive": Float(sin(2.5 * .pi * time)), "Tip": 0]
+                sim.apply(delta: 1 / Double(fps), parameters: &pose, ranges: ["Drive": -1...1, "Tip": -1...1], strength: 1.1)
+                let tip = try XCTUnwrap(pose["Tip"])
+                peak = max(peak, abs(tip))
+                jump = max(jump, abs(tip - last))
+                last = tip
+            }
+            XCTAssertGreaterThan(peak, 0.01)
+            XCTAssertLessThan(jump, 0.15, "Sudden reversal at \(fps) fps")
+        }
+    }
+
     func testPhysicsStrengthScalesTheSimulatedChangeAndClampsOutput() throws {
         let fixture = Data("""
         {

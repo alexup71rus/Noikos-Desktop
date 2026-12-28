@@ -37,15 +37,19 @@ struct CloudPose {
     var attention = 0.0
     var speaking = 0.0
     var happy = 0.0
+    var dance = 0.0
+    var sad = 0.0
     var sound = 0.0
 
-    init(phase: CompanionPhase = .idle) {
+    init(phase: CompanionPhase = .idle, speechActive: Bool = false) {
         ready = phase == .ready ? 1 : 0
         listening = phase == .listening ? 1 : 0
         thinking = phase == .thinking ? 1 : 0
         attention = phase == .attention ? 1 : 0
-        speaking = phase == .speaking ? 1 : 0
-        happy = phase == .happy ? 1 : 0
+        speaking = phase == .speaking || speechActive ? 1 : 0
+        happy = phase == .happy || phase == .dance ? 1 : 0
+        dance = phase == .dance ? 1 : 0
+        sad = phase == .sad ? 1 : 0
     }
 
     mutating func approachPhase(_ target: CloudPose, _ fraction: Double) {
@@ -55,6 +59,8 @@ struct CloudPose {
         attention = approach(attention, target.attention, fraction)
         speaking = approach(speaking, target.speaking, fraction)
         happy = approach(happy, target.happy, fraction)
+        dance = approach(dance, target.dance, fraction)
+        sad = approach(sad, target.sad, fraction)
     }
 }
 
@@ -65,10 +71,11 @@ final class GemCloudMotion {
     private var pose = CloudPose()
     private var phaseResponse = CloudPose()
 
-    func advance(time: TimeInterval, phase: CompanionPhase, level: Double, pointer: CloudPointer) -> CloudPose {
+    func advance(time: TimeInterval, phase: CompanionPhase, level: Double, pointer: CloudPointer,
+                 speechActive: Bool = false) -> CloudPose {
         let delta = min(1.0 / 15, max(0, lastFrame.map { time - $0 } ?? 0))
         lastFrame = time
-        let target = CloudPose(phase: phase)
+        let target = CloudPose(phase: phase, speechActive: speechActive)
         let sound = level.isFinite ? min(1, max(0, level)) : 0
         let following = pointer.x != 0 || pointer.y != 0 || pointer.hover > 0
         let gazeBlend = blend(delta, duration: following ? 0.10 : 0.22)

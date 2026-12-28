@@ -68,18 +68,29 @@ final class ApplicationController: NSObject, NSApplicationDelegate, ObservableOb
     private var quickControlsHeight = QuickPanelLayout.initialControls
     let voice = VoiceInput()
     let voiceShortcut = VoiceShortcut()
-    let companion = DesktopCompanion()
+    private(set) lazy var companion = DesktopCompanion()
     let voices = VoiceLibrary()
-    lazy var dialogue = VoiceDialogue(input: TinyASRInput(), output: VoiceOutput(library: voices))
+    lazy var dialogue = VoiceDialogue(input: TinyASRInput(), output: VoiceOutput(library: voices), ducking: .shared)
     let voicePointer = VoicePointer()
     let generalSettings = GeneralSettings()
     @Published var preferences = PreferencesPage.general
     @Published var modelSource = ModelSource.recommended
 
-    convenience init(workspace: DesktopWorkspace, dialogue: VoiceDialogue) {
+    convenience init(workspace: DesktopWorkspace, dialogue: VoiceDialogue, companion: DesktopCompanion? = nil) {
         self.init()
         self.workspace = workspace
         self.dialogue = dialogue
+        if let companion {
+            self.companion = companion
+            observeCompanion()
+        }
+    }
+
+    private func observeCompanion() {
+        companion.app = self
+        companion.$enabled.removeDuplicates().sink { [weak self] visible in
+            self?.dialogue.screenComments.companionVisible = visible
+        }.store(in: &observations)
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
@@ -101,10 +112,23 @@ final class ApplicationController: NSObject, NSApplicationDelegate, ObservableOb
         }
         if workspace.models.isRemote { modelSource = .cloud }
         else if !workspace.models.installed.isEmpty { modelSource = .local }
-        companion.app = self
+        observeCompanion()
         companion.restore()
+        voice.$listening.filter { $0 }.sink { [weak self] _ in
+            self?.dialogue.screenComments.stop()
+        }.store(in: &observations)
+        dialogue.$stage.filter { $0 == .starting }.sink { [weak self] _ in
+            self?.companion.resetVoiceReply()
+        }.store(in: &observations)
+        dialogue.replyProse.sink { [weak self] text in
+            self?.companion.voiceReplyCaption(text)
+        }.store(in: &observations)
         dialogue.$caption.removeDuplicates().sink { [weak self] value in
-            self?.companion.subtitle(value.text, reply: value.reply)
+            guard let self else { return }
+            self.companion.subtitle(value.text, reply: value.reply)
+            guard self.dialogue.active, !value.text.isEmpty else { return }
+            if !value.reply { self.companion.resetVoiceReply() }
+            else if self.dialogue.usesGPTLive { self.companion.voiceReplyCaption(value.text) }
         }.store(in: &observations)
         dialogue.$enabled.removeDuplicates().sink { [weak self] enabled in
             guard let self else { return }
@@ -129,6 +153,10 @@ final class ApplicationController: NSObject, NSApplicationDelegate, ObservableOb
         volumes.publisher(for: NSWorkspace.willSleepNotification)
             .merge(with: volumes.publisher(for: NSWorkspace.sessionDidResignActiveNotification))
             .sink { [weak self] _ in self?.dialogue.end() }.store(in: &observations)
+        volumes.publisher(for: NSWorkspace.screensDidSleepNotification)
+            .merge(with: DistributedNotificationCenter.default().publisher(for: Notification.Name("com.apple.screenIsLocked")))
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in self?.dialogue.screenComments.stop() }.store(in: &observations)
         localServer.launch()
         NotificationCenter.default.publisher(for: NSApplication.didChangeScreenParametersNotification)
             .sink { [weak self] _ in self?.resizePanel(); self?.companion.resize() }.store(in: &observations)
@@ -153,6 +181,7 @@ final class ApplicationController: NSObject, NSApplicationDelegate, ObservableOb
     private func watch(_ chat: ChatSession) {
         panelObservers.removeAll()
         dialogue.end()
+        companion.resetVoiceReply()
         voice.stop()
         // Playback already publishes its own level. Only observe the other meter during input.
         let inputLevel = dialogue.levels.filter { [weak dialogue] _ in dialogue?.speechLevels.value == nil }
@@ -173,32 +202,38 @@ final class ApplicationController: NSObject, NSApplicationDelegate, ObservableOb
         chat.$busy.removeDuplicates().dropFirst().filter { !$0 }.receive(on: DispatchQueue.main)
             .sink { [weak self, weak chat] _ in
                 if self?.dialogue.active == false, let last = chat?.items.last, !last.user,
-                   last.problem == nil, last.interruption == nil { self?.companion.react(to: .happy) }
+                   last.problem == nil, last.interruption == nil { self?.companion.completedTextReply(last.text, id: last.id) }
             }.store(in: &panelObservers)
-        dialogue.replyCompleted.sink { [weak self] in self?.companion.react(to: .happy) }
+        dialogue.replyCompleted.sink { [weak self] in self?.companion.completedVoiceReply() }
             .store(in: &panelObservers)
-        let voiceStatus = dialogue.$stage.combineLatest(dialogue.$shortcutError)
+        let voiceStatus = dialogue.$stage.combineLatest(dialogue.$shortcutError, dialogue.$progressText,
+                                                        dialogue.screenComments.$state.removeDuplicates())
         chat.$busy.combineLatest(chat.$approval, voiceStatus, voice.$listening)
             .receive(on: DispatchQueue.main)
             .sink { [weak self] busy, approval, status, dictating in
                 guard let self, let button = self.statusItem.button else { return }
-                let (stage, shortcutError) = status
+                let (stage, shortcutError, progress, screen) = status
                 let state: (String?, String)
                 if approval != nil { state = ("questionmark.circle.fill", "SuperGem ждёт подтверждения") }
                 else if dictating { state = ("mic.fill", "Диктовка") }
                 else if let shortcutError, stage == .off, !busy { state = ("mic.slash.fill", shortcutError) }
+                else if stage == .off && !busy && screen.active {
+                    state = (screen == .checking ? "macwindow" : nil,
+                             "Комментарии к экрану · " + screen.title + " · Правая кнопка — пауза")
+                }
                 else {
                     state = switch stage {
                     case .listening: (self.dialogue.symbol, self.dialogue.usesGPTLive ? "GPT Live · Слушаю" : "Слушаю")
-                    case .speaking: ("speaker.wave.2.fill", "Озвучиваю ответ")
-                    case .waiting, .finishing: (nil, "Готовлю ответ")
+                    case .speaking: ("speaker.wave.2.fill", progress ?? "Озвучиваю ответ")
+                    case .waiting, .finishing: (nil, progress ?? "Готовлю ответ")
                     case .starting: ("waveform", "Включаю микрофон")
                     case .ready: ("pause.circle", "Разговор по кнопке")
                     case .off: (nil, busy ? "SuperGem отвечает…" : "SuperGem")
                     }
                 }
                 let waiting = busy || stage == .waiting || stage == .finishing
-                self.menuGem.display(on: button, waiting: waiting, symbol: state.0, label: state.1)
+                self.menuGem.display(on: button, waiting: waiting, symbol: state.0, label: state.1,
+                                     watching: screen.active && stage == .off)
                 button.toolTip = state.1 + (stage == .off ? "" : " · Правая кнопка — меню разговора")
                 self.resizePanel()
             }.store(in: &panelObservers)
@@ -211,16 +246,7 @@ final class ApplicationController: NSObject, NSApplicationDelegate, ObservableOb
     @objc func togglePanel() {
         if NSApp.currentEvent?.type == .rightMouseUp || NSApp.currentEvent?.modifierFlags.contains(.control) == true {
             guard let button = statusItem.button else { return }
-            let menu = NSMenu()
-            menu.addItem(action("Открыть SuperGem", #selector(showMain), ""))
-            menu.addItem(action("Новый чат", #selector(startChat), "n"))
-            menu.addItem(action(companion.enabled ? "Скрыть персонажа" : "Показать персонажа", #selector(toggleCompanion), ""))
-            if dialogue.enabled {
-                menu.addItem(action(dialogue.active ? "Завершить разговор" : "Начать Live", #selector(toggleDialogue), ""))
-            }
-            menu.addItem(action("Настройки…", #selector(showSettings), ","))
-            menu.addItem(.separator())
-            menu.addItem(action("Завершить SuperGem", #selector(quit), "q"))
+            let menu = statusMenu()
             menu.popUp(positioning: nil, at: NSPoint(x: 0, y: button.bounds.maxY), in: button)
             return
         }
@@ -228,7 +254,90 @@ final class ApplicationController: NSObject, NSApplicationDelegate, ObservableOb
         showPanel()
     }
 
-    @objc private func toggleCompanion() { companion.enabled.toggle() }
+    func statusMenu() -> NSMenu {
+        let menu = NSMenu()
+        menu.addItem(action("Открыть SuperGem", #selector(showMain), ""))
+        menu.addItem(action("Новый чат", #selector(startChat), "n"))
+        menu.addItem(.separator())
+        let character = action("Показывать персонажа", #selector(setCompanionVisibility(_:)), "")
+        character.state = companion.enabled ? .on : .off
+        menu.addItem(character)
+        addConversationControls(to: menu)
+        menu.addItem(.separator())
+        menu.addItem(action("Настройки…", #selector(showSettings), ","))
+        menu.addItem(action("Завершить SuperGem", #selector(quit), "q"))
+        return menu
+    }
+
+    @objc private func setCompanionVisibility(_ sender: NSMenuItem) {
+        let desired = sender.state != .on
+        if companion.enabled != desired { companion.enabled = desired }
+    }
+
+    @objc private func setCompanionClickThrough(_ sender: NSMenuItem) {
+        guard companion.enabled else { return }
+        companion.clickThrough = sender.state != .on
+    }
+
+    func addLiveControl(to menu: NSMenu) {
+        guard dialogue.enabled else { return }
+        if dialogue.active {
+            menu.addItem(action("Завершить разговор", #selector(endLiveFromMenu), ""))
+        } else if workspace.blocked || (!dialogue.usesGPTLive && workspace.models.checkingModel) {
+            let item = menu.addItem(withTitle: "Начать Live", action: nil, keyEquivalent: "")
+            item.subtitle = "Дождитесь завершения текущей операции"
+        } else {
+            menu.addItem(action("Начать Live", #selector(startLiveFromMenu), ""))
+        }
+    }
+
+    func addConversationControls(to menu: NSMenu) {
+        if companion.enabled {
+            let clicks = action("Пропускать клики", #selector(setCompanionClickThrough(_:)), "")
+            clicks.state = companion.clickThrough ? .on : .off
+            clicks.toolTip = "Чтобы снова перемещать персонажа, снимите галочку в меню SuperGem."
+            menu.addItem(clicks)
+        }
+        addLiveControl(to: menu)
+        let comments = dialogue.screenComments
+        comments.refreshAccess()
+        let availability = ScreenCommentsAvailability(comments: comments, dialogue: dialogue, companion: companion,
+                                                      models: workspace.models, chat: workspace.chat)
+        let item = action("Комментарии к экрану", #selector(setScreenComments(_:)), "")
+        item.state = comments.enabled ? .on : .off
+        item.subtitle = availability.summary
+        if comments.enabled, availability.issue == nil, !comments.isPaused, let status = comments.checkStatus {
+            item.subtitle = status
+        }
+        menu.addItem(item)
+        if comments.isPaused {
+            menu.addItem(action("Возобновить комментарии", #selector(resumeScreenComments), ""))
+        } else if comments.state.active {
+            menu.addItem(action("Пауза в комментариях на 5 минут", #selector(pauseScreenComments), ""))
+        }
+    }
+
+    // Apply the action the user saw. The state may change while AppKit tracks a menu.
+    @objc private func setScreenComments(_ sender: NSMenuItem) {
+        dialogue.screenComments.enabled = sender.state != .on
+    }
+
+    @objc private func pauseScreenComments() {
+        let comments = dialogue.screenComments
+        if comments.state.active { comments.setPause(5) }
+    }
+
+    @objc private func resumeScreenComments() {
+        if dialogue.screenComments.isPaused { dialogue.screenComments.setPause(0) }
+    }
+
+    @objc private func startLiveFromMenu() {
+        if !dialogue.active && dialogue.enabled { beginConversation(.live) }
+    }
+
+    @objc private func endLiveFromMenu() {
+        if dialogue.active { dialogue.end() }
+    }
 
     @objc func toggleDialogue() {
         if dialogue.active { dialogue.end(); return }
@@ -236,6 +345,7 @@ final class ApplicationController: NSObject, NSApplicationDelegate, ObservableOb
     }
 
     private func beginConversation(_ activation: VoiceDialogue.Activation) {
+        guard !closing, !workspace.blocked, dialogue.usesGPTLive || !workspace.models.checkingModel else { return }
         guard dialogue.enabled else { openSettings(.voice); return }
         if activation == .shortcut {
             // Background dictation must leave the frontmost application untouched.
@@ -523,6 +633,7 @@ final class ApplicationController: NSObject, NSApplicationDelegate, ObservableOb
         localServer.shutdown()
         companion.dismiss()
         dialogue.end()
+        VoiceDucking.shared.endAll()
         voice.stop()
         workspace.chat.stop()
         workspace.hub.mcp.shutdown()

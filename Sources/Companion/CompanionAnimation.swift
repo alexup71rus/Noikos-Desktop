@@ -18,7 +18,7 @@ enum CompanionModel {
         func append(_ title: String, _ rows: [CompanionAnimation]) {
             if !rows.isEmpty { sections.append(.init(title: title, rows: rows)) }
         }
-        let phases: [CompanionPhase] = [.idle, .listening, .thinking, .speaking, .happy, .attention, .ready]
+        let phases: [CompanionPhase] = [.idle, .listening, .thinking, .speaking, .happy, .dance, .sad, .attention, .ready]
         switch self {
         case .cloud:
             append("Реакции SuperGem", phases.map(CompanionAnimation.reaction))
@@ -72,6 +72,8 @@ enum CompanionAnimation: Identifiable {
             case .thinking: "Размышление"
             case .speaking: "Речь"
             case .happy: "Радость"
+            case .dance: "Танец"
+            case .sad: "Грусть"
             case .attention: "Вопрос"
             }
         }

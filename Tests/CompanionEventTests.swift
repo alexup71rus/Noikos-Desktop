@@ -25,7 +25,7 @@ final class CompanionEventTests: XCTestCase {
         let smile = CompanionAnimation.reaction(.happy)
         let think = CompanionAnimation.reaction(.thinking)
         var bindings = app.bindings(for: cloud)
-        XCTAssertEqual(bindings[smile], [.happy, .click])
+        XCTAssertEqual(bindings[smile], [.happy, .click, .joy])
         bindings[smile] = [.happy]
         bindings[think] = [.click, .listening]
         try app.setBindings(bindings, for: cloud, model: .cloud)

@@ -236,6 +236,10 @@ struct VoicePreferences: View {
                 }
                 .disabled(dialogue.active)
             }
+            Toggle("Приглушать другие приложения во время ответа", isOn: $dialogue.duckBackground)
+                .toggleStyle(.checkbox)
+                .accessibilityIdentifier("DuckBackgroundAudio")
+                .help("Музыка и видео звучат тише, пока говорит SuperGem. Уровень громкости Mac сохраняется.")
             VoiceShortcutPicker(shortcut: app.voiceShortcut)
             HStack {
                 if !dialogue.usesGPTLive {

@@ -262,6 +262,43 @@ final class GPTLiveAudioTests: XCTestCase {
 
 @MainActor
 final class GPTLiveHeldConversationTests: XCTestCase {
+    func testDelegationIsSilentUntilSearchAndTheProgressClipDoesNotEndTheTurn() async throws {
+        let socket = TestSocket()
+        let audio = TestAudio()
+        let live = GPTLiveConversation(makeSocket: { socket }, makeAudio: { audio })
+        defer { live.stop() }
+        var updates: [Bool] = []
+        var closed = false
+        socket.onConnect = { socket.open(); socket.onConnect = nil }
+        try await live.startPushToTalk(key: "test", voice: "marin", language: "ru", role: "") { event in
+            switch event {
+            case .lookup(let value): updates.append(value)
+            case .closed: closed = true
+            case .failure(let message): XCTFail(message)
+            default: break
+            }
+        }
+        let spoken = Data(repeating: 39, count: 9_600)
+        audio.onInput?(.init(data: spoken, level: 0.8))
+        live.finishInput()
+        let receive = try XCTUnwrap(socket.event)
+        receive(.delegatedWorkStarted)
+        XCTAssertTrue(updates.isEmpty)
+        receive(.webSearchStarted)
+        receive(.audio(spoken))
+        XCTAssertEqual(updates, [true])
+        receive(.delegatedWorkFinished(failed: false))
+        audio.hasAudiblePlayback = false
+        XCTAssertEqual(updates, [true, false])
+        XCTAssertFalse(audio.capturing)
+        XCTAssertFalse(closed || audio.stopped)
+        receive(.audio(spoken))
+        XCTAssertEqual(audio.played, [spoken, spoken])
+        live.stop()
+        receive(.webSearchStarted)
+        XCTAssertEqual(updates, [true, false])
+    }
+
     func testHeldAudioStaysLocalUntilReleaseDuringSocketStartup() async throws {
         let socket = TestSocket()
         let audio = TestAudio()

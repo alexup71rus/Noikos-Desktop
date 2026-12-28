@@ -3,7 +3,7 @@ import Foundation
 /// Events describe what happened. A model's clips and visual reactions can be
 /// assigned independently, including separate choices for a click and a reply.
 enum CompanionEvent: String, CaseIterable, Codable {
-    case idle, ready, listening, thinking, speaking, happy, click, attention, dragging
+    case idle, ready, listening, thinking, speaking, happy, click, attention, dragging, joy, sad
 
     init(_ phase: CompanionPhase) {
         switch phase {
@@ -13,9 +13,13 @@ enum CompanionEvent: String, CaseIterable, Codable {
         case .thinking: self = .thinking
         case .speaking: self = .speaking
         case .happy: self = .happy
+        case .dance: self = .joy
+        case .sad: self = .sad
         case .attention: self = .attention
         }
     }
+
+    var isReplyEmotion: Bool { self == .joy || self == .sad }
 
     var title: String {
         switch self {
@@ -25,6 +29,8 @@ enum CompanionEvent: String, CaseIterable, Codable {
         case .thinking: "Пока готовится ответ"
         case .speaking: "Во время озвучки"
         case .happy: "После ответа"
+        case .joy: "На весёлый эмодзи"
+        case .sad: "На грустный эмодзи"
         case .click: "При нажатии"
         case .attention: "Когда чат ждёт подтверждения"
         case .dragging: "При перетаскивании"
@@ -67,9 +73,10 @@ extension CompanionAnimation {
         case .track(let track):
             events = Set(track.phases.map(CompanionEvent.init))
             if track.dragging { events.insert(.dragging) }
+            events.formUnion(track.emotions)
         case .reaction(let phase): events = [CompanionEvent(phase)]
         }
-        if events.contains(.happy) { events.insert(.click) }
+        if events.contains(.happy) { events.formUnion([.click, .joy]) }
         return events
     }
 

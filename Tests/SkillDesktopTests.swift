@@ -182,6 +182,11 @@ final class SkillDesktopTests: XCTestCase {
                     return Reply(text: "В Туле минус четыре.")
                 }
             ]), history: spoken ? "weather-voice" : "weather-chat")
+            var cues: [VoiceCue] = []
+            let observation = chat.voiceLookup.sink { notice in
+                if case .started(let cue) = notice.event { cues.append(cue) }
+            }
+            defer { observation.cancel() }
             chat.toolsEnabled = true
             defer { chat.stop() }
             if spoken {
@@ -194,6 +199,7 @@ final class SkillDesktopTests: XCTestCase {
             XCTAssertNil(chat.approval)
             XCTAssertEqual(chat.items.last?.text, "В Туле минус четыре.")
             XCTAssertEqual(chat.items.last?.activities.first?.resolvedPlace, "Тула")
+            XCTAssertEqual(cues, spoken ? [.weather] : [])
             XCTAssertEqual(chat.items.last?.artifacts.count, 1)
         }
         XCTAssertEqual(cities, ["Тула", "Тула"])

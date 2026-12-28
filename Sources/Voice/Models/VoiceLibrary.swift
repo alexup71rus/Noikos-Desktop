@@ -18,6 +18,14 @@ final class VoiceLibrary: ObservableObject {
     private let session: URLSession
     private let piper = PiperSynthesis()
     private let silero = SileroSynthesis()
+    // The synthesizer can unload while the app stays open. Cache only the fixed prompts,
+    // never a user's words, model answers or a file on disk. Speed is applied at playback.
+    private let cueAudio: NSCache<NSString, NSData> = {
+        let cache = NSCache<NSString, NSData>()
+        cache.countLimit = 12
+        cache.totalCostLimit = 3 * 1024 * 1024
+        return cache
+    }()
     private var entries: [String: PiperCatalogEntry] = [:]
     private var downloadIDs: [String: UUID] = [:]
 
@@ -124,12 +132,21 @@ final class VoiceLibrary: ObservableObject {
     func synthesize(_ text: String, modelID: String, speakerID: Int = 0) async throws -> Data {
         guard let model = installed.first(where: { $0.id == modelID }) else { throw VoiceModelError.invalidModel }
         guard model.speakers.contains(where: { $0.id == speakerID }) else { throw VoiceModelError.invalidSpeaker }
-        if modelID == Self.sileroID { return try await silero.synthesize(text, speakerID: speakerID) }
-        guard engineAvailable else { throw VoiceModelError.unavailable }
-        return try await piper.synthesize(
-            text, speakerID: model.speakers.count > 1 ? speakerID : nil,
-            modelDirectory: modelFolder(for: model), engineDirectory: engineDirectory
-        )
+        try Task.checkCancellation()
+        let key = VoiceCue.phrases.contains(text) ? "\(modelID)/\(speakerID)/\(text)" as NSString : nil
+        if let key, let audio = cueAudio.object(forKey: key) { return audio as Data }
+        let audio: Data
+        if modelID == Self.sileroID {
+            audio = try await silero.synthesize(text, speakerID: speakerID)
+        } else {
+            guard engineAvailable else { throw VoiceModelError.unavailable }
+            audio = try await piper.synthesize(
+                text, speakerID: model.speakers.count > 1 ? speakerID : nil,
+                modelDirectory: modelFolder(for: model), engineDirectory: engineDirectory
+            )
+        }
+        if let key { cueAudio.setObject(audio as NSData, forKey: key, cost: audio.count) }
+        return audio
     }
 
     func stopSynthesis() async {
@@ -171,6 +188,7 @@ final class VoiceLibrary: ObservableObject {
     }
 
     private func reloadInstalled() {
+        cueAudio.removeAllObjects()
         let directories = (try? FileManager.default.contentsOfDirectory(
             at: root, includingPropertiesForKeys: [.isDirectoryKey, .isSymbolicLinkKey], options: .skipsHiddenFiles
         )) ?? []

@@ -17,6 +17,8 @@ struct LiveMotionEntry: Identifiable {
     fileprivate(set) var phase: CompanionPhase?
     fileprivate(set) var clip: MotionClip?
     fileprivate(set) var unavailableReason: String?
+    fileprivate let fadeIn: Double?
+    fileprivate let fadeOut: Double?
     fileprivate let path: String
     fileprivate let libraryID: UUID
 }
@@ -26,6 +28,7 @@ struct LiveExpressionEntry: Identifiable {
     let bindingID: String
     let name: String
     fileprivate(set) var phase: CompanionPhase?
+    fileprivate(set) var clip: ExpressionClip?
     fileprivate(set) var unavailableReason: String?
     fileprivate let path: String
     fileprivate let libraryID: UUID
@@ -76,6 +79,8 @@ final class LiveCharacter {
                 let Name: String?
                 let File: String
                 let Sound: String?
+                let FadeInTime: Double?
+                let FadeOutTime: Double?
 
                 func title(removing suffix: String) -> String {
                     let title = Name?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
@@ -172,32 +177,39 @@ final class LiveCharacter {
                 let id = motionLibrary.count
                 let key = bindingID("motion:\(group.utf8.count):\(group):\(clip.File)")
                 motionLibrary.append(LiveMotionEntry(id: id, bindingID: key, group: group, name: clip.title(removing: ".motion3.json"),
+                                                     fadeIn: clip.FadeInTime, fadeOut: clip.FadeOutTime,
                                                      path: clip.File, libraryID: libraryID))
                 motionAssets[group.lowercased(), default: []].append((id, url))
             }
         }
         var expressionLibrary: [LiveExpressionEntry] = []
-        var automaticExpression: (id: Int, url: URL)?
+        var smile: (id: Int, url: URL)?
+        var sadExpressions: [(id: Int, url: URL)] = []
         for (id, clip) in (files.Expressions ?? []).enumerated() {
             let url = try Self.asset(clip.File, in: directory)
             let key = bindingID("expression:\(clip.File)")
             expressionLibrary.append(LiveExpressionEntry(id: id, bindingID: key, name: clip.title(removing: ".exp3.json"),
                                                          path: clip.File, libraryID: libraryID))
             if let name = clip.Name?.lowercased(), ["happy", "smile"].contains(name) {
-                automaticExpression = (id, url)
+                smile = (id, url)
+            }
+            let name = expressionLibrary[id].name.lowercased()
+            if sadExpressions.count < 4, ["sad", "sadness", "unhappy", "cry", "crying", "frown"].contains(name) {
+                sadExpressions.append((id, url))
             }
         }
-        var happyExpression: ExpressionClip?
-        if let (id, url) = automaticExpression {
+        func loadDefaultExpression(id: Int, url: URL, phase: CompanionPhase) {
             do {
                 let clip = try Self.readExpression(url)
                 try Self.validateExpressionParameters(clip, defaults: rig.defaults)
-                happyExpression = clip
-                expressionLibrary[id].phase = .happy
+                expressionLibrary[id].clip = clip
+                expressionLibrary[id].phase = phase
             } catch {
                 expressionLibrary[id].unavailableReason = error.localizedDescription
             }
         }
+        if let smile { loadDefaultExpression(id: smile.id, url: smile.url, phase: .happy) }
+        for (id, url) in sadExpressions { loadDefaultExpression(id: id, url: url, phase: .sad) }
         // A model can offer several variations per action. Decode only useful groups
         // once, with a shared budget for large, user-supplied motion libraries.
         var remaining = 12 * 1024 * 1024
@@ -209,7 +221,7 @@ final class LiveCharacter {
                     guard let data = try? Self.read(url, limit: min(remaining, Self.motionFileLimit)) else { continue }
                     remaining -= data.count
                     do {
-                        let clip = try Self.decodeMotion(data, filename: url.lastPathComponent)
+                        let clip = try Self.decodeMotion(data, entry: motionLibrary[id])
                         try Self.validateMotionParameters(clip, defaults: rig.defaults)
                         result.append(clip)
                         motionLibrary[id].phase = phase
@@ -246,10 +258,12 @@ final class LiveCharacter {
             .happy: clips(for: .happy, "happy", "hello", "tapbody", "wave", "cheer", "nod", "taphead"),
             .thinking: clips(for: .thinking, "thinking", "think", "ponder"),
             .listening: clips(for: .listening, "listening", "listen", "headtilt", "tilt"),
-            .attention: clips(for: .attention, "attention", "surprised", "surprise")
+            .attention: clips(for: .attention, "attention", "surprised", "surprise"),
+            .dance: clips(for: .dance, "dance", "dance-sway", "celebrate", "celebration", "joy"),
+            .sad: clips(for: .sad, "sad", "sadness", "cry", "crying", "unhappy", "frown")
         ]
         self.motionLibrary = motionLibrary
-        self.happyExpression = happyExpression
+        self.happyExpression = smile.flatMap { expressionLibrary[$0.id].clip }
         self.expressionLibrary = expressionLibrary
         self.clipLibraryID = libraryID
         var motionGroups: [CompanionEvent: [(String, MotionClip)]] = [:]
@@ -259,10 +273,10 @@ final class LiveCharacter {
             for event in events { motionGroups[event, default: []].append((entry.bindingID, clip)) }
         }
         var expressionGroups: [CompanionEvent: [(String, ExpressionClip)]] = [:]
-        if let happyExpression, let (id, _) = automaticExpression {
-            let key = expressionLibrary[id].bindingID
-            for event in CompanionAnimation.expression(expressionLibrary[id]).defaultEvents {
-                expressionGroups[event] = [(key, happyExpression)]
+        for entry in expressionLibrary {
+            guard let clip = entry.clip else { continue }
+            for event in CompanionAnimation.expression(entry).defaultEvents {
+                expressionGroups[event, default: []].append((entry.bindingID, clip))
             }
         }
         defaultIdleMotionIDs = motionGroups[.idle]?.map(\.0) ?? []
@@ -305,7 +319,7 @@ final class LiveCharacter {
         }
         if let clip = entry.clip ?? motionCache[entry.bindingID] { return clip }
         let file = try previewAsset(entry.path)
-        let clip = try Self.decodeMotion(Self.read(file, limit: Self.motionFileLimit), filename: file.lastPathComponent)
+        let clip = try Self.decodeMotion(Self.read(file, limit: Self.motionFileLimit), entry: entry)
         try Self.validateMotionParameters(clip, defaults: rig.defaults)
         return clip
     }
@@ -314,8 +328,7 @@ final class LiveCharacter {
         guard entry.libraryID == clipLibraryID else {
             throw LiveCharacterError("Это выражение относится к другой модели Live2D.")
         }
-        if entry.phase == .happy, let happyExpression { return happyExpression }
-        if let clip = expressionCache[entry.bindingID] { return clip }
+        if let clip = entry.clip ?? expressionCache[entry.bindingID] { return clip }
         let clip = try Self.readExpression(previewAsset(entry.path))
         try Self.validateExpressionParameters(clip, defaults: rig.defaults)
         return clip
@@ -329,8 +342,9 @@ final class LiveCharacter {
         return try Self.asset(path, in: directory)
     }
 
-    private static func decodeMotion(_ data: Data, filename: String) throws -> MotionClip {
-        guard let clip = try? MotionClip(data: data), clip.duration > 0.001 else {
+    private static func decodeMotion(_ data: Data, entry: LiveMotionEntry) throws -> MotionClip {
+        guard let clip = try? MotionClip(data: data, fadeIn: entry.fadeIn, fadeOut: entry.fadeOut), clip.duration > 0.001 else {
+            let filename = (entry.path as NSString).lastPathComponent
             throw LiveCharacterError("Не удалось прочитать анимацию Live2D «\(filename)».")
         }
         return clip

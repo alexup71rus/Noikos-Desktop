@@ -31,12 +31,23 @@ final class VoiceDialogue: ObservableObject {
         case off, ready, starting, listening, finishing, waiting, speaking
     }
     enum Activation: Equatable { case shortcut, pointer, live }
+    private enum Speech { case preview, reply, progress, failure }
+
+    struct FeedbackTiming {
+        var lookup: Duration = .milliseconds(300)
+        var thinking: Duration = .seconds(3.5)
+        var followUp: Duration = .seconds(12)
+        var speechLimit: Duration = .seconds(7)
+    }
 
     private let defaults: UserDefaults
     private let tinyASR: any DialogueInput
     private let system: any DialogueInput
     private var input: any DialogueInput { recognizer == .system ? system : tinyASR }
     private let output: any DialogueOutput
+    private let ducking: VoiceDucking?
+    private var duckLease: VoiceDucking.Lease?
+    private var restoreBackground: Task<Void, Never>?
     private let live: any LiveConversation
     private let livePreview: any GPTLivePreviewing
     private weak var workspace: DesktopWorkspace?
@@ -45,7 +56,15 @@ final class VoiceDialogue: ObservableObject {
     private var cycle = UUID()
     private var turn: UUID?
     private var earlySentence: String?
-    private var remainder: String?
+    private var remainder: (text: String, kind: Speech)?
+    private let timing: FeedbackTiming
+    private var feedback: Task<Void, Never>?
+    private var feedbackCount = 0
+    private var lookup: VoiceCue?
+    private var hasResults = false
+    private var attemptedLookup = false
+    private var speechID = UUID()
+    @Published private(set) var progressText: String?
     private var interrupted = false
     private var liveStarted = false
     private var heldFinal: String?
@@ -59,6 +78,9 @@ final class VoiceDialogue: ObservableObject {
     @Published private(set) var partial = ""
     // Audio levels must not invalidate the editor, model lists or the entire preferences window.
     let replyCompleted = PassthroughSubject<Void, Never>()
+    let replyProse = PassthroughSubject<String, Never>()
+    let screenComments: ScreenCommentary
+    private var screenSpeech = false
     let levels = CurrentValueSubject<Double, Never>(0)
     let speechLevels = CurrentValueSubject<Double?, Never>(nil)
     private(set) var level: Double {
@@ -75,6 +97,13 @@ final class VoiceDialogue: ObservableObject {
     }
     @Published var fastReplies: Bool {
         didSet { defaults.set(fastReplies, forKey: "dialogue.fastReplies") }
+    }
+    @Published var duckBackground: Bool {
+        didSet {
+            defaults.set(duckBackground, forKey: "dialogue.duckBackground")
+            if !duckBackground { endDucking() }
+            else if stage == .speaking && speechLevels.value != nil { beginDucking() }
+        }
     }
     @Published var usesGPTLive: Bool {
         didSet {
@@ -135,7 +164,12 @@ final class VoiceDialogue: ObservableObject {
 
     init(input: any DialogueInput, output: any DialogueOutput, defaults: UserDefaults = .standard,
          systemInput: (any DialogueInput)? = nil, live: (any LiveConversation)? = nil,
-         livePreview: (any GPTLivePreviewing)? = nil) {
+         livePreview: (any GPTLivePreviewing)? = nil, timing: FeedbackTiming = FeedbackTiming(),
+         screenEnvironment: ScreenCommentary.Environment = .init(), ducking: VoiceDucking? = nil) {
+        self.ducking = ducking
+        duckBackground = defaults.object(forKey: "dialogue.duckBackground") as? Bool ?? true
+        screenComments = ScreenCommentary(defaults: defaults, environment: screenEnvironment)
+        self.timing = timing
         self.live = live ?? GPTLiveConversation()
         self.livePreview = livePreview ?? GPTLiveVoicePreview()
         sources = VoiceSources.load(from: defaults)
@@ -193,6 +227,10 @@ final class VoiceDialogue: ObservableObject {
             beginLive(in: workspace)
             return
         }
+        chat.voiceLookup.sink { [weak self] notice in
+            guard let self, self.turn == notice.turn, !self.interrupted else { return }
+            self.lookupChanged(notice.event)
+        }.store(in: &observations)
         if fastReplies {
             chat.$items.sink { [weak self] items in
                 guard let self, self.stage == .waiting, !self.interrupted, self.earlySentence == nil,
@@ -201,8 +239,9 @@ final class VoiceDialogue: ObservableObject {
                       last.problem == nil, last.interruption == nil, last.toolTurns.isEmpty,
                       let sentence = SpokenText.firstSentence(last.text) else { return }
                 self.earlySentence = sentence
+                self.clearFeedback()
                 self.stage = .speaking
-                self.speak(sentence, preview: false)
+                self.speak(sentence, kind: .reply)
             }.store(in: &observations)
         }
         stage = .ready
@@ -222,11 +261,13 @@ final class VoiceDialogue: ObservableObject {
                     switch event {
                     case .level(let value, let playing):
                         if playing {
+                            self.beginDucking()
                             self.publishSpeechLevel(value)
                             if self.stage != .speaking { self.stage = .speaking }
                             self.level = value
                         } else {
-                            let listening = self.automatic || self.holding
+                            self.restoreAfterLivePause()
+                            let listening = (self.automatic || self.holding) && self.progressText == nil
                             let next: Stage = listening ? .listening : .waiting
                             if self.stage != next { self.stage = next }
                             self.publishSpeechLevel(nil)
@@ -235,6 +276,15 @@ final class VoiceDialogue: ObservableObject {
                     case .subtitle(let text, let reply):
                         self.showCaption(text, reply: reply)
                         self.fadeCaption(after: 3)
+                    case .lookup(let active):
+                        let previous = self.progressText
+                        self.progressText = active ? VoiceCue.web.status(self.liveLanguage) : nil
+                        if let status = self.progressText {
+                            if self.stage != .speaking { self.stage = .waiting }
+                            self.showCaption(status, reply: true)
+                        } else if self.caption.text == previous {
+                            self.showCaption("")
+                        }
                     case .failure(let message): self.fail(message)
                     case .closed: self.completeReply()
                     }
@@ -308,6 +358,7 @@ final class VoiceDialogue: ObservableObject {
 
     func lockConversation() {
         guard activation == .pointer, holding else { return }
+        screenComments.stop()
         activation = .live
         if usesGPTLive {
             if liveStarted { live.lockInput() }
@@ -330,6 +381,7 @@ final class VoiceDialogue: ObservableObject {
         if interrupted && stage == .starting { end(); return }
         if stage == .starting { end() }
         else if stage == .listening {
+            if !automatic, let workspace { screenComments.pinForRequest(in: workspace) }
             stage = .finishing
             level = 0
             if let heldFinal { receive(.final(heldFinal)) }
@@ -376,10 +428,64 @@ final class VoiceDialogue: ObservableObject {
             showCaption(text)
             fadeCaption(after: 4)
             stage = .waiting
-            session.send(spokenText: text, fastVoice: fastReplies, voiceSources: sources)
-            guard session.busy else { end(); return }
+            let control = workspace.flatMap { screenComments.prepareTurn(in: $0, dialogue: self) }
+            session.send(spokenText: text, fastVoice: fastReplies, voiceSources: sources, screenControl: control)
+            guard session.busy else {
+                if let error = session.error { fail(error) } else { end() }
+                return
+            }
             turn = session.items.last?.id
+            scheduleFeedback(after: timing.thinking)
         }
+    }
+
+    private func lookupChanged(_ event: VoiceLookupEvent) {
+        switch event {
+        case .started(let source):
+            let first = lookup == nil
+            lookup = source
+            hasResults = false
+            progressText = source.status(choice.language)
+            if first && stage == .waiting { scheduleFeedback(after: timing.lookup) }
+        case .finished(let failed):
+            hasResults = !failed
+            if failed { lookup = .unavailable }
+            progressText = (failed ? VoiceCue.unavailable : .checking).text(choice.language)
+        }
+        if stage == .waiting, let progressText { showCaption(progressText, reply: true) }
+    }
+
+    // Keep fast answers immediate. One update for the whole tool chain and at most one
+    // extra acknowledgment if the model takes a long time to choose a tool or finish.
+    private func scheduleFeedback(after delay: Duration) {
+        feedback?.cancel()
+        guard feedbackCount < 2 else { return }
+        let id = cycle
+        feedback = Task { [weak self] in
+            do { try await Task.sleep(for: delay) } catch { return }
+            guard let self, !Task.isCancelled, self.cycle == id, self.stage == .waiting,
+                  self.turn != nil, self.session?.busy == true, self.earlySentence == nil else { return }
+            let cue: String
+            if let lookup = self.lookup, !self.attemptedLookup {
+                self.attemptedLookup = true
+                cue = self.hasResults ? lookup.status(self.choice.language) : lookup.text(self.choice.language)
+            } else {
+                cue = (self.feedbackCount == 0 ? VoiceCue.thinking : .stillWorking).text(self.choice.language)
+            }
+            self.feedbackCount += 1
+            self.stage = .speaking
+            self.speak(cue, kind: .progress)
+        }
+    }
+
+    private func clearFeedback() {
+        feedback?.cancel()
+        feedback = nil
+        lookup = nil
+        hasResults = false
+        feedbackCount = 0
+        attemptedLookup = false
+        progressText = nil
     }
 
     private func answerReady() {
@@ -391,18 +497,19 @@ final class VoiceDialogue: ObservableObject {
             return
         }
         guard let session, let last = session.items.last, last.id == turn, !last.user, session.skillDraft == nil,
-              last.problem == nil, !last.failedToolResponse, last.interruption == nil else { end(); return }
+              last.interruption == nil else { end(); return }
         turn = nil
-        var reply = last.text
-        if let earlySentence {
-            if reply.hasPrefix(earlySentence) {
-                reply = String(reply.dropFirst(earlySentence.count)).trimmingCharacters(in: .whitespacesAndNewlines)
-            }
-            if stage == .speaking { remainder = reply; return }
+        clearFeedback()
+        let failed = last.problem != nil || last.failedToolResponse
+        let kind: Speech = failed ? .failure : .reply
+        var reply = failed ? VoiceCue.failure.text(choice.language) : last.text
+        if !failed, let earlySentence, reply.hasPrefix(earlySentence) {
+            reply = String(reply.dropFirst(earlySentence.count)).trimmingCharacters(in: .whitespacesAndNewlines)
         }
+        if stage == .speaking { remainder = (reply, kind); return }
         guard !reply.isEmpty else { nextPhrase(); return }
         stage = .speaking
-        speak(reply, preview: false)
+        speak(reply, kind: kind)
     }
 
     private func nextPhrase() {
@@ -421,17 +528,20 @@ final class VoiceDialogue: ObservableObject {
         captionTimeout?.cancel()
         captionTimeout = Task { [weak self] in
             try? await Task.sleep(for: .seconds(seconds))
-            if !Task.isCancelled { self?.caption = Caption() }
+            guard let self, !Task.isCancelled else { return }
+            if let status = self.progressText { self.caption = Caption(text: status, reply: true) }
+            else { self.caption = Caption() }
         }
     }
 
     func preview() {
         guard !active, !usesGPTLive else { return }
+        screenComments.stop()
         if previewing { stopPreview(); return }
         previewError = nil
         preparingPreview = true
         previewing = true
-        speak(choice.sample, preview: true)
+        speak(choice.sample, kind: .preview)
     }
 
     func previewLive(using models: ModelCatalog) {
@@ -466,6 +576,29 @@ final class VoiceDialogue: ObservableObject {
         if level != nil, preparingPreview { preparingPreview = false }
     }
 
+    private func beginDucking() {
+        restoreBackground?.cancel()
+        restoreBackground = nil
+        guard duckBackground, duckLease == nil else { return }
+        duckLease = ducking?.begin()
+    }
+
+    private func restoreAfterLivePause() {
+        // Live emits silence at word boundaries. Don't pump the background audio.
+        guard duckLease != nil, restoreBackground == nil else { return }
+        restoreBackground = Task { [weak self] in
+            do { try await Task.sleep(for: .milliseconds(300)) } catch { return }
+            self?.endDucking()
+        }
+    }
+
+    private func endDucking() {
+        restoreBackground?.cancel()
+        restoreBackground = nil
+        if let duckLease { ducking?.end(duckLease) }
+        duckLease = nil
+    }
+
     private func finishPreview(error: String? = nil) {
         outputActivity = PlaybackSpeechActivity()
         publishSpeechLevel(nil)
@@ -475,43 +608,110 @@ final class VoiceDialogue: ObservableObject {
         previewError = error
     }
 
-    private func speak(_ text: String, preview: Bool) {
-        let id = cycle
+    func speakScreenComment(_ text: String, in workspace: DesktopWorkspace) {
+        guard !active, !previewing, enabled, !usesGPTLive else { screenComments.stop(); return }
+        self.workspace = workspace
+        screenSpeech = true
+        activation = .shortcut
+        stage = .speaking
+        speak(text, kind: .reply)
+    }
+
+    func stopScreenSpeech() {
+        guard screenSpeech else { return }
+        showCaption("")
+        cleanUp()
+    }
+
+    private func speak(_ text: String, kind: Speech) {
+        if kind == .reply { replyProse.send(text) }
+        speechID = UUID()
+        let id = speechID
+        let source = lookup
         operation = Task { [weak self, output, choice] in
+            guard self?.speechID == id else { return }
+            if kind == .progress, self?.session?.busy != true {
+                self?.speechFinished(kind)
+                return
+            }
+            var timeout: Task<Void, Never>?
+            if kind == .progress, let limit = self?.timing.speechLimit {
+                // A failed synthesizer or missing player callback must never hold the final reply hostage.
+                timeout = Task { [weak self] in
+                    do { try await Task.sleep(for: limit) } catch { return }
+                    guard let self, self.speechID == id else { return }
+                    self.operation?.cancel()
+                    self.output.stop()
+                    self.speechFinished(kind)
+                }
+            }
+            defer { timeout?.cancel() }
             do {
                 try Task.checkCancellation()
-                try await output.speak(text, choice: choice, onCaption: { [weak self] phrase in
-                    if !preview && self?.cycle == id { self?.showCaption(phrase, reply: true) }
+                try await output.speak(text, choice: choice, shouldPlay: { [weak self] in
+                    guard let self, self.speechID == id else { return false }
+                    // Synthesis or Bluetooth recovery may have outlasted the lookup.
+                    if kind == .progress {
+                        guard self.turn != nil, self.session?.busy == true, source == self.lookup else { return false }
+                    }
+                    if kind != .preview { self.beginDucking() }
+                    return true
+                }, onCaption: { [weak self] phrase in
+                    if kind != .preview && self?.speechID == id { self?.showCaption(phrase, reply: true) }
                 }) { [weak self] level in
-                    guard let self, self.cycle == id else { return }
+                    guard let self, self.speechID == id else { return }
                     let speaking = self.outputActivity.update(level: level, at: ProcessInfo.processInfo.systemUptime)
                     self.publishSpeechLevel(speaking ? level : nil)
                     self.level = level
                 }
-                guard let self, self.cycle == id else { return }
-                if preview { self.finishPreview(); return }
-                if self.turn == nil, let tail = self.remainder, !tail.isEmpty {
-                    self.remainder = nil
-                    self.speak(tail, preview: false)
-                    return
-                }
-                self.level = 0
-                self.outputActivity = PlaybackSpeechActivity()
-                self.publishSpeechLevel(nil)
-                if self.turn != nil { self.stage = .waiting }
-                else { self.nextPhrase() }
+                guard let self, self.speechID == id else { return }
+                self.speechFinished(kind)
             } catch {
-                guard let self, self.cycle == id else { return }
-                if preview { self.finishPreview(error: error.localizedDescription) }
-                else { self.fail(error.localizedDescription) }
+                guard let self, self.speechID == id else { return }
+                switch kind {
+                case .preview: self.finishPreview(error: error.localizedDescription)
+                case .progress: self.speechFinished(kind)
+                case .reply, .failure: self.fail(error.localizedDescription)
+                }
             }
         }
     }
 
+    private func speechFinished(_ kind: Speech) {
+        endDucking()
+        speechID = UUID()
+        if kind == .preview { finishPreview(); return }
+        level = 0
+        outputActivity = PlaybackSpeechActivity()
+        publishSpeechLevel(nil)
+        if kind == .failure {
+            screenComments.stop()
+            fadeCaption(after: 3)
+            cleanUp()
+        } else if let tail = remainder, !tail.text.isEmpty {
+            remainder = nil
+            speak(tail.text, kind: tail.kind)
+        } else if turn != nil {
+            stage = .waiting
+            if kind == .progress {
+                if let progressText { showCaption(progressText, reply: true) }
+                else { fadeCaption(after: 2) }
+                // Reserve the second cue for the actual source if the model is still deciding.
+                if lookup != nil { scheduleFeedback(after: attemptedLookup ? timing.followUp : timing.lookup) }
+            }
+        } else { nextPhrase() }
+    }
+
     private func fail(_ message: String) {
         let failedShortcut = activation == .shortcut && (stage == .listening || stage == .starting)
+        let failedReply = stage == .speaking || stage == .waiting
+        let language = usesGPTLive ? liveLanguage : choice.language
         workspace?.message = message
         end()
+        if failedReply {
+            showCaption(VoiceCue.failure.text(language), reply: true)
+            fadeCaption(after: 4)
+        }
         if failedShortcut {
             shortcutError = message
             operation = Task { [weak self] in
@@ -522,7 +722,10 @@ final class VoiceDialogue: ObservableObject {
     }
 
     private func resetCycle() {
+        endDucking()
         cycle = UUID()
+        speechID = UUID()
+        clearFeedback()
         if shortcutError != nil { shortcutError = nil }
         if previewing { livePreview.stop(); preparingPreview = false }
         if showHoldHint { showHoldHint = false }
@@ -543,18 +746,25 @@ final class VoiceDialogue: ObservableObject {
 
     private func completeReply() {
         let answered = caption.reply || stage == .speaking
+        let wasComment = screenSpeech
+        let pushToTalk = !automatic && !usesGPTLive
         if caption.reply { fadeCaption(after: 2) }
         else { showCaption("") }
         cleanUp()
         if answered { replyCompleted.send() }
+        if wasComment { screenComments.speechFinished() }
+        else if answered && pushToTalk { screenComments.replyFinished() }
+        else { screenComments.stop() }
     }
 
     func end() {
+        screenComments.stop()
         showCaption("")
         cleanUp()
     }
 
     private func cleanUp() {
+        screenSpeech = false
         observations.removeAll()
         if let turn, let session, session.busy, session.items.last?.id == turn { session.stop() }
         turn = nil

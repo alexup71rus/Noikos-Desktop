@@ -3,6 +3,7 @@ import AppKit
 @MainActor
 final class MenuBarGem {
     private lazy var idle = Self.icon()
+    private lazy var observing = Self.icon(observing: true)
     private lazy var facets = (0..<6).map { Self.icon(frame: $0) }
     private var timer: Timer?
 
@@ -11,14 +12,14 @@ final class MenuBarGem {
         timer = nil
     }
 
-    func display(on button: NSStatusBarButton, waiting: Bool, symbol: String?, label: String) {
+    func display(on button: NSStatusBarButton, waiting: Bool, symbol: String?, label: String, watching: Bool = false) {
         button.setAccessibilityLabel(label)
         if let symbol {
             stop()
             button.image = NSImage(systemSymbolName: symbol, accessibilityDescription: label)
         } else if !waiting {
             stop()
-            button.image = idle
+            button.image = watching ? observing : idle
         } else if timer == nil {
             button.image = facets[0]
             guard !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else { return }
@@ -35,7 +36,7 @@ final class MenuBarGem {
         }
     }
 
-    static func icon(frame: Int? = nil) -> NSImage {
+    static func icon(frame: Int? = nil, observing: Bool = false) -> NSImage {
         let image = NSImage(size: .init(width: 19, height: 19), flipped: false) { _ in
             let path = NSBezierPath()
             for i in 0..<6 {
@@ -56,6 +57,13 @@ final class MenuBarGem {
             guard let frame else {
                 NSColor.black.setFill()
                 path.fill()
+                if observing, let context = NSGraphicsContext.current?.cgContext {
+                    context.saveGState()
+                    context.setBlendMode(.clear)
+                    context.fillEllipse(in: CGRect(x: 10.5, y: 0, width: 9, height: 9))
+                    context.restoreGState()
+                    context.fillEllipse(in: CGRect(x: 12, y: 1.5, width: 6, height: 6))
+                }
                 return true
             }
             // Keep the original star in negative space in every frame.

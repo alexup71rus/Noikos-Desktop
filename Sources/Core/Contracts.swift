@@ -315,6 +315,7 @@ struct LocalOptions: Sendable {
     var contextLimit = 4096
     var temperature: Float? = nil
     var projector: URL? = nil
+    var releaseProjector = false
     var onReasoning: @Sendable (String) -> Void = { _ in }
     var onUsage: @Sendable (Int) -> Void = { _ in }
     var autoCompact = false

@@ -1,9 +1,10 @@
 import AppKit
+import SwiftUI
 import XCTest
 @testable import SuperGemDesktop
 
 @MainActor
-private final class TestMicrophone: DialogueInput {
+final class TestMicrophone: DialogueInput {
     var microphoneUID = ""
     var events = [(TinyASREvent) -> Void]()
     var languages = [String]()
@@ -22,16 +23,21 @@ private final class TestMicrophone: DialogueInput {
 }
 
 @MainActor
-private final class TestSpeaker: DialogueOutput {
+final class TestSpeaker: DialogueOutput {
     var replies = [String]()
     var hold = false
     var startingLevel = 0.7
     private(set) var meter: ((Double) -> Void)?
     var onPlay: (() -> Void)?
-    func speak(_ text: String, choice: SpeechChoice, onCaption: @escaping (String) -> Void,
+    var beforePlay: (() async throws -> Void)?
+    var lastCaption: ((String) -> Void)?
+    func speak(_ text: String, choice: SpeechChoice, shouldPlay: () -> Bool, onCaption: @escaping (String) -> Void,
                onLevel: @escaping (Double) -> Void) async throws {
+        try await beforePlay?()
+        guard shouldPlay() else { return }
         replies.append(text)
         onPlay?()
+        lastCaption = onCaption
         onCaption(text)
         meter = onLevel
         defer { meter = nil }
@@ -39,6 +45,63 @@ private final class TestSpeaker: DialogueOutput {
         while hold { try await Task.sleep(for: .milliseconds(10)) }
     }
     func stop() {}
+}
+
+@MainActor
+private final class VoiceSearchFixture {
+    let mic = TestMicrophone()
+    let speaker = TestSpeaker()
+    let data: ChatFixture
+    let workspace: DesktopWorkspace
+    let dialogue: VoiceDialogue
+    let final = "Синие указатели."
+    let question = "Какой цвет у указателей?"
+    private let gate: Gate
+    var requests: Int { gate.calls }
+    func release() { gate.open = true }
+
+    @MainActor private final class Gate {
+        var open = false
+        var calls = 0
+    }
+
+    init(timing: VoiceDialogue.FeedbackTiming = .init(lookup: .milliseconds(50)),
+         secondSearch: Bool = false, failAfterSearch: Bool = false) async throws {
+        let gate = Gate()
+        self.gate = gate
+        data = try ChatFixture(webSearch: { _, provider, _ in
+            gate.calls += 1
+            while !gate.open { try await Task.sleep(for: .milliseconds(10)) }
+            return try toolJSON(["provider": provider.rawValue, "results": [
+                ["url": "https://example.invalid", "title": "Указатели", "snippet": "Синие"]
+            ]])
+        })
+        try await data.withModel()
+        data.hub.webEnabled = true
+        var steps: [ScriptedEngine.Step] = [{ _, _ in
+            Reply(text: "Не озвучивать.", calls: [.init(name: "web_search", arguments: ["query": "private-keywords"])])
+        }]
+        if secondSearch {
+            steps.append { _, _ in Reply(text: "", calls: [.init(name: "web_search", arguments: ["query": "trail"])]) }
+        }
+        steps.append { [final] _, _ in
+            if failAfterSearch { throw SuperGemError("Internal diagnostic for the chat only") }
+            return Reply(text: final)
+        }
+        workspace = data.workspace(ScriptedEngine(steps))
+        dialogue = VoiceDialogue(input: mic, output: speaker, defaults: data.defaults, timing: timing)
+        speaker.onPlay = { [weak mic] in XCTAssertEqual(mic?.recording, false) }
+    }
+
+    func start(_ mode: VoiceDialogue.Activation = .live) async throws {
+        dialogue.begin(in: workspace, activation: mode)
+        try await data.wait { self.mic.recording }
+        if mode != .live { dialogue.finishPhrase() }
+        mic.events[0](.final(question))
+        try await data.wait { self.requests == 1 }
+    }
+
+    func close() { dialogue.end(); data.close() }
 }
 
 @MainActor
@@ -496,7 +559,9 @@ final class VoiceDialogueTests: XCTestCase {
         workspace.chat.draft = "Не отправлять"
         workspace.roles.select(AssistantRole.assistant.id)
         let mic = TestMicrophone(), output = TestSpeaker(), live = FakeLiveSession()
-        let call = VoiceDialogue(input: mic, output: output, defaults: data.defaults, live: live)
+        let duck = TestDuckingOutput()
+        let call = VoiceDialogue(input: mic, output: output, defaults: data.defaults, live: live,
+                                 ducking: VoiceDucking(backend: duck.backend))
         call.usesGPTLive = true
         call.sources.web = false
         call.microphoneUID = "builtin-test"
@@ -508,12 +573,26 @@ final class VoiceDialogueTests: XCTestCase {
         XCTAssertTrue(call.automatic)
         live.post?(.subtitle("Привет", reply: false))
         XCTAssertEqual(call.caption, .init(text: "Привет", reply: false))
+        live.post?(.lookup(true))
+        live.post?(.level(0, playing: false))
+        XCTAssertEqual(call.stage, .waiting)
+        XCTAssertEqual(call.caption, .init(text: VoiceCue.web.status("ru"), reply: true))
+        XCTAssertEqual(call.progressText, VoiceCue.web.status("ru"))
+        XCTAssertTrue(duck.changes.isEmpty)
         live.post?(.level(0.7, playing: true))
+        live.post?(.level(0, playing: false))
+        live.post?(.level(0.7, playing: true))
+        XCTAssertEqual(duck.changes, [.duck(10)])
+        live.post?(.subtitle("Уточню в интернете.", reply: true))
+        live.post?(.lookup(false))
+        XCTAssertNil(call.progressText)
+        XCTAssertEqual(call.caption.text, "Уточню в интернете.")
         live.post?(.subtitle("Слышу!", reply: true))
         XCTAssertEqual(call.stage, .speaking)
         XCTAssertEqual(call.speechLevels.value, 0.7)
         XCTAssertEqual(call.caption, .init(text: "Слышу!", reply: true))
         call.end()
+        XCTAssertEqual(duck.changes, [.duck(10), .restore(10)])
         live.post?(.subtitle("Поздно", reply: true))
         XCTAssertFalse(live.started)
         XCTAssertNil(call.speechLevels.value)
@@ -532,6 +611,8 @@ final class VoiceDialogueTests: XCTestCase {
         XCTAssertEqual(call.stage, .waiting)
         XCTAssertNil(call.speechLevels.value)
         XCTAssertFalse(call.holding)
+        try await data.wait { duck.changes.count == 4 }
+        XCTAssertEqual(duck.changes.last, .restore(10))
         live.post?(.subtitle("Ответ", reply: true))
         live.post?(.closed)
         XCTAssertFalse(call.active)
@@ -688,7 +769,7 @@ final class VoiceDialogueTests: XCTestCase {
         try await data.wait { !call.active }
         XCTAssertEqual(workspace.chat.items.last?.problem, "Нет подключения")
         XCTAssertFalse(microphone.recording)
-        XCTAssertEqual(speaker.replies, [call.choice.sample])
+        XCTAssertEqual(speaker.replies, [call.choice.sample, "Не удалось получить ответ."])
         call.begin(in: workspace, activation: .shortcut)
         try await data.wait { call.stage == .listening }
         microphone.events[1](.failure("Нет микрофона"))
@@ -743,5 +824,191 @@ final class VoiceDialogueTests: XCTestCase {
         reopened.select(DesktopCompanion.cloud)
         XCTAssertEqual(reopened.height, 192)
         XCTAssertNil(reopened.character)
+    }
+}
+
+extension VoiceDialogueTests {
+    func testLookupSpeaksOnceAcrossSearchesAndSerializesFinalReply() async throws {
+        for hold in [false, true] {
+            let f = try await VoiceSearchFixture(secondSearch: true)
+            defer { f.close() }
+            let call = f.dialogue
+            let intro = VoiceCue.web.text("ru")
+            call.fastReplies = hold
+            f.speaker.hold = hold
+            try await f.start(hold ? .shortcut : .live)
+            try await f.data.wait { f.speaker.replies.count == 1 }
+            XCTAssertEqual(f.requests, 1)
+            XCTAssertTrue(f.workspace.chat.busy)
+            let status = VoiceCue.web.status("ru")
+            XCTAssertEqual(call.caption, .init(text: hold ? intro : status, reply: true))
+            XCTAssertEqual(call.progressText, status)
+            XCTAssertEqual(call.stage, hold ? .speaking : .waiting)
+            XCTAssertFalse(f.mic.recording)
+            f.release()
+            try await f.data.wait { !f.workspace.chat.busy && call.progressText == nil }
+            if hold {
+                XCTAssertEqual(f.speaker.replies, [intro])
+                XCTAssertTrue(call.active)
+                XCTAssertEqual(call.speechLevels.value, 0.7)
+                f.speaker.hold = false
+            }
+            try await f.data.wait { hold ? !call.active : f.mic.events.count == 2 }
+            XCTAssertEqual(f.requests, 2)
+            XCTAssertEqual(f.speaker.replies, [intro, f.final])
+            XCTAssertEqual(f.workspace.chat.items.map(\.text), [f.question, f.final])
+            XCTAssertEqual(f.mic.recording, !hold)
+            XCTAssertNil(call.progressText)
+        }
+    }
+
+    func testFinalAnswerWinsOverUnplayedOrBrokenProgressSpeech() async throws {
+        for broken in [true, false] {
+            let f = try await VoiceSearchFixture()
+            defer { f.close() }
+            var preparing = false, proceed = false
+            f.speaker.beforePlay = {
+                if preparing { return }
+                preparing = true
+                if broken { throw SuperGemError("No audio") }
+                while !proceed { try await Task.sleep(for: .milliseconds(5)) }
+            }
+            try await f.start(.pointer)
+            try await f.data.wait { preparing }
+            XCTAssertTrue(f.workspace.chat.busy)
+            f.release()
+            try await f.data.wait { !f.workspace.chat.busy && f.dialogue.progressText == nil }
+            proceed = true
+            try await f.data.wait { !f.dialogue.active }
+            XCTAssertEqual(f.speaker.replies, [f.final])
+            XCTAssertEqual(f.dialogue.caption.text, f.final)
+            XCTAssertNil(f.workspace.message)
+        }
+    }
+
+    func testProgressTimeoutRecoversAndOldCallbacksCannotOverwriteAnswer() async throws {
+        let f = try await VoiceSearchFixture(timing: .init(lookup: .milliseconds(10), speechLimit: .milliseconds(300)))
+        defer { f.close() }
+        f.speaker.hold = true
+        try await f.start(.shortcut)
+        try await f.data.wait { f.speaker.meter != nil }
+        let stale = try XCTUnwrap(f.speaker.lastCaption)
+        let meter = try XCTUnwrap(f.speaker.meter)
+        f.release()
+        try await f.data.wait { f.speaker.replies.count == 2 }
+        stale("Старое сообщение")
+        meter(0.1)
+        XCTAssertEqual(f.dialogue.level, 0.7)
+        XCTAssertEqual(f.dialogue.caption.text, f.final)
+        f.speaker.hold = false
+        try await f.data.wait { !f.dialogue.active }
+        XCTAssertEqual(f.speaker.replies.last, f.final)
+    }
+
+    func testLongLookupHasOnlyOneFollowUpAndCanBeInterrupted() async throws {
+        let f = try await VoiceSearchFixture(timing: .init(lookup: .milliseconds(20), followUp: .milliseconds(60)))
+        defer { f.close() }
+        f.dialogue.choice = SpeechChoice(language: "uk")
+        try await f.start()
+        try await f.data.wait { f.speaker.replies.count == 2 }
+        try await Task.sleep(for: .milliseconds(100))
+        XCTAssertEqual(f.speaker.replies, [VoiceCue.web.text("uk"), VoiceCue.stillWorking.text("uk")])
+        f.dialogue.interrupt()
+        try await f.data.wait { f.mic.events.count == 2 }
+        XCTAssertFalse(f.workspace.chat.busy)
+        XCTAssertNil(f.dialogue.progressText)
+        XCTAssertTrue(f.dialogue.caption.text.isEmpty)
+        XCTAssertEqual(f.workspace.chat.items.last?.interruption, .stopped)
+        XCTAssertEqual(f.speaker.replies.count, 2)
+    }
+
+    func testAbortingDuringSearchSpeechDoesNotResumeOrSayLateResult() async throws {
+        let f = try await VoiceSearchFixture()
+        defer { f.close() }
+        f.speaker.hold = true
+        try await f.start(.shortcut)
+        try await f.data.wait { f.speaker.meter != nil }
+        let stale = try XCTUnwrap(f.speaker.lastCaption)
+        f.dialogue.end()
+        stale("Не показывать")
+        f.release()
+        f.speaker.hold = false
+        try await f.data.wait { !f.workspace.chat.busy }
+        XCTAssertEqual(f.speaker.replies, [VoiceCue.web.text("ru")])
+        XCTAssertNil(f.dialogue.progressText)
+        XCTAssertTrue(f.dialogue.caption.text.isEmpty)
+        XCTAssertFalse(f.mic.recording || f.dialogue.active)
+    }
+
+    func testFailureAfterSearchIsSpokenOnceWithoutReadingDiagnostics() async throws {
+        let f = try await VoiceSearchFixture(failAfterSearch: true)
+        defer { f.close() }
+        f.dialogue.choice = SpeechChoice(language: "en")
+        f.speaker.hold = true
+        try await f.start(.shortcut)
+        try await f.data.wait { f.speaker.meter != nil }
+        f.release()
+        try await f.data.wait { !f.workspace.chat.busy }
+        f.speaker.hold = false
+        try await f.data.wait { !f.dialogue.active }
+        XCTAssertEqual(f.speaker.replies, [VoiceCue.web.text("en"), VoiceCue.failure.text("en")])
+        XCTAssertEqual(f.workspace.chat.items.last?.problem, "Internal diagnostic for the chat only")
+        XCTAssertFalse(f.mic.recording)
+    }
+
+    func testSlowReasoningIsAcknowledgedWithoutClaimingSearch() async throws {
+        let data = try ChatFixture()
+        defer { data.close() }
+        try await data.withModel()
+        let engine = DelayedVoiceEngine()
+        let ws = data.workspace(engine)
+        ws.chat.toolsEnabled = false
+        ws.chat.settings.thinking = false
+        let mic = TestMicrophone(), speaker = TestSpeaker()
+        let call = VoiceDialogue(input: mic, output: speaker, defaults: data.defaults, timing: .init(thinking: .milliseconds(40)))
+        defer { call.end() }
+        call.begin(in: ws)
+        try await data.wait { mic.recording }
+        mic.events[0](.final("Ответь"))
+        try await data.wait { !speaker.replies.isEmpty }
+        XCTAssertEqual(speaker.replies, [VoiceCue.thinking.text("ru")])
+        await engine.releaseReply()
+        try await data.wait { mic.events.count == 2 }
+        XCTAssertEqual(speaker.replies.last, "Первая фраза. Вторая фраза.")
+    }
+}
+
+extension VoiceDialogueTests {
+    func testCompactVoiceControlsKeepTheirHeightThroughDictationAndSearch() async throws {
+        _ = NSApplication.shared
+        let f = try await VoiceSearchFixture(timing: .init(lookup: .milliseconds(300)))
+        defer { f.close() }
+        let app = ApplicationController(workspace: f.workspace, dialogue: f.dialogue)
+        let width = QuickPanelLayout.width - 2 * QuickPanelLayout.side
+        func height() -> CGFloat {
+            let composer = Composer(workspace: f.workspace, chat: f.workspace.chat, models: f.workspace.models,
+                                    voice: app.voice, dialogue: f.dialogue, quick: true)
+                .environmentObject(app).frame(width: width)
+            return NSHostingView(rootView: composer).fittingSize.height
+        }
+
+        f.speaker.hold = true
+        f.dialogue.begin(in: f.workspace)
+        try await f.data.wait { f.mic.recording }
+        let singleLine = height()
+        XCTAssertGreaterThanOrEqual(singleLine, 35)
+        f.mic.events[0](.level(0.9))
+        f.mic.events[0](.partial("Проверяю информацию в интернете."))
+        XCTAssertEqual(height(), singleLine)
+        f.mic.events[0](.partial(String(repeating: "Ещё несколько слов для проверки. ", count: 8)))
+        XCTAssertEqual(height(), singleLine)
+        f.mic.events[0](.final(f.question))
+        try await f.data.wait { f.requests == 1 }
+        XCTAssertEqual(height(), singleLine)
+        try await f.data.wait { f.speaker.meter != nil }
+        XCTAssertEqual(height(), singleLine)
+        f.release()
+        f.speaker.hold = false
+        try await f.data.wait { f.mic.events.count == 2 }
     }
 }

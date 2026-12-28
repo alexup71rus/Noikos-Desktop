@@ -92,12 +92,11 @@ struct VoiceHoldButton: NSViewRepresentable {
             }
         }
 
-        @objc func startLive() { controller?.toggleDialogue() }
         @objc func settings() { controller?.openSettings(.voice) }
 
         private func actions() -> NSMenu {
             let menu = NSMenu()
-            menu.addItem(withTitle: "Начать Live", action: #selector(startLive), keyEquivalent: "").target = self
+            controller?.addLiveControl(to: menu)
             menu.addItem(withTitle: "Настройки голоса…", action: #selector(settings), keyEquivalent: "").target = self
             return menu
         }

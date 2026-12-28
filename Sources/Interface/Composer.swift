@@ -54,6 +54,9 @@ struct Composer: View {
                 .overlay(frame.strokeBorder(.primary.opacity(quick ? 0.19 : 0.13), lineWidth: quick ? 0.75 : 1))
                 .shadow(color: .black.opacity(quick ? 0 : 0.045), radius: 8, y: 3)
         }
+        .overlay(alignment: .top) {
+            if dialogue.active { DialogueMeter(dialogue: dialogue, quick: quick) }
+        }
         .fileImporter(isPresented: $adding, allowedContentTypes: [.item], allowsMultipleSelection: true) { result in
             switch result {
             case .success(let urls): workspace.attach(urls)

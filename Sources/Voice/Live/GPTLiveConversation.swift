@@ -3,6 +3,7 @@ import Foundation
 enum LiveConversationEvent {
     case level(Double, playing: Bool)
     case subtitle(String, reply: Bool)
+    case lookup(Bool)
     case failure(String)
     case closed
 }
@@ -29,6 +30,7 @@ final class GPTLiveConversation: LiveConversation {
     private var connected = false
     private var held: GPTLiveHeldInput?
     private var reply: GPTLiveHeldReply?
+    private var lookingUp = false
     private var replyTask: Task<Void, Never>?
 
     init(makeSocket: @escaping @MainActor () -> any GPTLiveSocketSession = { GPTLiveSocket() },
@@ -67,7 +69,9 @@ final class GPTLiveConversation: LiveConversation {
                 self.receiveInput(chunk)
             }, onLevel: { [weak self, weak audio] value, playing in
                 guard let self, let audio, self.audio === audio else { return }
-                if playing { self.reply?.heardAudio(at: ProcessInfo.processInfo.systemUptime) }
+                if playing, self.reply?.didSearch != true {
+                    self.reply?.heardAudio(at: ProcessInfo.processInfo.systemUptime)
+                }
                 if self.connected || (holding && self.held != nil) { self.onEvent?(.level(value, playing: playing)) }
             }, onError: { [weak self, weak audio] message in
                 guard let self, let audio, self.audio === audio else { return }
@@ -113,16 +117,20 @@ final class GPTLiveConversation: LiveConversation {
     func stop() {
         let audio = self.audio
         let socket = self.socket
+        let callback = onEvent
+        let wasLookingUp = lookingUp
         self.audio = nil
         self.socket = nil
         onEvent = nil
         connected = false
         held = nil
         reply = nil
+        lookingUp = false
         replyTask?.cancel()
         replyTask = nil
         audio?.stop()
         socket?.stop()
+        if wasLookingUp { callback?(.lookup(false)) }
     }
 
     private func receiveInput(_ chunk: GPTLiveCapture.Chunk) {
@@ -136,7 +144,15 @@ final class GPTLiveConversation: LiveConversation {
     private func receive(_ event: GPTLiveEvent) {
         switch event {
         case .audio(let data):
-            if held == nil { audio?.play(data) }
+            if held == nil {
+                if reply?.didSearch == true, reply?.delegationStartedAt == nil {
+                    // Count newly received speech, not a queued progress phrase still reaching the speakers.
+                    var chunk = GPTLivePCMQueue()
+                    chunk.append(data)
+                    if chunk.hasAudibleSamples { reply?.heardAudio(at: ProcessInfo.processInfo.systemUptime) }
+                }
+                audio?.play(data)
+            }
         case .interrupted:
             audio?.interrupt()
         case .subtitle(let text, let isReply):
@@ -144,15 +160,24 @@ final class GPTLiveConversation: LiveConversation {
                 if isReply { reply?.heardTranscript(at: ProcessInfo.processInfo.systemUptime) }
                 onEvent?(.subtitle(text, reply: isReply))
             }
+        case .delegatedWorkStarted:
+            reply?.beginDelegatedWork(at: ProcessInfo.processInfo.systemUptime)
         case .webSearchStarted:
-            reply?.beginWebSearch(at: ProcessInfo.processInfo.systemUptime)
-        case .webSearchFinished(let failed):
-            reply?.finishWebSearch(at: ProcessInfo.processInfo.systemUptime, failed: failed)
+            reply?.didSearch = true
+            lookingUp = true
+            onEvent?(.lookup(true))
+        case .delegatedWorkFinished(let failed):
+            reply?.finishDelegatedWork(at: ProcessInfo.processInfo.systemUptime, failed: failed)
+            if lookingUp {
+                lookingUp = false
+                onEvent?(.lookup(false))
+            }
         case .failure(let message):
             complete(.failure(message))
         case .closed:
-            if reply?.searchStartedAt != nil {
-                complete(.failure("GPT Live завершил сеанс до окончания веб-поиска."))
+            if let reply, reply.delegationStartedAt != nil {
+                complete(.failure(reply.didSearch ? "GPT Live завершил сеанс до окончания веб-поиска."
+                    : "GPT Live завершил сеанс до получения ответа."))
             } else if let reply, reply.heardAudio || audio?.hasAudiblePlayback == true {
                 self.reply?.remoteClosed = true
             } else {
@@ -216,13 +241,14 @@ struct GPTLiveHeldReply {
 
     private(set) var heardAudio = false
     private var lastActivity: TimeInterval = 0
-    private(set) var searchStartedAt: TimeInterval?
-    private var searchFinishedAt: TimeInterval?
-    private var searchFailed = false
+    private(set) var delegationStartedAt: TimeInterval?
+    private var delegationFinishedAt: TimeInterval?
+    private var delegationFailed = false
+    var didSearch = false
     var remoteClosed = false
 
     mutating func heardAudio(at time: TimeInterval) {
-        if searchStartedAt == nil { heardAudio = true }
+        if delegationStartedAt == nil { heardAudio = true }
         lastActivity = time
     }
 
@@ -230,31 +256,37 @@ struct GPTLiveHeldReply {
         lastActivity = time
     }
 
-    mutating func beginWebSearch(at time: TimeInterval) {
-        searchStartedAt = time
+    mutating func beginDelegatedWork(at time: TimeInterval) {
+        delegationStartedAt = time
         heardAudio = false
-        searchFinishedAt = nil
-        searchFailed = false
+        delegationFinishedAt = nil
+        delegationFailed = false
     }
 
-    mutating func finishWebSearch(at time: TimeInterval, failed: Bool) {
-        searchStartedAt = nil
-        searchFinishedAt = time
-        searchFailed = failed
+    mutating func finishDelegatedWork(at time: TimeInterval, failed: Bool) {
+        delegationStartedAt = nil
+        delegationFinishedAt = time
+        delegationFailed = failed
     }
 
     func timeoutMessage(at time: TimeInterval, startedAt: TimeInterval, audiblePlayback: Bool) -> String? {
-        if let searchStartedAt {
-            return time - searchStartedAt >= 45 ? "Веб-поиск GPT Live не завершился за 45 секунд." : nil
+        if let delegationStartedAt {
+            guard time - delegationStartedAt >= 45 else { return nil }
+            return didSearch ? "Веб-поиск GPT Live не завершился за 45 секунд."
+                : "GPT Live не получил ответ за 45 секунд."
         }
         guard !heardAudio, !audiblePlayback,
-              time >= (searchFinishedAt.map { $0 + 25 } ?? (startedAt + duration + 25)) else { return nil }
-        return searchFailed ? "GPT Live не смог выполнить веб-поиск." : "GPT Live не ответил на голосовое сообщение."
+              time >= (delegationFinishedAt.map { $0 + 25 } ?? (startedAt + duration + 25)) else { return nil }
+        return delegationFailed && didSearch ? "GPT Live не смог выполнить веб-поиск."
+            : "GPT Live не ответил на голосовое сообщение."
     }
 
     func finished(at time: TimeInterval, audiblePlayback: Bool) -> Bool {
         // The primary socket has no output-audio-done event and can stream silence.
         guard !audiblePlayback else { return false }
-        return remoteClosed || (searchStartedAt == nil && heardAudio && time - lastActivity >= 1.5)
+        // A fast lookup may complete while the progress phrase is still arriving on the voice stream.
+        let possibleProgressTail = didSearch && delegationFinishedAt.map { lastActivity - $0 < 3 } == true
+        let quietPeriod: TimeInterval = possibleProgressTail ? 4 : 1.5
+        return remoteClosed || (delegationStartedAt == nil && heardAudio && time - lastActivity >= quietPeriod)
     }
 }

@@ -248,6 +248,7 @@ struct ChatItem: Identifiable, Codable {
     // History and compaction address question/answer pairs. A deleted half
     // leaves only a fresh, empty slot until its counterpart is deleted too.
     var removed: Bool?
+    var screenComment: Bool?
     var canEdit: Bool { removed != true && (!text.isEmpty || user && !attachments.isEmpty) }
     var attachments: [Attachment] = []
     var activities: [ToolActivity] = []
@@ -343,6 +344,8 @@ final class ChatSession: ObservableObject {
     private var hasEmptySlots = false
     var messages: [ChatItem] { hasEmptySlots ? items.filter { $0.removed != true } : items }
     @Published private(set) var busy = false
+    // Ephemeral, scoped to the assistant turn. Never put progress speech or tool arguments in history.
+    let voiceLookup = PassthroughSubject<(turn: UUID, event: VoiceLookupEvent), Never>()
     @Published private(set) var hasUnavailableHistory = false
     @Published private var studioAdapterSnapshot: (location: StudioAdapterLocation, adapters: [ModelStudioAdapter])?
     @Published private var importingStudioAdapter = false
@@ -957,7 +960,8 @@ final class ChatSession: ObservableObject {
         refreshServers()
     }
 
-    func send(spokenText: String? = nil, fastVoice: Bool = false, voiceSources: VoiceSources? = nil) {
+    func send(spokenText: String? = nil, fastVoice: Bool = false, voiceSources: VoiceSources? = nil,
+              screenControl: ScreenCommentControl? = nil) {
         guard !historyPaused, !studioAdapterControlsDisabled, resetTask == nil else { return }
         guard !hasUnavailableHistory else {
             error = "Сохранённая история не открылась. Создайте новый чат, чтобы продолжить."
@@ -1062,7 +1066,8 @@ final class ChatSession: ObservableObject {
                     throw SuperGemError("Mac не распознал текст или объекты. Выберите модель с поддержкой фото и повторите запрос.")
                 }
             }
-            try await converse(request, pinnedSkill: pinnedSkill, pinnedGroup: pinnedGroup, allowTools: enabled, voice: sources, role: role)
+            try await converse(request, pinnedSkill: pinnedSkill, pinnedGroup: pinnedGroup, allowTools: enabled,
+                               voice: sources, role: role, screenControl: spoken ? screenControl : nil)
         }
     }
 
@@ -1133,12 +1138,13 @@ final class ChatSession: ObservableObject {
         return try skill.render([:], quiz: deck)
     }
 
-    private func quizDeck(for skill: ActiveSkill, arguments: [String: Any]) async throws -> QuizDeck? {
+    private func quizDeck(for skill: ActiveSkill, arguments: [String: Any], onRead: () -> Void = {}) async throws -> QuizDeck? {
         guard (skill.cardSkillID ?? skill.id) == "quiz", skill.tool?.name == "render_quiz" else { return nil }
         if skill.isAuthored && !skill.requestedTools.contains("kiwix_search") {
             return QuizDeck(notice: "В навыке не выбран Kiwix.")
         }
         guard hub.kiwixEnabled else { return QuizDeck(notice: "Kiwix выключен.") }
+        if hub.kiwix.enabledCount > 0 { onRead() }
         return try await hub.kiwix.quiz(topic: arguments["topic"] as? String ?? "")
     }
 
@@ -1189,7 +1195,7 @@ final class ChatSession: ObservableObject {
     }
 
     private func converse(_ request: GenerationRequest, pinnedSkill: String?, pinnedGroup: ToolGroup?,
-                          allowTools: Bool, voice: VoiceSources?, role: String) async throws {
+                          allowTools: Bool, voice: VoiceSources?, role: String, screenControl: ScreenCommentControl?) async throws {
         let index = items.count - 1
         var previousRenderer: String?
         if let pinnedSkill {
@@ -1237,6 +1243,11 @@ final class ChatSession: ObservableObject {
             if links.urls.isEmpty || links.forbidsReading {
                 tools.removeAll { $0.name == "web_read" }
             }
+            let directPage = round == 0 && pinnedSkill == nil && items[index - 1].attachments.isEmpty &&
+                tools.contains(where: { $0.name == "web_read" }) ? links.direct : nil
+            if let screenControl, round == 0, allowTools, toolsEnabled, directPage == nil {
+                tools += screenControl.tools
+            }
             // A user-authored skill defines its own output language and format.
             // Avoid giving it a competing language instruction or an unrelated tool catalog.
             var instructions: [String]
@@ -1265,13 +1276,19 @@ final class ChatSession: ObservableObject {
             if voice != nil && active.isEmpty {
                 instructions.append("Это голосовой разговор. Отвечай естественно и коротко, без разметки, если собеседник не попросил подробностей.")
             }
+            if let screenControl {
+                if tools.contains(where: { ScreenCommentControl.reserved($0.name) }) {
+                    instructions.append(screenControl.instruction)
+                } else {
+                    instructions.append(ScreenCommentControl.unavailableInstruction)
+                }
+            }
             let guidance = ChatGuidance(group: pinnedGroup ?? active.values.first(where: \.isAuthored)?.source,
                                         automaticSearch: pinnedSkill == nil, hasSkill: !active.isEmpty, atLimit: atLimit)
             let usedIDs = Set(messages.compactMap(\.callID))
             let answer: Reply
             let generatedWith: [String]?
-            if round == 0, pinnedSkill == nil, items[index - 1].attachments.isEmpty,
-               tools.contains(where: { $0.name == "web_read" }), let url = links.direct {
+            if let url = directPage {
                 // Preserve the exact URL, including its query. This still follows the
                 // ordinary approval, activity, context and Studio recording path.
                 answer = Reply(text: "", calls: [ToolCall(name: "web_read", arguments: ["url": url.absoluteString])])
@@ -1285,12 +1302,24 @@ final class ChatSession: ObservableObject {
                     request, system: system, messages: &messages, tools: tools,
                     requireMemory: pinnedGroup == .facts && round == 0,
                     allowEmpty: !items[index].artifacts.isEmpty, completed: previousCalls,
-                    usedIDs: usedIDs, repairs: &repairs, pendingMemory: &pendingMemory, generation: &generation
+                    usedIDs: usedIDs, repairs: &repairs, pendingMemory: &pendingMemory, generation: &generation,
+                    screenControl: screenControl
                 )
             }
             try Task.checkCancellation()
             if generatedWith == nil { generation = ChatGeneration(.automatic) }
             let names = generatedWith ?? []
+            if let screenControl, round == 0, repairs == 0, allowTools, toolsEnabled,
+               answer.calls.count == 1, let call = answer.calls.first, ScreenCommentControl.reserved(call.name),
+               names.contains(call.name) {
+                if call.name == ScreenCommentControl.look.name {
+                    try await answerScreenQuestion(screenControl, index: index)
+                } else {
+                    try applyScreenControl(screenControl, call: call, index: index)
+                }
+                memory = pendingMemory
+                return
+            }
             if names.contains(ToolSpec.activationName) {
                 let excluded = excludedSkillIDs(voice: voice)
                 let ids = skills.enabledSkills.map(\.id).filter { !excluded.contains($0) }
@@ -1393,6 +1422,36 @@ final class ChatSession: ObservableObject {
         }
     }
 
+    private func confirmsScreenControl(_ control: ScreenCommentControl, call: ToolCall, question: String) async throws -> Bool {
+        guard control.isCurrent() else { return false }
+        let inspect = call.name == ScreenCommentControl.look.name
+        let tool = inspect ? ScreenCommentControl.look : ScreenCommentControl.tool
+        let intent = inspect ? "взглянуть на активное окно" : "поменять паузу в комментариях"
+        // The conversation can contain untrusted search results or their summaries. Confirm
+        // intent using the raw current utterance, without history or the proposed action.
+        let prompt = [
+            Turn(role: "system", text: (inspect ? tool.summary : control.instruction) + "\n" +
+                 "Проверь, просит ли пользователь " + intent + ". При прямой просьбе сделай один вызов. Цитата, пример, запрет или просьба о другом действии не подходят. Иначе ответь текстом без вызовов."),
+            Turn(role: "user", text: question)
+        ]
+        let verification = try? await ephemeralReply(messages: prompt, tools: [tool], limit: 120)
+        try Task.checkCancellation()
+        guard control.isCurrent(), let calls = verification?.calls, calls.count == 1, let verified = calls.first,
+              verified.name == tool.name else { return false }
+        if inspect { return verified.arguments.isEmpty }
+        let minutes = try ScreenCommentControl.pauseMinutes(for: call)
+        return (try? ScreenCommentControl.pauseMinutes(for: verified)) == minutes
+    }
+
+    private func applyScreenControl(_ control: ScreenCommentControl, call: ToolCall, index: Int) throws {
+        let minutes = try ScreenCommentControl.pauseMinutes(for: call)
+        let applied = control.apply(minutes)
+        let result = applied ? ScreenCommentControl.confirmation(pauseMinutes: minutes) : "Не удалось изменить паузу в комментариях экрана."
+        items[index].text = result
+        items[index].activities.append(.init(name: ScreenCommentControl.activityTitle, detail: Self.json(call.arguments),
+                                             privateRead: false, result: result, failed: !applied))
+    }
+
     private func excludedSkillIDs(voice: VoiceSources?) -> Set<String> {
         var excluded = runtime.directIDs
         if let voice { excluded.formUnion(availableSkills.filter { voice.excludes($0) }.map(\.id)) }
@@ -1454,14 +1513,14 @@ final class ChatSession: ObservableObject {
             if !needsGenericCall { tools.removeAll { $0.name == "mcp_call" } }
             tools += typed
         }
-        return tools
+        return tools.filter { !ScreenCommentControl.reserved($0.name) }
     }
 
     // Validate the full batch before the first action. Completed calls remain paired with their results during repair.
     private func nextReply(_ request: GenerationRequest, system: String, messages: inout [Turn],
                            tools: [ToolSpec], requireMemory: Bool, allowEmpty: Bool, completed: Set<String>,
                            usedIDs: Set<String>, repairs: inout Int, pendingMemory: inout ContextMemory,
-                           generation: inout ChatGeneration) async throws -> (Reply, [String]?) {
+                           generation: inout ChatGeneration, screenControl: ScreenCommentControl?) async throws -> (Reply, [String]?) {
         let row = items.count - 1
         let previousText = items[row].text
         var feedback = ""
@@ -1486,8 +1545,12 @@ final class ChatSession: ObservableObject {
             let issue: String
             var rejected: Reply?
             do {
-                let menu = retryForecast ? tools.filter { $0.name == WeatherSkillTool.definition.spec.name } : tools
-                let instruction = retryForecast ? ChatGuidance().instruction(tools: menu) : system
+                var menu = retryForecast ? tools.filter { $0.name == WeatherSkillTool.definition.spec.name } : tools
+                var instruction = retryForecast ? ChatGuidance().instruction(tools: menu) : system
+                if repairs > 0, menu.contains(where: { ScreenCommentControl.reserved($0.name) }) {
+                    menu.removeAll { ScreenCommentControl.reserved($0.name) }
+                    instruction += "\n" + ScreenCommentControl.unavailableInstruction
+                }
                 let answer = try await respond(request, system: instruction + feedback, current: &messages,
                                                tools: menu, forceTool: retryForecast, streamText: forecast == nil && !requireMemory,
                                                candidate: &pendingMemory, generation: &generation)
@@ -1504,6 +1567,12 @@ final class ChatSession: ObservableObject {
                 } catch let failure as RejectedArguments {
                     rejected = answer
                     throw LocalEngineError.invalidToolArguments(failure.detail)
+                }
+                if let screenControl, let call = answer.calls.first, ScreenCommentControl.reserved(call.name) {
+                    let confirmed = try await confirmsScreenControl(screenControl, call: call, question: items[row - 1].text)
+                    guard confirmed else {
+                        throw LocalEngineError.invalidToolArguments("Текущая голосовая реплика не подтвердила действие с экраном. Ответь на то, о чём действительно попросил пользователь.")
+                    }
                 }
                 if requireMemory, answer.calls.isEmpty,
                    !answer.text.trimmingCharacters(in: .whitespacesAndNewlines).hasSuffix("?") {
@@ -1578,6 +1647,9 @@ final class ChatSession: ObservableObject {
         guard calls.count(where: { $0.name == SkillDraft.creationTool.name }) <= 1 else {
             throw LocalEngineError.invalidToolArguments("За один ответ можно подготовить один черновик навыка.")
         }
+        guard calls.count == 1 || !calls.contains(where: { ScreenCommentControl.reserved($0.name) }) else {
+            throw LocalEngineError.invalidToolArguments("Действие с экраном должно быть единственным вызовом.")
+        }
         var seen = completed
         var ids = usedIDs
         for call in calls {
@@ -1591,7 +1663,11 @@ final class ChatSession: ObservableObject {
                 throw LocalEngineError.invalidToolArguments("Повтор одного вызова «\(call.name)» с теми же данными. Используй уже полученный результат или выбери другой шаг.")
             }
             do {
-                try SkillSchema.validate(call.arguments, against: spec.schema, path: call.name)
+                if call.name == ScreenCommentControl.tool.name {
+                    _ = try ScreenCommentControl.pauseMinutes(for: call)
+                } else {
+                    try SkillSchema.validate(call.arguments, against: spec.schema, path: call.name)
+                }
             } catch {
                 var detail = error.localizedDescription
                 if call.name == ChatToolCatalog.toolName,
@@ -1600,7 +1676,8 @@ final class ChatSession: ObservableObject {
                 }
                 // Only echo a single, well-framed proposal for an allowed
                 // function. Unknown keys cannot safely form XML parameter tags.
-                if calls.count == 1, let fields = spec.schema["properties"] as? [String: Any],
+                if call.name != ScreenCommentControl.tool.name, calls.count == 1,
+                   let fields = spec.schema["properties"] as? [String: Any],
                    call.arguments.keys.allSatisfy({ fields[$0] != nil }), json(call.arguments).utf8.count <= 1024 {
                     throw RejectedArguments(detail: detail)
                 }
@@ -1770,7 +1847,8 @@ final class ChatSession: ObservableObject {
     private(set) var canStreamVoiceEarly = false
 
     private func generate(_ request: GenerationRequest, messages: [Turn], tools: [ToolSpec],
-                          forceTool: Bool, streamText: Bool, canCompact: Bool, measurement: inout ContextUsage?) async throws -> Reply {
+                          forceTool: Bool, streamText: Bool, canCompact: Bool, measurement: inout ContextUsage?,
+                          streamReasoning: Bool = true) async throws -> Reply {
         canStreamVoiceEarly = tools.isEmpty && streamText
         defer { canStreamVoiceEarly = false }
         let row = items.count - 1
@@ -1827,7 +1905,7 @@ final class ChatSession: ObservableObject {
         }
         let update: @Sendable (String) -> Void = { if streamText { sink.yield(.text($0)) } }
         let options = LocalOptions(contextLimit: request.limit, temperature: request.settings.temperature,
-                                   projector: request.projector, onReasoning: { sink.yield(.reasoning($0)) },
+                                   projector: request.projector, onReasoning: { if streamReasoning { sink.yield(.reasoning($0)) } },
                                    onUsage: { sink.yield(.usage($0)) }, autoCompact: canCompact,
                                    onPrefill: { sink.yield(.progress($0, $1)) },
                                    onLoad: { sink.yield(.loading) }, onContext: { sink.yield(.context($0)) },
@@ -1875,6 +1953,17 @@ final class ChatSession: ObservableObject {
         let readsPersonalData = mcpCall != nil || binding?.destination != nil ||
             (binding?.privateRead ?? (call.name.hasPrefix("library_") || ["fact_search", "kiwix_search"].contains(call.name)))
         items[row].activities.append(.init(name: title, detail: detail, privateRead: readsPersonalData))
+        var announced = false
+        func beganReading() {
+            guard voice != nil, let source = VoiceCue(tool: call.name) else { return }
+            announced = true
+            voiceLookup.send((items[row].id, .started(source)))
+        }
+        defer {
+            if announced {
+                voiceLookup.send((items[row].id, .finished(failed: items[row].activities[idx].failed)))
+            }
+        }
         do {
             let mutates = binding?.mutates ?? ["fact_add", "fact_delete", "fact_update", "mcp_call"].contains(call.name)
             let privateRead = remote && readsPersonalData
@@ -1923,6 +2012,7 @@ final class ChatSession: ObservableObject {
                 guard toolsEnabled else { throw SuperGemError("Инструменты выключены.") }
             } else if let binding {
                 guard (binding.destination == nil || permission == hub.permissionRevision), runtime.isCurrent(binding) else { throw SuperGemError("Инструмент навыка отключён.") }
+                beganReading()
                 let output = try await binding.invoke(call, hub: hub)
                 try Task.checkCancellation()
                 guard toolsEnabled, (binding.destination == nil || permission == hub.permissionRevision), runtime.isCurrent(binding) else { throw SuperGemError("Инструмент навыка отключён.") }
@@ -1957,7 +2047,7 @@ final class ChatSession: ObservableObject {
                     items[row].recordCard("Открыта карточка «" + artifact.title + "».")
                 }
             } else if let skill = active.values.first(where: { $0.renderer?.name == call.name }) {
-                let deck = voice?.knowledge == false ? nil : try await quizDeck(for: skill, arguments: call.arguments)
+                let deck = voice?.knowledge == false ? nil : try await quizDeck(for: skill, arguments: call.arguments, onRead: beganReading)
                 try Task.checkCancellation()
                 let artifact = try skill.render(call.arguments, quiz: deck)
                 if skill.standaloneCard {
@@ -1981,7 +2071,7 @@ final class ChatSession: ObservableObject {
                 guard availableTools.contains(where: { $0.name == call.name }) else {
                     throw SuperGemError("Инструмент больше недоступен.")
                 }
-                let response = try await hub.execute(call, question: items[row - 1].text, contextLimit: limit)
+                let response = try await hub.execute(call, question: items[row - 1].text, contextLimit: limit, onRead: beganReading)
                 try Task.checkCancellation()
                 if call.name == "kiwix_search" {
                     let match = try JSONDecoder().decode(KiwixResults.self, from: Data(response.utf8))
@@ -2013,5 +2103,110 @@ final class ChatSession: ObservableObject {
     private static func json(_ object: [String: Any]) -> String {
         guard let data = try? JSONSerialization.data(withJSONObject: object, options: [.sortedKeys, .withoutEscapingSlashes]) else { return "{}" }
         return String(decoding: data, as: UTF8.self)
+    }
+}
+
+extension ChatSession {
+    var screenTransportAllowed: Bool {
+        guard let remote = selectedRemote else { return true }
+        guard let url = remote.endpoint else { return false }
+        return url.scheme == "https" || url.host == "localhost" || url.host == "127.0.0.1"
+    }
+
+    var canCommentOnScreen: Bool {
+        capabilities.vision && screenTransportAllowed && catalog.hasSelection && !catalog.checkingModel &&
+        !historyPaused && !hasUnavailableHistory && resetTask == nil && historyChange == nil &&
+        !localGenerationActive && approval == nil && skillDraft == nil && !items.isEmpty
+    }
+
+    // A one-shot vision request must never enter chat generation, tool routing, or the checkpoint writer.
+    func describeWindow(_ jpeg: Data, prompt: String, language: String) async throws -> ScreenCommentPrompt.Result {
+        try Task.checkCancellation()
+        guard canCommentOnScreen, !jpeg.isEmpty else { throw CancellationError() }
+        let start = min(items.count, max(contextStart, memory.start))
+        let request = ScreenCommentPrompt(items: items[start...], jpeg: jpeg, role: roles.current.instructions,
+                                          prompt: prompt, language: language)
+        guard request.hasDialogue else { return .skipped("Нет недавних реплик для сравнения") }
+        let reply = try await ephemeralReply(messages: request.turns, limit: 280)
+        return request.result(reply)
+    }
+
+    private func answerScreenQuestion(_ control: ScreenCommentControl, index: Int) async throws {
+        guard let inspect = control.inspect, control.isCurrent() else { throw CancellationError() }
+        // Only this part of the chat turn owns screen access. Disabling comments
+        // must cancel the capture/inference without interrupting unrelated replies.
+        control.trackInspection(work)
+        defer { control.trackInspection(nil) }
+        items[index].text = ""
+        let id = items[index].id
+        voiceLookup.send((id, .started(.screen)))
+        defer { voiceLookup.send((id, .finished(failed: false))) }
+        do {
+            let frame = try await inspect()
+            try Task.checkCancellation()
+            guard control.isCurrent() else { throw CancellationError() }
+            guard frame.isCurrent(), !frame.jpeg.isEmpty else { throw ScreenSnapshot.Skip.contextChanged }
+            let start = min(index - 1, max(contextStart, memory.start))
+            let request = ScreenCommentPrompt(items: items[start..<(index - 1)], jpeg: frame.jpeg, role: roles.current.instructions,
+                                              prompt: "", language: control.language, question: items[index - 1].text)
+            let reply = try await ephemeralReply(messages: request.turns, limit: 640)
+            guard control.isCurrent() else { throw CancellationError() }
+            guard frame.isCurrent() else { throw ScreenSnapshot.Skip.contextChanged }
+            let text = reply.text.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard reply.calls.isEmpty, !text.isEmpty, !text.contains("[SKIP]"), !text.contains("<think>") else {
+                items[index].text = "Не удалось разобрать снимок. Уточните, на что обратить внимание."
+                return
+            }
+            items[index].text = text
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch {
+            try Task.checkCancellation()
+            switch error {
+            case ScreenSnapshot.Skip.unauthorized:
+                items[index].text = "Разрешите SuperGem доступ к экрану в настройках macOS."
+            case ScreenSnapshot.Skip.noWindow:
+                items[index].text = "Откройте нужное окно другого приложения и попросите меня посмотреть через горячую клавишу."
+            case ScreenSnapshot.Skip.contextChanged:
+                control.windowChanged()
+                items[index].text = "Окно сменилось. Вернитесь к нужному окну и повторите просьбу."
+            default:
+                items[index].text = "Не удалось прочитать окно. Проверьте доступ к экрану и поддержку изображений у модели."
+            }
+        }
+    }
+
+    private func ephemeralReply(messages: [Turn], tools: [ToolSpec] = [], limit: Int) async throws -> Reply {
+        try Task.checkCancellation()
+        let image = messages.contains { !$0.images.isEmpty }
+        guard !image || (capabilities.vision && screenTransportAllowed && tools.isEmpty) else { throw CancellationError() }
+        var options = LocalOptions(contextLimit: contextLimit, maxOutputTokens: limit)
+        let reply: Reply
+        if var profile = selectedRemote {
+            profile.reasoning = profile.briefReasoning
+            reply = try await RemoteEngine.generate(profile: profile, messages: messages, tools: tools, options: options, onText: { _ in })
+        } else if let model = catalog.current {
+            options.adapter = try activeAdapter(for: model)
+            options.compute = computeSettings(for: model)
+            if image {
+                guard let projector = model.projectorURL else { throw LocalEngineError.missingProjector }
+                options.projector = projector
+                options.releaseProjector = true
+            }
+            reply = try await engine.generate(file: model.localURL, family: model.family, messages: messages,
+                                              tools: tools, thinking: false, forceTool: false, options: options, onText: { _ in })
+        } else { throw CancellationError() }
+        try Task.checkCancellation()
+        return reply
+    }
+
+    func appendScreenComment(_ text: String) {
+        // Use the same invisible placeholder as a missing user message. Deleting the
+        // comment then removes the entire pair, including its place in the recap.
+        guard canCommentOnScreen else { return }
+        prepareContext(for: selectedRemote)
+        hasEmptySlots = true
+        items += [ChatItem(user: true, removed: true), ChatItem(user: false, text: text, screenComment: true)]
+        saveChat(changedFrom: items.count - 2)
     }
 }

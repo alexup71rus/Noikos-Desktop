@@ -241,7 +241,8 @@ final class ToolHub: ObservableObject {
         return tools
     }
 
-    func execute(_ call: ToolCall, question: String? = nil, contextLimit: Int = 4096) async throws -> String {
+    func execute(_ call: ToolCall, question: String? = nil, contextLimit: Int = 4096,
+                 onRead: () -> Void = {}) async throws -> String {
         guard specs().contains(where: { $0.name == call.name }) else {
             throw SuperGemError("Инструмент недоступен.")
         }
@@ -253,6 +254,7 @@ final class ToolHub: ObservableObject {
         case "web_read":
             let url = try ArticleLinks(question ?? "").resolve(required("url"))
             _ = try WebArticle.publicHost(url)
+            onRead()
             let page = try await webRead(url)
             try Task.checkCancellation()
             guard webEnabled else { throw SuperGemError("Веб-поиск выключен.") }
@@ -263,6 +265,7 @@ final class ToolHub: ObservableObject {
                 throw SuperGemError("Для страницы по ссылке используй web_read. В поиск передавай только ключевые слова.")
             }
             do {
+                onRead()
                 let result = try await webSearch(query, webSearchProvider, preferRussianSearchDomains)
                 try Task.checkCancellation()
                 guard webEnabled else { throw SuperGemError("Веб-поиск выключен.") }
@@ -275,6 +278,7 @@ final class ToolHub: ObservableObject {
             }
         case "fact_search":
             let query = (args["query"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            onRead()
             return try toolJSON(matchingFacts(query)
                 .map { ["id": $0.id.uuidString, "text": $0.text] })
         case "fact_add":
@@ -287,12 +291,16 @@ final class ToolHub: ObservableObject {
             try deleteFact(factID(required("id")))
             return try toolJSON(["deleted": true])
         case "kiwix_search":
-            let result = try await kiwix.search(required("query"), question: question, section: args["section"] as? String)
+            let query = try required("query")
+            onRead()
+            let result = try await kiwix.search(query, question: question, section: args["section"] as? String)
             guard kiwixEnabled else { throw SuperGemError("Поиск по Kiwix выключен.") }
             return String(decoding: try JSONEncoder().encode(result), as: UTF8.self)
         case "library_list", "library_read", "library_search":
+            let query = call.name == "library_search" ? try required("query") : ""
+            onRead()
             let result = try await documents.execute(name: call.name, path: args["path"] as? String ?? "",
-                                                     query: call.name == "library_search" ? required("query") : "",
+                                                     query: query,
                                                      offset: args["offset"] as? Int ?? 0, cursor: args["cursor"] as? String ?? "")
             guard libraryEnabled else { throw SuperGemError("Поиск по документам выключен.") }
             return result

@@ -13,6 +13,8 @@ struct LiveCharacterView: View {
     var preview: CompanionPlayback? = nil
     var eventRevision: UInt64 = 0
     var event: CompanionEvent? = nil
+    var speechActive = false
+    var hitRegion: CompanionHitRegion? = nil
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -20,7 +22,7 @@ struct LiveCharacterView: View {
         LiveCharacterSurface(character: character, phase: phase, level: level, reduceMotion: reduceMotion && preview == nil,
                              frameRate: frameRate, followsPointer: followsPointer, animateIdle: animateIdle,
                              physicsStrength: physicsStrength, preview: preview, animationRevision: character.animationRevision,
-                             eventRevision: eventRevision, event: event)
+                             eventRevision: eventRevision, event: event, speechActive: speechActive, hitRegion: hitRegion)
             .id(ObjectIdentifier(character))
             .allowsHitTesting(false)
             .accessibilityHidden(true)
@@ -40,6 +42,8 @@ private struct LiveCharacterSurface: NSViewRepresentable {
     let animationRevision: UInt64
     let eventRevision: UInt64
     let event: CompanionEvent?
+    let speechActive: Bool
+    let hitRegion: CompanionHitRegion?
 
     func makeNSView(context: Context) -> LiveCharacterStage {
         LiveCharacterStage(character)
@@ -50,11 +54,17 @@ private struct LiveCharacterSurface: NSViewRepresentable {
             || view.followsPointer != followsPointer || view.animateIdle != animateIdle
             || view.physicsStrength != physicsStrength || view.preview?.start != preview?.start
             || view.animationRevision != animationRevision || view.eventRevision != eventRevision || view.event != event
+            || view.speechActive != speechActive || view.hitRegion !== hitRegion
+        if view.hitRegion !== hitRegion {
+            view.hitRegion = hitRegion
+            view.framebufferOnly = hitRegion == nil
+        }
         view.preview = preview
         view.phase = phase
         view.animationRevision = animationRevision
         view.eventRevision = eventRevision
         view.event = event
+        view.speechActive = speechActive
         view.level = level
         view.reduceMotion = reduceMotion
         view.followsPointer = followsPointer
@@ -87,6 +97,7 @@ private final class LiveCharacterStage: MTKView {
     private var frames = [Frame(), Frame()]
     private var timer: Timer?
     private var lastFrameTime: TimeInterval?
+    private var nextDistantSample: TimeInterval = 0
     private var settleUntil: TimeInterval?
     var phase = CompanionPhase.idle
     var level: () -> Double = { 0 }
@@ -98,6 +109,10 @@ private final class LiveCharacterStage: MTKView {
     var animationRevision: UInt64 = 0
     var eventRevision: UInt64 = 0
     var event: CompanionEvent? = nil
+    var speechActive = false
+    var hitRegion: CompanionHitRegion? {
+        didSet { nextDistantSample = 0 }
+    }
     var frameRate = CompanionFrameRate.normal {
         didSet {
             guard oldValue != frameRate else { return }
@@ -227,9 +242,16 @@ private final class LiveCharacterStage: MTKView {
         character.rig.update(animation.parameters(delta: delta, phase: phase, level: level(),
                                                    cursor: cursor, reduceMotion: reduceMotion, animateIdle: animateIdle,
                                                    physicsStrength: physicsStrength, preview: preview,
-                                                   eventRevision: eventRevision, event: event))
+                                                   eventRevision: eventRevision, event: event, speechActive: speechActive))
         guard let buffer = frames[slot].vertices,
               let command = character.scene.encode(to: texture, mask: mask, buffer: buffer) else { return }
+        // Keep one sample of static poses. Refresh animated outlines at full
+        // speed only near the pointer, not for every distant 60 fps frame.
+        if let hitRegion, !texture.isFramebufferOnly,
+           now >= nextDistantSample || settleUntil != nil || window.frame.insetBy(dx: -100, dy: -100).contains(NSEvent.mouseLocation) {
+            character.scene.painter.encodeSilhouette(of: texture, into: command, region: hitRegion)
+            nextDistantSample = now + 0.4
+        }
         command.present(frame)
         command.commit()
         frames[slot].command = command

@@ -134,6 +134,10 @@ struct CompanionPreferences: View {
                     .accessibilityIdentifier("CompanionFPS")
                 }
                 Toggle("Субтитры", isOn: $companion.subtitlesEnabled)
+                if let app = companion.app {
+                    ScreenCommentsRow(comments: app.dialogue.screenComments, dialogue: app.dialogue,
+                                      companion: companion, models: app.workspace.models, chat: app.workspace.chat)
+                }
                 DisclosureGroup("Поведение") {
                     HStack {
                         Slider(value: $companion.opacity, in: 0.35...1, step: 0.05) { Text("Непрозрачность") }
@@ -148,9 +152,10 @@ struct CompanionPreferences: View {
                     Toggle("Движения в покое", isOn: $companion.animateIdle)
                     Toggle("Поверх полноэкранных приложений", isOn: $companion.showInFullScreen)
                     Toggle("Пропускать клики", isOn: $companion.clickThrough)
+                        .accessibilityIdentifier("CompanionClickThrough")
                 }
             } footer: {
-                Text(companion.clickThrough ? "Выключите пропуск кликов, чтобы переместить персонажа." :
+                Text(companion.clickThrough ? "Чтобы переместить персонажа, снимите галочку «Пропускать клики» здесь или в меню SuperGem." :
                      "Клик запускает анимацию. Для чата и других действий нажмите правой кнопкой. Персонажа можно перетащить за край экрана.")
             }
         }

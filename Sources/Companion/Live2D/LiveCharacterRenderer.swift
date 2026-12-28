@@ -1,5 +1,5 @@
 import ImageIO
-import MetalKit
+@preconcurrency import MetalKit
 import PurismCore
 
 private let shader = """
@@ -26,6 +26,13 @@ fragment float4 shade(Vertex v [[stage_in]], texture2d<float> atlas [[texture(0)
     }
     return color * m.opacity;
 }
+kernel void silhouette(texture2d<float, access::read> image [[texture(0)]],
+                       device uchar *alpha [[buffer(0)]], uint2 p [[thread_position_in_grid]],
+                       uint2 size [[threads_per_grid]]) {
+    float2 uv = (float2(p) + 0.5) / float2(size);
+    uint2 pixel = uint2(uv * float2(image.get_width(), image.get_height()));
+    alpha[p.y * size.x + p.x] = uchar(image.read(pixel).a * 255);
+}
 """
 
 private struct Material {
@@ -43,6 +50,7 @@ final class LiveCharacterPainter {
     let device: MTLDevice
     fileprivate let queue: MTLCommandQueue
     fileprivate let pipelines: [MTLRenderPipelineState]
+    private let silhouette: MTLComputePipelineState?
 
     init() throws {
         guard let device = MTLCreateSystemDefaultDevice(), let queue = device.makeCommandQueue() else {
@@ -51,6 +59,7 @@ final class LiveCharacterPainter {
         self.device = device
         self.queue = queue
         let library = try device.makeLibrary(source: shader, options: nil)
+        silhouette = library.makeFunction(name: "silhouette").flatMap { try? device.makeComputePipelineState(function: $0) }
         pipelines = try (0...3).map { mode in
             let p = MTLRenderPipelineDescriptor()
             p.vertexFunction = library.makeFunction(name: "project")
@@ -64,6 +73,30 @@ final class LiveCharacterPainter {
             a.sourceAlphaBlendFactor = keepAlpha ? .zero : .one
             a.destinationAlphaBlendFactor = keepAlpha ? .one : .oneMinusSourceAlpha
             return try device.makeRenderPipelineState(descriptor: p)
+        }
+    }
+
+    // Sample the composited alpha, including cut-outs and masks. The CPU never
+    // waits for a Metal frame, and no colour data leaves the GPU.
+    func encodeSilhouette(of image: MTLTexture, into command: MTLCommandBuffer,
+                          region: CompanionHitRegion) {
+        let w = min(192, image.width), h = min(256, image.height)
+        guard let silhouette, let output = device.makeBuffer(length: w * h, options: .storageModeShared),
+              let encoder = command.makeComputeCommandEncoder() else { return }
+        encoder.setComputePipelineState(silhouette)
+        encoder.setTexture(image, index: 0)
+        encoder.setBuffer(output, offset: 0, index: 0)
+        encoder.dispatchThreads(.init(width: w, height: h, depth: 1),
+                                threadsPerThreadgroup: .init(width: 8, height: 8, depth: 1))
+        encoder.endEncoding()
+        command.addCompletedHandler { command in
+            guard command.status == .completed else { return }
+            let alpha = Data(bytes: output.contents(), count: w * h)
+            region.update { unit in
+                let x = min(w - 1, max(0, Int(unit.x * CGFloat(w))))
+                let y = min(h - 1, max(0, Int(unit.y * CGFloat(h))))
+                return alpha[y * w + x] > 20
+            }
         }
     }
 
