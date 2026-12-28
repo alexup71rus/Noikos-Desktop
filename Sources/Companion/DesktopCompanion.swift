@@ -18,9 +18,11 @@ final class DesktopCompanion: ObservableObject {
     private var captionIsReply = false
     weak var app: ApplicationController?
     private var reaction: Task<Void, Never>?
+    private var pendingThought: Task<Void, Never>?
     private var restingPhase: CompanionPhase = .idle
     @Published private(set) var phase: CompanionPhase = .idle
-    @Published private(set) var level = 0.0
+    // Audio arrives independently of the display. Sample it in the renderer without rebuilding settings.
+    private(set) var level = 0.0
     @Published private(set) var character: LiveCharacter?
     @Published private(set) var sprite: CompanionSprite?
     @Published private(set) var selection: String
@@ -289,6 +291,14 @@ final class DesktopCompanion: ObservableObject {
     }
 
     func update(_ next: CompanionPhase, level: Double = 0) {
+        // The player can report silence between two sentences while generation continues.
+        // Close the mouth immediately, but do not start a new thinking gesture for each pause.
+        if phase == .speaking && next == .thinking {
+            deferThinkingGesture()
+            return
+        }
+        pendingThought?.cancel()
+        pendingThought = nil
         if next == .idle || next == .ready {
             restingPhase = next
             if phase == .happy { return }
@@ -297,15 +307,27 @@ final class DesktopCompanion: ObservableObject {
             reaction = nil
         }
         if phase != next { phase = next }
-        if self.level != level { self.level = level }
+        self.level = level.isFinite ? min(1, max(0, level)) : 0
+    }
+
+    private func deferThinkingGesture() {
+        level = 0
+        guard pendingThought == nil else { return }
+        pendingThought = Task { [weak self] in
+            do { try await Task.sleep(for: .milliseconds(260)) } catch { return }
+            guard let self, !Task.isCancelled, self.phase == .speaking else { return }
+            self.pendingThought = nil
+            self.phase = .thinking
+        }
     }
 
     func react() {
         guard phase == .idle || phase == .ready || phase == .happy else { return }
         reaction?.cancel()
         phase = .happy
+        let duration = character?.motions[.happy]?.map(\.duration).max() ?? 0
         reaction = Task { [weak self] in
-            try? await Task.sleep(for: .milliseconds(1500))
+            try? await Task.sleep(for: .seconds(min(3, max(1.5, duration))))
             guard !Task.isCancelled, let self, self.phase == .happy else { return }
             self.phase = self.restingPhase
             self.reaction = nil
@@ -368,6 +390,7 @@ final class DesktopCompanion: ObservableObject {
             resize()
         }
         window?.orderFrontRegardless()
+        if subtitlesEnabled && subtitles == nil { subtitles = CompanionSubtitles() }
         refreshSubtitle()
     }
 
@@ -441,7 +464,7 @@ struct CompanionPortrait: View {
 
     var body: some View {
         let phase: CompanionPhase = speechPreview == nil ? companion.phase : .speaking
-        let level = speechPreview ?? companion.level
+        let level = { [weak companion, speechPreview] in speechPreview ?? companion?.level ?? 0 }
         if let model = companion.character {
             LiveCharacterView(character: model, phase: phase, level: level,
                               frameRate: companion.frameRate, followsPointer: companion.followsPointer,

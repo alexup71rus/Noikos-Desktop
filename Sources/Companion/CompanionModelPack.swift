@@ -1,7 +1,8 @@
 import Foundation
 
 enum CompanionModelPack: String, CaseIterable, Identifiable, Sendable {
-    case radium, puer, tml, starLan, mio
+    case inori, gothicAristocrat, snowDancer, dsGirl, radium, snowAngel, starLan, pinkKawaii
+    case puer, gothicLolita, mio, ds, tml
     case bird, neko, longNiang, starry, whale, refined, deepChan
     case doro, miku, jyn, jynFoxtail, jynLoli
 
@@ -9,6 +10,14 @@ enum CompanionModelPack: String, CaseIterable, Identifiable, Sendable {
 
     var name: String {
         switch self {
+        case .inori: "Hiakari Inori"
+        case .ds: "DS"
+        case .dsGirl: "DS Girl"
+        case .gothicAristocrat: "Gothic Aristocrat"
+        case .snowAngel: "Snow Angel"
+        case .gothicLolita: "Gothic Lolita"
+        case .pinkKawaii: "Pink Kawaii"
+        case .snowDancer: "Snow Dancer"
         case .radium: "Radium Holly"
         case .puer: "Puer in catenis"
         case .tml: "TML"
@@ -32,16 +41,31 @@ enum CompanionModelPack: String, CaseIterable, Identifiable, Sendable {
     var isFrames: Bool { entryPath == "pet.json" }
     var isLive2D: Bool { entryPath.hasSuffix(".model3.json") }
 
+    var hasFlatArchive: Bool {
+        switch self {
+        case .gothicAristocrat, .snowAngel, .gothicLolita, .pinkKawaii, .snowDancer: true
+        default: false
+        }
+    }
+
     var spriteRows: Int? {
         switch self {
-        case .radium, .puer, .tml, .starLan, .mio, .doro, .miku, .jyn, .jynFoxtail, .jynLoli: nil
         case .bird, .starry, .whale, .refined, .deepChan: 9
         case .neko, .longNiang: 11
+        default: nil
         }
     }
 
     var directory: String {
         switch self {
+        case .inori: "hiakari-inori"
+        case .ds: "ds"
+        case .dsGirl: "ds-girl"
+        case .gothicAristocrat: "gothic-aristocrat"
+        case .snowAngel: "snow-angel"
+        case .gothicLolita: "gothic-lolita"
+        case .pinkKawaii: "pink-kawaii"
+        case .snowDancer: "snow-dancer"
         case .radium: "Radium"
         case .puer: "Puer"
         case .tml: "tml"
@@ -62,6 +86,10 @@ enum CompanionModelPack: String, CaseIterable, Identifiable, Sendable {
 
     var entryPath: String {
         switch self {
+        case .inori: "export/hiakari_inori_layers_v3.model3.json"
+        case .ds: "moc3-cmo3-output/ds.model3.json"
+        case .dsGirl: "export/ds-girl.model3.json"
+        case .gothicAristocrat, .snowAngel, .gothicLolita, .pinkKawaii, .snowDancer: "model.model3.json"
         case .radium: "atomholly.model3.json"
         case .puer: "Puerincatenis.model3.json"
         case .tml: "moc3-cmo3-output/tml.model3.json"
@@ -75,8 +103,10 @@ enum CompanionModelPack: String, CaseIterable, Identifiable, Sendable {
     var author: String {
         switch self {
         case .radium, .puer: "puercatena"
-        case .tml, .starLan: "PSD2Live"
-        case .mio: "grok bot"
+        case .tml, .starLan, .ds: "PSD2Live"
+        case .mio, .inori: "grok bot"
+        case .dsGirl: "Ruka2"
+        case .gothicAristocrat, .snowAngel, .gothicLolita, .pinkKawaii, .snowDancer: "xShiroeNguyenx"
         case .bird, .whale, .refined: "dsh-web"
         case .neko: "Pessimist0906"
         case .longNiang: "ZipZipPipe"
@@ -90,7 +120,10 @@ enum CompanionModelPack: String, CaseIterable, Identifiable, Sendable {
         switch self {
         case .radium: URL(string: "https://puercatena.itch.io/radium-model")!
         case .puer: URL(string: "https://puercatena.itch.io/puer-in-catenis")!
-        case .tml: URL(string: "https://github.com/tsunehimatoi/psd2live-examples/tree/4b10fae83cb6a0384968d3a028db147c4c57faad/cases/tml")!
+        case .tml, .ds, .dsGirl, .inori:
+            URL(string: "https://github.com/tsunehimatoi/psd2live-examples/tree/4b10fae83cb6a0384968d3a028db147c4c57faad/cases/\(directory)")!
+        case .gothicAristocrat, .snowAngel, .gothicLolita, .pinkKawaii, .snowDancer:
+            URL(string: "https://github.com/xShiroeNguyenx/desktop-companion/releases/tag/models")!
         case .starLan, .mio: URL(string: "https://github.com/tsunehimatoi/psd2live-examples/tree/72fb12590d1290faeee57891f2112890ac5a8f7b/cases/\(directory)")!
         default: URL(string: "https://github.com/zhu1090093659/dsh-pet/blob/\(Self.spriteRevision)/assets/\(directory)/pet.json")!
         }
@@ -98,6 +131,22 @@ enum CompanionModelPack: String, CaseIterable, Identifiable, Sendable {
 
     var download: (url: URL, bytes: Int, sha256: String) {
         switch self {
+        case .inori:
+            (psd2LiveURL, 659_714_165, "71a2b25b75763d50d1d2bcd72f683915c0138a583ede8fa4bcdc895e00778f64")
+        case .dsGirl:
+            (psd2LiveURL, 228_509_173, "517f34e406b54686b89c0dfbd55234166f5a60a5abc4e16b634e6e6dcf96371d")
+        case .ds:
+            (psd2LiveURL, 9_120_777, "c3f97b6e6ee62ad706667aab5fd765a1603eb4a86a21ec7f62853626aab22eb3")
+        case .gothicAristocrat:
+            (desktopCompanionURL(5), 4_926_893, "62e1b9006ef9ab6acdf8f4fd64646aa06ca734f070103b42bc135d54501ed70a")
+        case .snowAngel:
+            (desktopCompanionURL(1), 5_106_845, "3f009a7cffe0065458803e461ecc4e6630cb8a3563e4e5b656b9ddb339aa3776")
+        case .gothicLolita:
+            (desktopCompanionURL(2), 1_834_108, "0f53f5cee20a26ae6c902bb23c4f7ba2bd6b052c53b2e6f4e656dbd35d20a503")
+        case .pinkKawaii:
+            (desktopCompanionURL(1), 2_145_978, "3432ed0bd0f24614ad81713499b45c233ffea56eb8ad5fc6b5b1434f512b1f38")
+        case .snowDancer:
+            (desktopCompanionURL(1), 1_477_067, "69f17c6364ac61779110285204888983684c455d35991258ff5866a872565e5f")
         case .radium:
             (Self.wiiiiiURL("Radium"), 16_874_563, "53ba7779e455c5b1a9d20dab62f0aa756c880359a3caa2977f035a83516d434b")
         case .puer:
@@ -137,8 +186,16 @@ enum CompanionModelPack: String, CaseIterable, Identifiable, Sendable {
 
     static let spriteRevision = "8c8e17d6f81b02f93c254e7da8a38c9489c5d105"
 
+    private func desktopCompanionURL(_ version: Int) -> URL {
+        URL(string: "https://github.com/xShiroeNguyenx/desktop-companion/releases/download/models/\(directory)-\(version).zip")!
+    }
+
     private var psd2LiveURL: URL {
-        let version = self == .mio ? 2 : 1
+        let version = switch self {
+        case .mio, .inori: 2
+        case .dsGirl: 3
+        default: 1
+        }
         return URL(string: "https://github.com/tsunehimatoi/psd2live-examples/releases/download/assets-v\(version)/\(directory)-1.0.0.zip")!
     }
 

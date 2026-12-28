@@ -182,14 +182,15 @@ final class LiveCharacterScene {
         return painter.device.makeTexture(descriptor: spec)
     }
 
-    // One per-frame position buffer keeps GPU reads isolated from the next model update.
-    func encode(to target: MTLTexture, mask: MTLTexture) -> MTLCommandBuffer? {
+    func makeVertexBuffer() -> MTLBuffer? { painter.device.makeBuffer(length: vertexBytes) }
+
+    func encode(to target: MTLTexture, mask: MTLTexture, buffer: MTLBuffer? = nil) -> MTLCommandBuffer? {
         let model = rig.model
         let w = Float(target.width), h = Float(target.height)
         let scale = min(w / extent.x, h / extent.y) * 0.88
         var transform = SIMD4(center.x, center.y, 2 * scale / w, 2 * scale / h)
         guard let command = painter.queue.makeCommandBuffer(),
-              let vertices = painter.device.makeBuffer(length: vertexBytes) else { return nil }
+              let vertices = buffer ?? makeVertexBuffer(), vertices.length >= vertexBytes else { return nil }
         let positions = csmGetDrawableVertexPositions(model)!
         for (i, mesh) in meshes.enumerated() {
             memcpy(vertices.contents() + mesh.byteOffset, positions[i]!, mesh.byteCount)

@@ -243,7 +243,7 @@ final class VoiceOutput: NSObject, DialogueOutput, AVSpeechSynthesizerDelegate, 
             do {
                 try await withCheckedThrowingContinuation { continuation in
                     completion = continuation
-                    guard player.play() else { finish(PlaybackInterrupted(offset: offset)); return }
+                    startPlayback(player, offset: offset)
                 }
                 return
             } catch let interruption as PlaybackInterrupted {
@@ -256,6 +256,24 @@ final class VoiceOutput: NSObject, DialogueOutput, AVSpeechSynthesizerDelegate, 
         }
     }
 
+    // Opening the output queue can block for several display frames. The player
+    // belongs to this serial queue until play returns, including during cancellation.
+    private let startupQueue = DispatchQueue(label: "SuperGem.speech.start", qos: .userInitiated)
+    private var startup: DispatchWorkItem?
+
+    private func startPlayback(_ player: AVAudioPlayer, offset: TimeInterval) {
+        let start = DispatchWorkItem { @Sendable [weak self] in
+            let started = player.play()
+            DispatchQueue.main.async { [weak self] in
+                guard let self, self.player === player else { return }
+                self.startup = nil
+                if !started { self.finish(PlaybackInterrupted(offset: offset)) }
+            }
+        }
+        startup = start
+        startupQueue.async(execute: start)
+    }
+
     private func startMeter() {
         meter = Task { [weak self] in
             while !Task.isCancelled {
@@ -266,6 +284,7 @@ final class VoiceOutput: NSObject, DialogueOutput, AVSpeechSynthesizerDelegate, 
     }
 
     private func measure() {
+        guard startup == nil else { return }
         if let player {
             if let profile = playback?.profile, profile.changedProfile(to: .current) {
                 finish(PlaybackInterrupted(offset: playback?.resumeAt ?? 0))
@@ -279,8 +298,10 @@ final class VoiceOutput: NSObject, DialogueOutput, AVSpeechSynthesizerDelegate, 
             level?(min(1, max(0, (power + 48) / 36)))
         } else if let wordStart, synthesizer.isSpeaking, !synthesizer.isPaused {
             // System voices expose word timing, but don't expose the playback buffer.
-            let elapsed = ProcessInfo.processInfo.systemUptime - wordStart
-            level?(elapsed < 0.6 ? 0.22 + 0.72 * abs(sin(elapsed * 19 + 0.7)) : 0)
+            let now = ProcessInfo.processInfo.systemUptime
+            // Word boundaries gate a continuous syllable rhythm instead of restarting the jaw.
+            let fade = min(1, max(0, (0.6 - (now - wordStart)) / 0.16))
+            level?(fade * (0.2 + 0.68 * abs(sin(now * 16 + 0.4 * sin(now * 8)))))
         } else {
             level?(0)
         }
@@ -303,8 +324,17 @@ final class VoiceOutput: NSObject, DialogueOutput, AVSpeechSynthesizerDelegate, 
     }
 
     private func finish(_ error: Error? = nil) {
-        player?.delegate = nil
-        if error != nil { player?.stop() }
+        if let startup, let player {
+            startup.cancel()
+            self.startup = nil
+            startupQueue.async(execute: DispatchWorkItem { @Sendable in
+                player.delegate = nil
+                player.stop()
+            })
+        } else {
+            player?.delegate = nil
+            if error != nil { player?.stop() }
+        }
         player = nil
         playback = nil
         utterance = nil

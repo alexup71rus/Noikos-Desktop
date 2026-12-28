@@ -21,9 +21,13 @@ struct CompanionModelStore: Sendable {
         let configuration = URLSessionConfiguration.ephemeral
         configuration.timeoutIntervalForRequest = 30
         let session = URLSession(configuration: configuration)
-        defer { session.finishTasksAndInvalidate() }
+        defer { session.invalidateAndCancel() }
         if pack.isFrames {
             try await downloadFrames(pack, session: session, progress: progress)
+            return
+        }
+        if let ranges = pack.exportRanges {
+            try await downloadExport(pack, ranges: ranges, session: session, progress: progress)
             return
         }
         let (file, response) = try await session.download(from: pack.download.url)
@@ -32,6 +36,32 @@ struct CompanionModelStore: Sendable {
             throw LiveCharacterError("Сервер не отдал файл модели. Попробуйте скачать её позже.")
         }
         try install(pack, file: file)
+    }
+
+    private func downloadExport(_ pack: CompanionModelPack, ranges: [CompanionModelExportRange],
+                                session: URLSession, progress: @Sendable (Double) async -> Void) async throws {
+        let fs = FileManager.default
+        let file = fs.temporaryDirectory.appending(path: "live2d-\(UUID().uuidString).zip")
+        guard fs.createFile(atPath: file.path, contents: nil) else {
+            throw LiveCharacterError("Не удалось создать временный файл модели.")
+        }
+        defer { try? fs.removeItem(at: file) }
+        let archive = pack.download
+        let totalBytes = pack.transferBytes
+        let handle = try FileHandle(forWritingTo: file)
+        defer { try? handle.close() }
+        var receivedBytes = 0
+        for range in ranges {
+            try Task.checkCancellation()
+            let data = try await range.fetch(from: archive.url, archiveSize: archive.bytes, session: session) { partial in
+                await progress(Double(receivedBytes + partial) / Double(totalBytes))
+            }
+            try handle.seek(toOffset: UInt64(range.bytes.lowerBound))
+            try handle.write(contentsOf: data)
+            receivedBytes += data.count
+            await progress(Double(receivedBytes) / Double(totalBytes))
+        }
+        try installVerified(pack, file: file)
     }
 
     private func downloadFrames(_ pack: CompanionModelPack, session: URLSession,
@@ -104,6 +134,11 @@ struct CompanionModelStore: Sendable {
                 .map({ String(format: "%02x", $0) }).joined() == expected.sha256 else {
             throw LiveCharacterError("Файл модели повреждён. Скачайте его заново.")
         }
+        try installVerified(pack, file: file)
+    }
+
+    private func installVerified(_ pack: CompanionModelPack, file: URL) throws {
+        try Task.checkCancellation()
         let fs = FileManager.default
         let stagingRoot = root.appending(path: ".install-\(UUID().uuidString)", directoryHint: .isDirectory)
         let model = stagingRoot.appending(path: pack.directory, directoryHint: .isDirectory)
@@ -116,6 +151,7 @@ struct CompanionModelStore: Sendable {
             try extract(pack, from: file, into: stagingRoot)
         }
         try validate(pack, at: entry)
+        try Task.checkCancellation()
         try publish(pack, model: model)
     }
 
@@ -132,19 +168,24 @@ struct CompanionModelStore: Sendable {
     private func extract(_ pack: CompanionModelPack, from file: URL, into stagingRoot: URL) throws {
         let archive = try Archive(url: file, accessMode: .read)
         let exportFolder = (pack.entryPath as NSString).deletingLastPathComponent
+        let excludedSuffixes = pack.exportRanges == nil
+            ? [".cmo3", ".psd2live.json"]
+            : [".webp", ".webp.report.json", ".can3", ".cmo3", ".psd2live.json", ".vtube.json"]
         for entry in archive {
+            try Task.checkCancellation()
             let path = entry.type == .directory && entry.path.hasSuffix("/") ? String(entry.path.dropLast()) : entry.path
             let components = path.split(separator: "/", omittingEmptySubsequences: false)
-            guard components.first == Substring(pack.directory),
+            guard pack.hasFlatArchive || components.first == Substring(pack.directory),
                   !components.contains(where: { $0.isEmpty || $0 == "." || $0 == ".." }),
                   !path.contains("\\"), entry.type != .symlink else {
                 throw LiveCharacterError("В архиве обнаружен недопустимый путь к файлу.")
             }
             if !exportFolder.isEmpty {
                 let exportPath = "\(pack.directory)/\(exportFolder)/"
-                guard path.hasPrefix(exportPath), !path.hasSuffix(".cmo3"), !path.hasSuffix(".psd2live.json") else { continue }
+                guard path.hasPrefix(exportPath), !excludedSuffixes.contains(where: { path.hasSuffix($0) }) else { continue }
             }
-            let output = stagingRoot.appending(path: path)
+            let base = pack.hasFlatArchive ? stagingRoot.appending(path: pack.directory) : stagingRoot
+            let output = base.appending(path: path)
             guard try archive.extract(entry, to: output) == entry.checksum else {
                 throw LiveCharacterError("Не удалось распаковать модель. Скачайте её заново.")
             }

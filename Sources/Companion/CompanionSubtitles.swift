@@ -99,7 +99,7 @@ final class CompanionSubtitles {
                                       wasAbove: !panel.isVisible || content.above)
         content.above = placement.above
         content.anchorX = placement.anchorX
-        if panel.frame != placement.frame { panel.setFrame(placement.frame, display: true) }
+        if panel.frame != placement.frame { panel.setFrame(placement.frame, display: false) }
     }
 
     func hide() {

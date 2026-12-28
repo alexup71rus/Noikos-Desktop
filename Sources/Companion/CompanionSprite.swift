@@ -178,7 +178,7 @@ final class SpriteMotion {
 struct CompanionSpriteView: View {
     let sprite: CompanionSprite
     let phase: CompanionPhase
-    let level: Double
+    let level: () -> Double
     let dragging: Bool
     let frameInterval: TimeInterval
     let animateIdle: Bool
@@ -190,7 +190,7 @@ struct CompanionSpriteView: View {
         let resting = !animateIdle && phase == .idle && !dragging
         TimelineView(.animation(minimumInterval: frameInterval, paused: reduceMotion || (resting && settled))) { _ in
             let layers = motion.advance(sprite: sprite, time: ProcessInfo.processInfo.systemUptime,
-                                        phase: phase, level: level, dragging: dragging,
+                                        phase: phase, level: level(), dragging: dragging,
                                         animateIdle: animateIdle, reduceMotion: reduceMotion)
             let emphasis = motion.emphasis
             Canvas { context, size in

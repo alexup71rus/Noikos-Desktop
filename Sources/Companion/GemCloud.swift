@@ -17,7 +17,7 @@ enum CompanionPhase: Equatable {
 
 struct GemCloud: View {
     let phase: CompanionPhase
-    var level: Double = 0
+    var level: () -> Double = { 0 }
     var pointer: (() -> CloudPointer)? = nil
     var frameRate: CompanionFrameRate = .normal
     var animateIdle = true
@@ -30,7 +30,7 @@ struct GemCloud: View {
         let paused = reduceMotion || (resting && settled)
         TimelineView(.animation(minimumInterval: frameRate.interval, paused: paused)) { _ in
             let pose = paused ? CloudPose(phase: phase) : motion.advance(
-                time: ProcessInfo.processInfo.systemUptime, phase: phase, level: level, pointer: pointer?() ?? .neutral)
+                time: ProcessInfo.processInfo.systemUptime, phase: phase, level: level(), pointer: pointer?() ?? .neutral)
             Canvas { context, size in
                 let scale = min(size.width / 184, size.height / 184)
                 context.translateBy(x: size.width / 2, y: size.height / 2)

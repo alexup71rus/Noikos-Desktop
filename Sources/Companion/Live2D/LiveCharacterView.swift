@@ -5,7 +5,7 @@ import SwiftUI
 struct LiveCharacterView: View {
     let character: LiveCharacter
     let phase: CompanionPhase
-    let level: Double
+    let level: () -> Double
     var frameRate: CompanionFrameRate = .normal
     var followsPointer = true
     var animateIdle = true
@@ -26,7 +26,7 @@ struct LiveCharacterView: View {
 private struct LiveCharacterSurface: NSViewRepresentable {
     let character: LiveCharacter
     let phase: CompanionPhase
-    let level: Double
+    let level: () -> Double
     let reduceMotion: Bool
     let frameRate: CompanionFrameRate
     let followsPointer: Bool
@@ -61,12 +61,22 @@ private final class LiveCharacterStage: MTKView {
     private let character: LiveCharacter
     private var animation: LiveCharacterAnimation
     private var mask: MTLTexture?
-    private var lastCommand: MTLCommandBuffer?
+    // Keep at most two frames in flight per view. The settings preview and
+    // desktop may share a rig, but never overwrite one another's GPU buffers.
+    private struct Frame {
+        var vertices: MTLBuffer?
+        var command: MTLCommandBuffer?
+        var available: Bool {
+            guard let command else { return true }
+            return command.status == .completed || command.status == .error
+        }
+    }
+    private var frames = [Frame(), Frame()]
     private var timer: Timer?
     private var lastFrameTime: TimeInterval?
     private var settleUntil: TimeInterval?
     var phase = CompanionPhase.idle
-    var level = 0.0
+    var level: () -> Double = { 0 }
     var reduceMotion = false
     var followsPointer = true
     var animateIdle = true
@@ -179,8 +189,8 @@ private final class LiveCharacterStage: MTKView {
             lastFrameTime = nil
             return
         }
-        if let status = lastCommand?.status, status != .completed && status != .error { return }
-        guard let frame = currentDrawable else { return }
+        guard let slot = frames.firstIndex(where: \.available), let frame = currentDrawable else { return }
+        if frames[slot].vertices == nil { frames[slot].vertices = character.scene.makeVertexBuffer() }
         let texture = frame.texture
         if mask?.width != texture.width || mask?.height != texture.height {
             mask = character.scene.makeMask(width: texture.width, height: texture.height)
@@ -196,12 +206,13 @@ private final class LiveCharacterStage: MTKView {
         let x = (point.x - bounds.midX) / radius
         let y = (point.y - bounds.midY) / radius * (isFlipped ? -1 : 1)
         let cursor = SIMD2(Float(min(1, max(-1, x))), Float(min(1, max(-1, y))))
-        character.rig.update(animation.parameters(delta: delta, phase: phase, level: level,
+        character.rig.update(animation.parameters(delta: delta, phase: phase, level: level(),
                                                    cursor: cursor, reduceMotion: reduceMotion, animateIdle: animateIdle,
                                                    physicsStrength: physicsStrength))
-        guard let command = character.scene.encode(to: texture, mask: mask) else { return }
+        guard let buffer = frames[slot].vertices,
+              let command = character.scene.encode(to: texture, mask: mask, buffer: buffer) else { return }
         command.present(frame)
         command.commit()
-        lastCommand = command
+        frames[slot].command = command
     }
 }

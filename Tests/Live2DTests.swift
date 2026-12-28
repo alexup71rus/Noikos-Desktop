@@ -11,7 +11,7 @@ final class Live2DTests: XCTestCase {
         XCTAssertEqual(manifestChoice.url, character.url)
         XCTAssertEqual(character.name, "Arch-chan")
         XCTAssertGreaterThan(character.aspect, 0)
-        XCTAssertNotNil(character.happyMotion)
+        XCTAssertNotNil(character.motions[.happy]?.first)
         XCTAssertTrue(character.hasPhysics)
         XCTAssertNotNil(character.makePhysics())
         XCTAssertFalse(character.blinkIDs.isEmpty)
@@ -120,7 +120,7 @@ final class Live2DTests: XCTestCase {
     @MainActor
     func testSpeakingUsesAuthoredMotionAndAudioWithReduceMotion() async throws {
         let character = try characterWithMotionFixture()
-        XCTAssertTrue(try XCTUnwrap(character.speakingMotion).loops)
+        XCTAssertTrue(try XCTUnwrap(character.motions[.speaking]?.first).loops)
         let lip = try XCTUnwrap(character.lipSyncIDs.first)
         let neutral = try XCTUnwrap(character.rig.defaults[lip])
         let upperBound = try XCTUnwrap(character.rig.ranges[lip]).upperBound
@@ -143,18 +143,71 @@ final class Live2DTests: XCTestCase {
     }
 
     @MainActor
-    private func characterWithMotionFixture() throws -> LiveCharacter {
+    func testAvailableGesturesAlternateAndBlendWithIdle() async throws {
+        let character = try characterWithMotionFixture(variants: true)
+        XCTAssertEqual(character.motions[.happy]?.count, 2)
+        XCTAssertEqual(character.motions[.idle]?.count, 2)
+        var animation = LiveCharacterAnimation(character: character)
+        func advance(_ phase: CompanionPhase, _ frames: Int) -> [String: Float] {
+            var pose = [String: Float]()
+            for _ in 0..<frames {
+                pose = animation.parameters(delta: 0.025, phase: phase, level: 0, cursor: .zero,
+                                            reduceMotion: false, physicsStrength: 0)
+            }
+            return pose
+        }
+        XCTAssertGreaterThan(advance(.happy, 12)["ParamAngleY", default: 0], 24)
+        _ = advance(.idle, 12)
+        XCTAssertLessThan(advance(.happy, 12)["ParamAngleY", default: 0], -15)
+        _ = advance(.idle, 20)
+        let thinking = advance(.thinking, 12)
+        XCTAssertGreaterThan(thinking["ParamAngleX", default: 0], 14)
+        XCTAssertEqual(thinking["ParamAngleZ", default: 0], 17, accuracy: 0.001)
+        XCTAssertEqual(advance(.listening, 12)["ParamAngleZ", default: 0], -16, accuracy: 0.001)
+        XCTAssertEqual(advance(.attention, 12)["ParamAngleY", default: 0], -18, accuracy: 0.001)
+    }
+
+    @MainActor
+    func testHeadDoesNotTrackSyllablesAsFastAsTheJaw() async throws {
+        let character = try LiveCharacter(url: LiveCharacter.bundledURL)
+        var animation = LiveCharacterAnimation(character: character)
+        let lip = try XCTUnwrap(character.lipSyncIDs.first)
+        var last: Float = 0, maxJump: Float = 0, minJaw: Float = 1, maxJaw: Float = 0
+        for frame in 0..<150 {
+            let pose = animation.parameters(delta: 1.0 / 30, phase: .speaking, level: (frame / 3).isMultiple(of: 2) ? 1 : 0,
+                                            cursor: .zero, reduceMotion: false, animateIdle: false, physicsStrength: 0)
+            let angle = try XCTUnwrap(pose["ParamAngleY"])
+            let jaw = try XCTUnwrap(pose[lip])
+            maxJump = max(maxJump, abs(angle - last))
+            last = angle
+            minJaw = min(minJaw, jaw)
+            maxJaw = max(maxJaw, jaw)
+        }
+        XCTAssertLessThan(maxJump, 1.1)
+        XCTAssertGreaterThan(maxJaw - minJaw, 0.5)
+    }
+
+    @MainActor
+    private func characterWithMotionFixture(variants: Bool = false) throws -> LiveCharacter {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
         try FileManager.default.copyItem(at: LiveCharacter.bundledURL, to: root)
         addTeardownBlock { try FileManager.default.removeItem(at: root) }
         let manifestURL = try LiveCharacter.manifest(at: root)
         var manifest = try XCTUnwrap(try JSONSerialization.jsonObject(with: Data(contentsOf: manifestURL)) as? [String: Any])
         var files = try XCTUnwrap(manifest["FileReferences"] as? [String: Any])
-        files["Motions"] = [
+        var motions = [
             "Idle": [["File": "idle.motion3.json"]],
             "Happy": [["File": "happy.motion3.json"]],
             "TaLkInG": [["File": "invalid.motion3.json"], ["File": "talk.motion3.json"]],
         ]
+        if variants {
+            motions["Idle"]?.append(["File": "second.motion3.json"])
+            motions["Nod"] = [["File": "nod.motion3.json"]]
+            motions["Think"] = [["File": "think.motion3.json"]]
+            motions["HeadTilt"] = [["File": "tilt.motion3.json"]]
+            motions["Surprised"] = [["File": "nod.motion3.json"]]
+        }
+        files["Motions"] = motions
         files["Expressions"] = [["Name": "smile", "File": "smile.exp3.json"]]
         manifest["FileReferences"] = files
         try JSONSerialization.data(withJSONObject: manifest).write(to: manifestURL)
@@ -173,6 +226,12 @@ final class Live2DTests: XCTestCase {
         try writeMotion("happy.motion3.json", duration: 0.85, loops: false, curves: ["ParamAngleY": [0, 25]])
         try writeMotion("talk.motion3.json", duration: 0.6, loops: true,
                         curves: ["ParamAngleX": [0, 15], "ParamMouthOpenY": [0, 0.8]])
+        if variants {
+            try writeMotion("second.motion3.json", duration: 1, loops: true, curves: ["ParamAngleX": [0, 20]])
+            try writeMotion("nod.motion3.json", duration: 1, loops: false, curves: ["ParamAngleY": [0, -18]])
+            try writeMotion("think.motion3.json", duration: 1, loops: false, curves: ["ParamAngleZ": [0, 17]])
+            try writeMotion("tilt.motion3.json", duration: 1, loops: false, curves: ["ParamAngleZ": [0, -16]])
+        }
         return try LiveCharacter(url: root)
     }
 

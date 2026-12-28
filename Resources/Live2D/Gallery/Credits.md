@@ -6,6 +6,14 @@
 - OUO Neko © 2026 Pessimist0906, MIT. `neko.png` — первый кадр из исходного атласа. [Исходный атлас и авторство](https://github.com/zhu1090093659/dsh-pet/tree/8c8e17d6f81b02f93c254e7da8a38c9489c5d105/assets/ouo-neko) · [MIT](OUO-Neko-MIT.txt)
 - [Star Lan](https://github.com/tsunehimatoi/psd2live-examples/tree/72fb12590d1290faeee57891f2112890ac5a8f7b/cases/star_lan) от PSD2Live и [Kirishima Mio](https://github.com/tsunehimatoi/psd2live-examples/tree/72fb12590d1290faeee57891f2112890ac5a8f7b/cases/kirishima-mio) от grok bot, CC0 1.0. Изображения созданы с помощью ИИ. Превью отрисованы в SuperGem из экспорта моделей.
 
+## Дополнительные модели Live2D
+
+Приложение загружает файлы моделей из релизов авторов без изменения содержимого. Миниатюры в галерее отрисованы в SuperGem из этих моделей. На каждую миниатюру распространяются условия соответствующей модели, отдельно от лицензии на код SuperGem.
+
+- [Hiakari Inori](https://github.com/tsunehimatoi/psd2live-examples/tree/4b10fae83cb6a0384968d3a028db147c4c57faad/cases/hiakari-inori) от grok bot, создана при помощи GPT Image, и [DS](https://github.com/tsunehimatoi/psd2live-examples/tree/4b10fae83cb6a0384968d3a028db147c4c57faad/cases/ds) от участников PSD2Live — [CC0 1.0](https://creativecommons.org/publicdomain/zero/1.0/). DS — неофициальная работа по мотивам логотипа DeepSeek.
+- [DS Girl](https://github.com/tsunehimatoi/psd2live-examples/tree/4b10fae83cb6a0384968d3a028db147c4c57faad/cases/ds-girl) от [Ruka2](https://github.com/Ruka2) (鹿過, @DeerRuka), по мотивам [рисунка Earmer Carey](https://x.com/Liearmer/status/2087206380013023361), создана с помощью PSD2Live. Неофициальный образ DeepSeek. [CC BY-NC 4.0](https://creativecommons.org/licenses/by-nc/4.0/), только некоммерческое использование. Автор отдельно запрещает прямые трансляции с готовой моделью. В загрузку входят исходные README.txt и LICENSE.txt.
+- Gothic Aristocrat, Gothic Lolita, Pink Kawaii, Snow Angel и Snow Dancer © 2026 xShiroeNguyenx, [Desktop Companion](https://github.com/xShiroeNguyenx/desktop-companion/releases/tag/models). [CC BY-NC 4.0](https://creativecommons.org/licenses/by-nc/4.0/). В коммерческих и монетизируемых продуктах эти изображения и модели можно использовать только с отдельного разрешения автора. [Условия автора](https://github.com/xShiroeNguyenx/desktop-companion/blob/2cfbfddc7ed326083d389b31d6efa0e847d6ec86/ASSETS-LICENSE.md)
+
 ## Модели из dsh-pet с превью на GitHub
 
 Модели и миниатюры из этого раздела загружаются отдельно от приложения. Условия приведены по данным авторов. [Исходники dsh-pet](https://github.com/zhu1090093659/dsh-pet/tree/8c8e17d6f81b02f93c254e7da8a38c9489c5d105/assets)

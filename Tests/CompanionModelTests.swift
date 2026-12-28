@@ -1,9 +1,95 @@
 import ImageIO
+import os
 import UniformTypeIdentifiers
 import XCTest
 @testable import SuperGemDesktop
 
 final class CompanionModelTests: XCTestCase {
+    func testGallerySeparatesLiveRigsFromSpritesAndImportedFrameSequences() {
+        let live = CompanionGalleryFilter.live2D
+        let frames = CompanionGalleryFilter.frames
+        XCTAssertTrue(CompanionGalleryFilter.all.includes(DesktopCompanion.cloud))
+        XCTAssertFalse(live.includes(DesktopCompanion.cloud))
+        XCTAssertFalse(frames.includes(DesktopCompanion.cloud))
+        for id in [DesktopCompanion.arch, "/local/character.MODEL3.JSON", CompanionModelPack.inori.id] {
+            XCTAssertTrue(live.includes(id))
+            XCTAssertFalse(frames.includes(id))
+        }
+        for id in ["/local/pet.json", CompanionModelPack.bird.id, CompanionModelPack.jyn.id] {
+            XCTAssertTrue(frames.includes(id))
+            XCTAssertFalse(live.includes(id))
+        }
+        let packs = CompanionModelPack.allCases
+        XCTAssertEqual(Set(packs.map(\.directory)).count, packs.count)
+        for pack in packs {
+            XCTAssertTrue(CompanionGalleryFilter.all.includes(pack.id))
+            XCTAssertEqual(live.includes(pack.id), pack.isLive2D)
+            XCTAssertEqual(frames.includes(pack.id), pack.isFrames || pack.spriteRows != nil)
+        }
+    }
+
+    func testPartialDownloadsStayWithinTheirPinnedArchives() throws {
+        for pack in [CompanionModelPack.inori, .dsGirl] {
+            let ranges = try XCTUnwrap(pack.exportRanges)
+            var cursor = 0
+            for part in ranges {
+                XCTAssertGreaterThanOrEqual(part.bytes.lowerBound, cursor)
+                XCTAssertEqual(part.sha256.count, 64)
+                cursor = part.bytes.upperBound + 1
+            }
+            XCTAssertEqual(cursor, pack.download.bytes)
+            XCTAssertEqual(pack.transferBytes, ranges.reduce(0) { $0 + $1.bytes.count })
+            XCTAssertLessThan(pack.transferBytes, pack.download.bytes / 10)
+        }
+        XCTAssertEqual(CompanionModelPack.snowDancer.transferBytes, CompanionModelPack.snowDancer.download.bytes)
+    }
+
+    func testExportRetriesTimedOutRangeAndRejectsChangedContent() async throws {
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [ExportRangeFixture.self]
+        let session = URLSession(configuration: config)
+        defer { session.invalidateAndCancel() }
+        ExportRangeFixture.requests.withLock { $0 = 0 }
+        let part = CompanionModelExportRange(bytes: 10...12,
+            sha256: "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad")
+        let url = URL(string: "https://fixture.example/model.zip")!
+        let data = try await part.fetch(from: url, archiveSize: 64, session: session) { _ in }
+        XCTAssertEqual(data, Data("abc".utf8))
+        XCTAssertEqual(ExportRangeFixture.requests.withLock { $0 }, 2)
+        do {
+            _ = try await part.fetch(from: url, archiveSize: 64, session: session) { _ in }
+            XCTFail("Accepted different bytes for the same range")
+        } catch is LiveCharacterError {}
+        XCTAssertEqual(ExportRangeFixture.requests.withLock { $0 }, 3)
+    }
+
+    @MainActor
+    func testAudioMeterDoesNotInvalidateControlsOrRestartGesturesDuringPauses() async throws {
+        let fixture = try ChatFixture()
+        defer { fixture.close() }
+        let companion = DesktopCompanion(defaults: fixture.defaults, modelStore: .init(root: fixture.root))
+        companion.update(.speaking, level: 0.75)
+        var changes = 0
+        let token = companion.objectWillChange.sink { changes += 1 }
+        defer { token.cancel() }
+        for i in 0..<120 { companion.update(.speaking, level: Double(i) / 120) }
+        XCTAssertEqual(companion.level, 119.0 / 120)
+        companion.update(.thinking)
+        XCTAssertEqual(companion.level, 0)
+        XCTAssertEqual(companion.phase, .speaking)
+        companion.update(.speaking, level: 0.6)
+        try await Task.sleep(for: .milliseconds(310))
+        XCTAssertEqual(companion.phase, .speaking)
+        XCTAssertEqual(changes, 0)
+        companion.update(.thinking)
+        try await fixture.wait { companion.phase == .thinking }
+        XCTAssertEqual(changes, 1)
+        companion.update(.speaking, level: 0.4)
+        companion.update(.thinking)
+        companion.update(.listening)
+        XCTAssertEqual(companion.phase, .listening)
+    }
+
     @MainActor
     func testPhysicsIsSavedPerModelAndZeroSurvivesRelaunch() throws {
         let fixture = try ChatFixture()
@@ -182,4 +268,25 @@ final class CompanionModelTests: XCTestCase {
         try Data([0]).write(to: folder.appending(path: "model.moc3"))
         try Data([0]).write(to: folder.appending(path: "texture.png"))
     }
+}
+
+private final class ExportRangeFixture: URLProtocol, @unchecked Sendable {
+    static let requests = OSAllocatedUnfairLock(initialState: 0)
+
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+    override func startLoading() {
+        let attempt = Self.requests.withLock { count in count += 1; return count }
+        XCTAssertEqual(request.value(forHTTPHeaderField: "Range"), "bytes=10-12")
+        if attempt == 1 {
+            client?.urlProtocol(self, didFailWithError: URLError(.timedOut))
+            return
+        }
+        let response = HTTPURLResponse(url: request.url!, statusCode: 206, httpVersion: nil,
+                                       headerFields: ["Content-Range": "bytes 10-12/64"])!
+        client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+        client?.urlProtocol(self, didLoad: Data((attempt == 2 ? "abc" : "xyz").utf8))
+        client?.urlProtocolDidFinishLoading(self)
+    }
+    override func stopLoading() {}
 }

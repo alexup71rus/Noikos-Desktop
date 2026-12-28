@@ -154,7 +154,10 @@ final class ApplicationController: NSObject, NSApplicationDelegate, ObservableOb
         panelObservers.removeAll()
         dialogue.end()
         voice.stop()
-        let speech = dialogue.$stage.combineLatest(dialogue.levels, dialogue.speechLevels, dialogue.$preparingPreview)
+        // Playback already publishes its own level. Only observe the other meter during input.
+        let inputLevel = dialogue.levels.filter { [weak dialogue] _ in dialogue?.speechLevels.value == nil }
+            .prepend(dialogue.level)
+        let speech = dialogue.$stage.combineLatest(inputLevel, dialogue.speechLevels, dialogue.$preparingPreview)
         chat.$busy.combineLatest(voice.$listening, speech, chat.$approval)
             .sink { [weak self] busy, dictating, state, approval in
                 guard let self else { return }

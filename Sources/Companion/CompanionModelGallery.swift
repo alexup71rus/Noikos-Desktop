@@ -1,5 +1,33 @@
 import SwiftUI
 
+enum CompanionGalleryFilter: String, CaseIterable {
+    case all, live2D, frames
+
+    var title: String {
+        switch self {
+        case .all: "Все"
+        case .live2D: "Live2D"
+        case .frames: "Покадровые"
+        }
+    }
+
+    var hint: String {
+        switch self {
+        case .all: "Все персонажи, включая облако"
+        case .live2D: "Модели с подвижными частями. Могут следить за курсором и двигать губами в такт речи."
+        case .frames: "Готовые последовательности кадров и спрайты. Без слежения за курсором."
+        }
+    }
+
+    func includes(_ id: String) -> Bool {
+        if self == .all { return true }
+        if id == DesktopCompanion.cloud { return false }
+        let live = id == DesktopCompanion.arch || CompanionModelPack(rawValue: id)?.isLive2D == true
+            || id.lowercased().hasSuffix(".model3.json")
+        return self == .live2D ? live : !live
+    }
+}
+
 struct CompanionModelGallery: View {
     private enum Tab: String, CaseIterable {
         case recommended = "Рекомендуемое"
@@ -10,16 +38,18 @@ struct CompanionModelGallery: View {
     @State private var filePanel = FilePanelHost()
     @Environment(\.dismiss) private var dismiss
     @State private var tab = Tab.recommended
+    @AppStorage("companion.galleryFilter") private var filter = CompanionGalleryFilter.all
     @State private var pendingDeletion: CompanionModelPack?
 
     private let columns = Array(repeating: GridItem(.flexible(), spacing: 12, alignment: .top), count: 4)
 
-    private var recommended: [GalleryCharacter] {
-        [.cloud, .arch, .pack(.bird), .pack(.starLan),
-         .pack(.neko), .pack(.radium), .pack(.starry), .pack(.puer),
-         .pack(.mio), .pack(.longNiang), .pack(.tml), .pack(.deepChan),
-         .pack(.whale), .pack(.refined), .pack(.doro), .pack(.miku),
-         .pack(.jyn), .pack(.jynFoxtail), .pack(.jynLoli)]
+    private var characters: [GalleryCharacter] {
+        let catalog: [GalleryCharacter] = [.cloud, .arch] + CompanionModelPack.allCases.map(GalleryCharacter.pack)
+        return catalog.filter { filter.includes($0.id) && (tab == .recommended || isInstalled($0)) }
+    }
+
+    private var files: [String] {
+        tab == .installed ? companion.recent.filter(filter.includes) : []
     }
 
     var body: some View {
@@ -36,29 +66,47 @@ struct CompanionModelGallery: View {
             .padding(.top, 18)
             .padding(.bottom, 12)
 
-            ChoiceBar(title: "Раздел библиотеки", choices: Tab.allCases, selection: $tab, compact: true) { item in
-                Text(item.rawValue)
+            HStack {
+                ChoiceBar(title: "Раздел библиотеки", choices: Tab.allCases, selection: $tab, compact: true) { item in
+                    Text(item.rawValue)
+                }
+                .frame(width: 272)
+                Spacer()
+                ChoiceBar(title: "Тип анимации", choices: CompanionGalleryFilter.allCases,
+                          selection: $filter, compact: true) { option in
+                    Text(option.title).help(option.hint)
+                }
+                .frame(width: 300)
+                .accessibilityIdentifier("CompanionGalleryFilter")
             }
-            .frame(width: 272)
             .padding(.horizontal, 22)
             .padding(.bottom, 12)
             Divider()
 
             ScrollView {
                 VStack(alignment: .leading, spacing: 16) {
-                    LazyVGrid(columns: columns, alignment: .leading, spacing: 12) {
-                        ForEach(recommended.filter { tab == .recommended || isInstalled($0) }) { item in
-                            card(item)
+                    if characters.isEmpty && files.isEmpty {
+                        ContentUnavailableView {
+                            Label("Нет покадровых персонажей", systemImage: "photo.stack")
+                        } description: {
+                            Text("Скачайте персонажа из библиотеки или откройте свой pet.json.")
+                        } actions: {
+                            Button("К рекомендациям") { tab = .recommended }
                         }
-                    }
-                    if tab == .installed, !companion.recent.isEmpty {
-                        recentModels
+                        .frame(maxWidth: .infinity, minHeight: 420)
+                    } else {
+                        if !characters.isEmpty {
+                            LazyVGrid(columns: columns, alignment: .leading, spacing: 12) {
+                                ForEach(characters) { item in card(item) }
+                            }
+                        }
+                        if !files.isEmpty { recentModels }
                     }
                 }
                 .padding(.horizontal, 22)
                 .padding(.vertical, 16)
             }
-            .id(tab)
+            .id(tab.rawValue + filter.rawValue)
             .frame(height: 472)
             if let error = companion.error {
                 Divider()
@@ -119,6 +167,7 @@ struct CompanionModelGallery: View {
                 HStack(spacing: 5) {
                     if let source = item.source {
                         Text(item.kind).foregroundStyle(.secondary)
+                            .help(CompanionGalleryFilter.live2D.includes(item.id) ? CompanionGalleryFilter.live2D.hint : CompanionGalleryFilter.frames.hint)
                         Text("·").foregroundStyle(.secondary).accessibilityHidden(true)
                         Link(item.author, destination: source)
                             .buttonStyle(AccentLinkStyle())
@@ -184,32 +233,24 @@ struct CompanionModelGallery: View {
     @ViewBuilder
     private func actions(_ item: GalleryCharacter, active: Bool) -> some View {
         if case .pack(let pack) = item, companion.downloadingModels.contains(pack) {
-            if pack.isFrames {
-                HStack(spacing: 8) {
-                    ProgressView(value: companion.downloadProgress[pack])
-                        .progressViewStyle(.linear)
-                        .controlSize(.small)
-                        .accessibilityLabel("Загрузка \(item.name)")
-                    Button { companion.cancelDownload(pack) } label: {
-                        Image(systemName: "xmark.circle")
-                    }
-                    .buttonStyle(.borderless)
-                    .foregroundStyle(.secondary)
-                    .help("Отменить загрузку")
-                    .accessibilityLabel("Отменить загрузку \(item.name)")
+            HStack(spacing: 8) {
+                ProgressView(value: companion.downloadProgress[pack])
+                    .progressViewStyle(.linear)
+                    .controlSize(.small)
+                    .accessibilityLabel("Загрузка \(item.name)")
+                Button { companion.cancelDownload(pack) } label: {
+                    Image(systemName: "xmark.circle")
                 }
-            } else {
-                HStack(spacing: 7) {
-                    ProgressView().controlSize(.small).accessibilityHidden(true)
-                    Text("Загрузка…").font(.caption).foregroundStyle(.secondary)
-                }
-                .accessibilityLabel("Загрузка \(item.name)")
+                .buttonStyle(.borderless)
+                .foregroundStyle(.secondary)
+                .help("Отменить загрузку")
+                .accessibilityLabel("Отменить загрузку \(item.name)")
             }
         } else if case .pack(let pack) = item, !companion.installedModels.contains(pack) {
             Button {
                 companion.downloadModel(pack)
             } label: {
-                Label("Скачать · \(ModelFile.format(Int64(pack.download.bytes)))", systemImage: "arrow.down.circle")
+                Label("Скачать · \(ModelFile.format(Int64(pack.transferBytes)))", systemImage: "arrow.down.circle")
             }
             .buttonStyle(.borderedProminent).tint(.actionFill)
             .controlSize(.small)
@@ -239,7 +280,7 @@ struct CompanionModelGallery: View {
     private var recentModels: some View {
         VStack(alignment: .leading, spacing: 6) {
             Text("Открытые файлы").font(.headline)
-            ForEach(companion.recent, id: \.self) { path in
+            ForEach(files, id: \.self) { path in
                 let url = URL(fileURLWithPath: path)
                 let name = DesktopCompanion.localModelName(path)
                 HStack(spacing: 10) {
@@ -358,6 +399,8 @@ private enum GalleryCharacter: Identifiable {
 
     var authorHelp: String {
         switch self {
+        case .pack(.dsGirl): "Модель Ruka2 по мотивам рисунка Earmer Carey"
+        case .pack(.ds): "Неофициальный персонаж по мотивам логотипа DeepSeek"
         case .pack(.longNiang): "Автор персонажа — ZipZipPipe. Адаптация для dsh-pet — zhangyue311."
         default: "Страница модели от \(author)"
         }
@@ -401,7 +444,13 @@ private enum GalleryCharacter: Identifiable {
         case .pack(.miku):
             ("MIT · Piapro", URL(string: "https://piapro.jp/license/pcl")!,
              "Кадры автора распространяются по MIT. Использование образа Хацунэ Мику регулирует Piapro Character License (Crypton Future Media).")
-        case .arch, .pack(.tml), .pack(.starLan), .pack(.mio), .pack(.puer), .pack(.radium):
+        case .pack(.gothicAristocrat), .pack(.snowAngel), .pack(.gothicLolita), .pack(.pinkKawaii), .pack(.snowDancer):
+            ("CC BY-NC 4.0", URL(string: "https://github.com/xShiroeNguyenx/desktop-companion/blob/2cfbfddc7ed326083d389b31d6efa0e847d6ec86/ASSETS-LICENSE.md")!,
+             "Только для некоммерческого использования. Укажите автора, лицензию и внесённые изменения.")
+        case .pack(.dsGirl):
+            ("CC BY-NC 4.0", URL(string: "https://creativecommons.org/licenses/by-nc/4.0/deed.ru")!,
+             "Только для некоммерческого использования. Укажите автора и источник. Автор запрещает прямые трансляции с готовой моделью.")
+        case .arch, .pack(.inori), .pack(.ds), .pack(.tml), .pack(.starLan), .pack(.mio), .pack(.puer), .pack(.radium):
             ("CC0", URL(string: "https://creativecommons.org/publicdomain/zero/1.0/deed.ru")!,
              "CC0 1.0 разрешает использование, изменение и распространение, в том числе в коммерческих целях.")
         }
@@ -416,11 +465,11 @@ private enum GalleryCharacter: Identifiable {
         case .cloud: .purple
         case .arch: .blue
         case .pack(.bird), .pack(.mio), .pack(.miku): .teal
-        case .pack(.radium), .pack(.jynFoxtail): .orange
-        case .pack(.puer), .pack(.longNiang), .pack(.jynLoli): .purple
+        case .pack(.radium), .pack(.jynFoxtail), .pack(.inori): .orange
+        case .pack(.puer), .pack(.longNiang), .pack(.jynLoli), .pack(.gothicAristocrat), .pack(.gothicLolita): .purple
         case .pack(.tml), .pack(.starLan), .pack(.refined), .pack(.jyn): .indigo
-        case .pack(.neko), .pack(.starry), .pack(.doro): .pink
-        case .pack(.whale), .pack(.deepChan): .cyan
+        case .pack(.neko), .pack(.starry), .pack(.doro), .pack(.pinkKawaii): .pink
+        case .pack(.ds), .pack(.dsGirl), .pack(.snowAngel), .pack(.snowDancer), .pack(.whale), .pack(.deepChan): .cyan
         }
     }
 
