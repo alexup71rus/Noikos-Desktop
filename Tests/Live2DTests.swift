@@ -18,6 +18,53 @@ final class Live2DTests: XCTestCase {
         XCTAssertFalse(character.lipSyncIDs.isEmpty)
 
         let size = 160
+        let pixels = try await render(character, size: size)
+        XCTAssertEqual(pixels[3], 0)
+        XCTAssertGreaterThan(stride(from: 3, to: pixels.count, by: 4).count(where: { pixels[$0] > 220 }), 1000)
+    }
+
+    @MainActor
+    func testMouseExpressionRaisesOneArmAndRestoresItOnStop() async throws {
+        let character = try LiveCharacter(url: LiveCharacter.bundledURL)
+        let model = CompanionModel.live(character)
+        let item = try XCTUnwrap(model.animationSections.flatMap { $0.rows }.first {
+            if case .expression = $0 { return true }
+            return false
+        })
+        XCTAssertEqual(item.trigger(idleEnabled: true), "Только вручную")
+        let play = try item.play(on: model)
+        var animator = LiveCharacterAnimation(character: character)
+        let size = 610
+        let idle = try await render(character, size: size)
+        func advance(_ playback: CompanionPlayback?) {
+            for _ in 0..<12 {
+                let pose = animator.parameters(delta: 1.0 / 60, phase: .idle, level: 0, cursor: .zero,
+                                               reduceMotion: false, animateIdle: false, physicsStrength: 0, preview: playback)
+                // Never combine the two hands during a transition.
+                XCTAssertTrue(pose["MouseToggle"] == 0 || pose["MouseToggle"] == 1)
+                character.rig.update(pose)
+            }
+        }
+        advance(play)
+        let mouse = try await render(character, size: size)
+        // Sample the hanging fingertips and the outside edge of the mouse in the bundled artwork.
+        func opaque(_ pixels: [UInt8], x: Range<Int>, y: Range<Int>) -> Int {
+            y.reduce(0) { count, row in count + x.count { pixels[4 * (row * size + $0) + 3] > 200 } }
+        }
+        XCTAssertGreaterThan(opaque(idle, x: 235..<249, y: 354..<365), 20)
+        XCTAssertEqual(opaque(mouse, x: 235..<249, y: 354..<365), 0)
+        XCTAssertEqual(opaque(idle, x: 224..<231, y: 220..<235), 0)
+        XCTAssertGreaterThan(opaque(mouse, x: 224..<231, y: 220..<235), 10)
+        // The entire lower sleeve disappears with the relaxed hand.
+        XCTAssertGreaterThan(opaque(idle, x: 234..<243, y: 321..<331), 30)
+        XCTAssertEqual(opaque(mouse, x: 234..<243, y: 321..<331), 0)
+        advance(nil)
+        let restored = try await render(character, size: size)
+        XCTAssertTrue(restored == idle)
+    }
+
+    @MainActor
+    private func render(_ character: LiveCharacter, size: Int) async throws -> [UInt8] {
         let scene = character.scene
         let descriptor = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .bgra8Unorm, width: size, height: size,
                                                                   mipmapped: false)
@@ -37,8 +84,7 @@ final class Live2DTests: XCTestCase {
             target.getBytes(buffer.baseAddress!, bytesPerRow: size * 4,
                             from: MTLRegionMake2D(0, 0, size, size), mipmapLevel: 0)
         }
-        XCTAssertEqual(pixels[3], 0)
-        XCTAssertGreaterThan(stride(from: 3, to: pixels.count, by: 4).count(where: { pixels[$0] > 220 }), 1000)
+        return pixels
     }
 
     @MainActor
@@ -156,12 +202,16 @@ final class Live2DTests: XCTestCase {
             }
             return pose
         }
-        XCTAssertGreaterThan(advance(.happy, 12)["ParamAngleY", default: 0], 24)
+        let first = advance(.happy, 12)["ParamAngleY", default: 0]
         _ = advance(.idle, 12)
-        XCTAssertLessThan(advance(.happy, 12)["ParamAngleY", default: 0], -15)
+        let second = advance(.happy, 12)["ParamAngleY", default: 0]
+        XCTAssertGreaterThan(max(first, second), 24)
+        XCTAssertLessThan(min(first, second), -15)
         _ = advance(.idle, 20)
         let thinking = advance(.thinking, 12)
-        XCTAssertGreaterThan(thinking["ParamAngleX", default: 0], 14)
+        // The idle clip under the thinking gesture can be either variant.
+        let angle = try XCTUnwrap(thinking["ParamAngleX"])
+        XCTAssertTrue((4...7).contains(angle) || (14...18).contains(angle), "Unexpected blended angle \(angle)")
         XCTAssertEqual(thinking["ParamAngleZ", default: 0], 17, accuracy: 0.001)
         XCTAssertEqual(advance(.listening, 12)["ParamAngleZ", default: 0], -16, accuracy: 0.001)
         XCTAssertEqual(advance(.attention, 12)["ParamAngleY", default: 0], -18, accuracy: 0.001)

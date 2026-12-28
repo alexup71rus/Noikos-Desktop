@@ -42,6 +42,7 @@ struct CompanionFrames {
 
     let idle: String
     let clips: [String: Clip]
+    let missingTrackCount: Int
     private let phases: [String: String]
     let first: CGImage
     private let buffer = FrameBuffer()
@@ -125,13 +126,16 @@ struct CompanionFrames {
               let first = FrameBuffer.decode(url) else { throw Self.invalid }
         self.idle = idle
         self.clips = clips
+        missingTrackCount = spec.tracks.count - clips.count
         self.phases = spec.phases
         self.first = first
         buffer.remember(first, at: url)
     }
 
+    var dragTrack: String? { ["drag", "move"].first { clips[$0] != nil } }
+
     func track(for phase: CompanionPhase, dragging: Bool) -> String {
-        if dragging, let name = ["drag", "move"].first(where: { clips[$0] != nil }) { return name }
+        if dragging, let dragTrack { return dragTrack }
         let choices: [String]
         switch phase {
         case .idle: return idle
@@ -149,13 +153,30 @@ struct CompanionFrames {
         return idle
     }
 
-    func sample(track: String, elapsed: Double) -> (String, CGImage?) {
+    func fallback(for clip: Clip) -> String? {
+        guard !clip.loop else { return nil }
+        return clip.fallback.flatMap { clips[$0] != nil ? $0 : nil } ?? idle
+    }
+
+    func stillFrame(track: String) -> CGImage {
+        guard let url = clips[track]?.files.first else { return first }
+        if let image = buffer.image(at: url) { return image }
+        // A paused timeline must be able to display a newly selected still immediately.
+        guard let image = FrameBuffer.decode(url) else { return first }
+        buffer.remember(image, at: url)
+        return image
+    }
+
+    func sample(track: String, elapsed: Double, preview: Bool = false,
+                holdLastFrame: Bool = false) -> (String, CGImage?) {
         guard var clip = clips[track] else { return (idle, first) }
         var name = track
         var ms = Int(max(0, elapsed) * 1000)
-        if !clip.loop, ms >= clip.duration {
+        if preview || holdLastFrame {
+            ms = min(ms, clip.duration - 1)
+        } else if ms >= clip.duration, let fallback = fallback(for: clip) {
             ms -= clip.duration
-            name = clip.fallback.flatMap { clips[$0] != nil ? $0 : nil } ?? idle
+            name = fallback
             clip = clips[name] ?? clip
         }
         let index = clip.index(at: ms)

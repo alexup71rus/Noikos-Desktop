@@ -40,6 +40,7 @@ struct CompanionModelGallery: View {
     @State private var tab = Tab.recommended
     @AppStorage("companion.galleryFilter") private var filter = CompanionGalleryFilter.all
     @State private var pendingDeletion: CompanionModelPack?
+    @State private var previewID: String?
 
     private let columns = Array(repeating: GridItem(.flexible(), spacing: 12, alignment: .top), count: 4)
 
@@ -121,6 +122,13 @@ struct CompanionModelGallery: View {
         .background(filePanel)
         .background(Color(nsColor: .windowBackgroundColor))
         .accessibilityIdentifier("CompanionModelGallery")
+        .disabled(previewID != nil)
+        .accessibilityHidden(previewID != nil)
+        .overlay {
+            if let previewID {
+                CompanionMotionBrowser(companion: companion, modelID: previewID, back: { self.previewID = nil })
+            }
+        }
         .alert(item: $pendingDeletion) { pack in
             Alert(title: Text("Удалить \(pack.name)?"),
                   message: Text("Модель можно будет скачать снова."),
@@ -160,6 +168,22 @@ struct CompanionModelGallery: View {
                 }
             }
             .frame(height: 112)
+            .overlay(alignment: .bottomLeading) {
+                if isInstalled(item) {
+                    Button { previewID = item.id } label: {
+                        Image(systemName: "play.fill").font(.caption.weight(.bold))
+                            .foregroundStyle(Color.accentForeground)
+                            .frame(width: 26, height: 26).background(.regularMaterial, in: Circle())
+                            .padding(8)
+                            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomLeading)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Анимации \(item.name)")
+                    .accessibilityIdentifier("CompanionAnimations-\(item.id)")
+                    .help("Посмотреть анимации")
+                }
+            }
 
             VStack(alignment: .leading, spacing: 5) {
                 Text(item.name).font(.system(size: 14, weight: .semibold)).lineLimit(1)
@@ -298,6 +322,11 @@ struct CompanionModelGallery: View {
                     }
                     .buttonStyle(.plain)
                     .help(path)
+                    Button { previewID = path } label: { Image(systemName: "play.circle") }
+                        .buttonStyle(.plain)
+                        .foregroundStyle(Color.accentForeground)
+                        .accessibilityLabel("Анимации \(name)")
+                        .help("Посмотреть анимации")
                     Button { companion.forget(path) } label: { Image(systemName: "minus.circle") }
                         .buttonStyle(.plain)
                         .foregroundStyle(.secondary)

@@ -10,7 +10,8 @@ final class ChatFixture {
     let hub: ToolHub
     let models: ModelCatalog
 
-    init(weights: [URL] = [], bundle: URL? = nil, mcp: MCPManager? = nil,
+    init(weights: [URL] = [], bundle: URL? = nil, mcp: MCPManager? = nil, kiwixArchives: [KiwixArchive] = [],
+         weather: @escaping NativeSkillTools.Operation = { _ in throw SuperGemError("No external HTTP during tests") },
          webSearch: @escaping ToolHub.WebSearch = { _, _, _ in throw SuperGemError("No external HTTP during tests") }) throws {
         root = FileManager.default.temporaryDirectory.appending(path: identity, directoryHint: .isDirectory)
         defaults = try XCTUnwrap(UserDefaults(suiteName: identity))
@@ -21,10 +22,14 @@ final class ChatFixture {
             try FileManager.default.linkItem(at: file, to: copy)
         }
         skills = SkillLibrary(directory: root.appending(path: "Skills"), bundledDirectory: bundle, defaults: defaults)
+        if !kiwixArchives.isEmpty {
+            defaults.set(try JSONEncoder().encode(kiwixArchives), forKey: "kiwix.archives")
+        }
         let kiwix = KiwixStore(directory: root.appending(path: "Kiwix"), defaults: defaults)
         hub = ToolHub(defaults: defaults, kiwix: kiwix, mcp: mcp, documentDirectory: root.appending(path: "Library"), hasSecret: { _ in false },
                       webSearch: webSearch,
-                      webRead: { _ in throw SuperGemError("No external HTTP during tests") })
+                      webRead: { _ in throw SuperGemError("No external HTTP during tests") },
+                      nativeSkills: NativeSkillTools(defaults: defaults, weather: weather))
         models = ModelCatalog(defaults: defaults, directory: directory)
     }
 

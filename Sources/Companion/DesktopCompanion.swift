@@ -19,8 +19,18 @@ final class DesktopCompanion: ObservableObject {
     weak var app: ApplicationController?
     private var reaction: Task<Void, Never>?
     private var pendingThought: Task<Void, Never>?
-    private var restingPhase: CompanionPhase = .idle
-    @Published private(set) var phase: CompanionPhase = .idle
+    @Published private(set) var phase: CompanionPhase = .idle {
+        didSet { if oldValue != phase, reactionEvent == nil, !dragging { chooseReaction() } }
+    }
+    @Published private var reactionEvent: CompanionEvent?
+    @Published private(set) var eventRevision: UInt64 = 0
+    private var reactionChoices: [CompanionEvent: [CompanionPhase]]?
+    private var variations: [CompanionEvent: CompanionVariation] = [:]
+    private(set) var visualPhase: CompanionPhase = .idle
+    var event: CompanionEvent {
+        if dragging { return .dragging }
+        return reactionEvent ?? CompanionEvent(phase)
+    }
     // Audio arrives independently of the display. Sample it in the renderer without rebuilding settings.
     private(set) var level = 0.0
     @Published private(set) var character: LiveCharacter?
@@ -31,7 +41,13 @@ final class DesktopCompanion: ObservableObject {
     @Published private(set) var downloadingModels: Set<CompanionModelPack> = []
     @Published private(set) var downloadProgress: [CompanionModelPack: Double] = [:]
     private var downloads: [CompanionModelPack: Task<Void, Never>] = [:]
-    @Published fileprivate var dragging = false
+    @Published fileprivate var dragging = false {
+        didSet {
+            guard oldValue != dragging else { return }
+            if dragging { reaction?.cancel(); reactionEvent = nil }
+            chooseReaction()
+        }
+    }
     @Published private(set) var modelErrors: [CompanionModelPack: String] = [:]
     @Published var error: String?
     @Published var enabled: Bool {
@@ -55,8 +71,10 @@ final class DesktopCompanion: ObservableObject {
     @Published private var physicsByModel: [String: Float] {
         didSet { defaults.set(physicsByModel, forKey: "companion.physics") }
     }
+    func physicsStrength(for id: String) -> Float { physicsByModel[id] ?? 1 }
+
     var physicsStrength: Float {
-        get { physicsByModel[selection] ?? 1 }
+        get { physicsStrength(for: selection) }
         set {
             guard character?.hasPhysics == true, newValue.isFinite else { return }
             let value = min(2, max(0, newValue))
@@ -134,6 +152,7 @@ final class DesktopCompanion: ObservableObject {
             defaults.set(true, forKey: "companion.perModelHeight")
         }
         customHeight = Self.savedHeight(for: selected, defaults: defaults)
+        if selected == Self.cloud { configureReactions(.cloud, bindings: bindings(for: selected)) }
     }
 
     private static func heightKey(for selection: String) -> String {
@@ -183,52 +202,108 @@ final class DesktopCompanion: ObservableObject {
         return url.deletingPathExtension().deletingPathExtension().lastPathComponent
     }
 
+    func previewModel(_ id: String) throws -> CompanionModel {
+        if selection == id {
+            if let character { return .live(character) }
+            if let sprite { return .sprite(sprite) }
+        }
+        return try openModel(id).model
+    }
+
+    private func openModel(_ id: String) throws -> (id: String, model: CompanionModel) {
+        if id == Self.cloud { return (id, .cloud) }
+        if id == Self.arch { return (id, .live(try LiveCharacter(url: LiveCharacter.bundledURL))) }
+        let requested = CompanionModelPack(rawValue: id)
+        if let requested, requested.spriteRows != nil {
+            return (id, .sprite(try CompanionSprite(pack: requested, url: modelStore.entryURL(requested))))
+        }
+        let url = (requested.map(modelStore.entryURL) ?? URL(fileURLWithPath: id))
+            .standardizedFileURL.resolvingSymlinksInPath()
+        let pet = url.hasDirectoryPath ? url.appending(path: "pet.json") : url
+        let frames = pet.lastPathComponent == "pet.json" && FileManager.default.fileExists(atPath: pet.path)
+        let manifest = try frames ? pet : LiveCharacter.manifest(at: url)
+        let pack = requested ?? CompanionModelPack.allCases.first {
+            $0.spriteRows == nil && modelStore.entryURL($0).standardizedFileURL.resolvingSymlinksInPath() == manifest
+        }
+        let canonicalID = pack?.id ?? manifest.path
+        if frames {
+            let name = pack?.name ?? Self.localModelName(manifest.path)
+            return (canonicalID, .sprite(try CompanionSprite(manifest: manifest, name: name)))
+        }
+        return (canonicalID, .live(try LiveCharacter(url: manifest, displayName: pack?.name)))
+    }
+
+    func bindings(for id: String) -> CompanionBindings {
+        CompanionBindings(modelID: id, defaults: defaults)
+    }
+
+    // Validate before persisting. Previewing a different model must never select it.
+    func setBindings(_ bindings: CompanionBindings, for id: String, model: CompanionModel) throws {
+        let configured = try model.applying(bindings)
+        bindings.save(modelID: id, defaults: defaults)
+        if id == selection {
+            if case .sprite(let sprite) = configured { self.sprite = sprite }
+            configureReactions(configured, bindings: bindings)
+            eventRevision &+= 1
+        }
+    }
+
+    private func configureReactions(_ model: CompanionModel, bindings: CompanionBindings) {
+        variations.removeAll()
+        reactionChoices = nil
+        if bindings.changes.keys.contains(where: { $0.hasPrefix("reaction-") }) {
+            var choices: [CompanionEvent: [CompanionPhase]] = [:]
+            for item in model.animationSections.flatMap(\.rows) {
+                guard case .reaction(let phase) = item else { continue }
+                for event in bindings[item] { choices[event, default: []].append(phase) }
+            }
+            reactionChoices = choices
+        }
+        chooseReaction()
+    }
+
+    private func chooseReaction() {
+        guard let reactionChoices else {
+            visualPhase = (event == .click || event == .happy) ? .happy : phase
+            return
+        }
+        let current = event
+        guard let options = reactionChoices[current], !options.isEmpty else { visualPhase = .idle; return }
+        visualPhase = options[variations[current, default: .init()].next(count: options.count)]
+    }
+
     func select(_ id: String) {
         do {
             let previous = selection
-            let requested = CompanionModelPack(rawValue: id)
-            switch id {
-            case Self.cloud:
-                character = nil
-                sprite = nil
-                selection = Self.cloud
-            case Self.arch:
-                character = try LiveCharacter(url: LiveCharacter.bundledURL)
-                sprite = nil
-                selection = Self.arch
-            default:
-                if let requested, requested.spriteRows != nil {
-                    sprite = try CompanionSprite(pack: requested, url: modelStore.entryURL(requested))
-                    character = nil
-                    selection = requested.id
-                } else {
-                    let url = (requested.map(modelStore.entryURL) ?? URL(fileURLWithPath: id))
-                        .standardizedFileURL.resolvingSymlinksInPath()
-                    let pet = url.hasDirectoryPath ? url.appending(path: "pet.json") : url
-                    let frames = pet.lastPathComponent == "pet.json" && FileManager.default.fileExists(atPath: pet.path)
-                    let manifest = try frames ? pet : LiveCharacter.manifest(at: url)
-                    let pack = requested ?? CompanionModelPack.allCases.first {
-                        $0.spriteRows == nil && modelStore.entryURL($0).standardizedFileURL.resolvingSymlinksInPath() == manifest
-                    }
-                    if frames {
-                        sprite = try CompanionSprite(manifest: manifest, name: pack?.name ?? Self.localModelName(manifest.path))
-                        character = nil
-                    } else {
-                        character = try LiveCharacter(url: manifest, displayName: pack?.name)
-                        sprite = nil
-                    }
-                    selection = pack?.id ?? manifest.path
-                    if pack == nil {
-                        recent = [selection] + recent.filter { $0 != selection }
-                        defaults.set(recent, forKey: "companion.recent")
-                    }
+            let opened = try openModel(id)
+            var settings = bindings(for: opened.id)
+            var model = opened.model
+            var warning: String?
+            if !settings.changes.isEmpty {
+                do { model = try model.applying(settings) }
+                catch {
+                    // A broken optional clip must never prevent the character from appearing.
+                    warning = "Возвращены стандартные движения. " + error.localizedDescription
+                    settings = CompanionBindings()
                 }
+            }
+            switch model {
+            case .cloud: character = nil; sprite = nil
+            case .live(let model): character = model; sprite = nil
+            case .sprite(let model): sprite = model; character = nil
+            }
+            selection = opened.id
+            reaction?.cancel()
+            reactionEvent = nil
+            configureReactions(model, bindings: settings)
+            if selection != Self.cloud, selection != Self.arch, CompanionModelPack(rawValue: selection) == nil {
+                recent = [selection] + recent.filter { $0 != selection }
+                defaults.set(recent, forKey: "companion.recent")
             }
             defaults.set(selection, forKey: "companion.selection")
             if previous != selection { customHeight = Self.savedHeight(for: selection, defaults: defaults) }
-            error = nil
+            error = warning
             resize()
-            react()
         } catch { self.error = error.localizedDescription }
     }
 
@@ -287,6 +362,7 @@ final class DesktopCompanion: ObservableObject {
         recent.removeAll { $0 == path }
         defaults.removeObject(forKey: Self.heightKey(for: path))
         physicsByModel.removeValue(forKey: path)
+        CompanionBindings().save(modelID: path, defaults: defaults)
         defaults.set(recent, forKey: "companion.recent")
     }
 
@@ -299,12 +375,9 @@ final class DesktopCompanion: ObservableObject {
         }
         pendingThought?.cancel()
         pendingThought = nil
-        if next == .idle || next == .ready {
-            restingPhase = next
-            if phase == .happy { return }
-        } else if phase == .happy {
+        if phase != next, next != .idle, next != .ready, reactionEvent != nil {
             reaction?.cancel()
-            reaction = nil
+            reactionEvent = nil
         }
         if phase != next { phase = next }
         self.level = level.isFinite ? min(1, max(0, level)) : 0
@@ -321,16 +394,19 @@ final class DesktopCompanion: ObservableObject {
         }
     }
 
-    func react() {
-        guard phase == .idle || phase == .ready || phase == .happy else { return }
+    func react(to event: CompanionEvent = .click) {
+        guard !dragging, event == .click || (event == .happy && (phase == .idle || phase == .ready)) else { return }
         reaction?.cancel()
-        phase = .happy
-        let duration = character?.motions[.happy]?.map(\.duration).max() ?? 0
+        reactionEvent = event
+        chooseReaction()
+        eventRevision &+= 1
+        let duration = character?.reactionDuration(for: event) ?? sprite?.reactionDuration(for: event) ?? 0
         reaction = Task { [weak self] in
-            try? await Task.sleep(for: .seconds(min(3, max(1.5, duration))))
-            guard !Task.isCancelled, let self, self.phase == .happy else { return }
-            self.phase = self.restingPhase
+            try? await Task.sleep(for: .seconds(min(30, max(1.5, duration))))
+            guard !Task.isCancelled, let self else { return }
+            self.reactionEvent = nil
             self.reaction = nil
+            if !self.dragging { self.chooseReaction() }
         }
     }
 
@@ -384,7 +460,7 @@ final class DesktopCompanion: ObservableObject {
             }))
             host.wantsLayer = true
             host.sizingOptions = []
-            host.toolTip = "Открыть чат • Правая кнопка — меню"
+            host.toolTip = "Клик — анимация • Правая кнопка — меню"
             panel.contentView = host
         } else {
             resize()
@@ -463,15 +539,24 @@ struct CompanionPortrait: View {
     var speechPreview: Double? = nil
 
     var body: some View {
-        let phase: CompanionPhase = speechPreview == nil ? companion.phase : .speaking
-        let level = { [weak companion, speechPreview] in speechPreview ?? companion?.level ?? 0 }
+        let phase: CompanionPhase = speechPreview == nil ? companion.visualPhase : .speaking
+        let event: CompanionEvent = speechPreview == nil ? companion.event : .speaking
+        let level = { [weak companion, speechPreview] in
+            if let speechPreview { return speechPreview }
+            if phase == .speaking && event != .speaking {
+                return 0.6 * abs(sin(ProcessInfo.processInfo.systemUptime * 11))
+            }
+            return companion?.level ?? 0
+        }
         if let model = companion.character {
             LiveCharacterView(character: model, phase: phase, level: level,
                               frameRate: companion.frameRate, followsPointer: companion.followsPointer,
-                              animateIdle: companion.animateIdle, physicsStrength: companion.physicsStrength)
+                              animateIdle: companion.animateIdle, physicsStrength: companion.physicsStrength,
+                              eventRevision: companion.eventRevision, event: event)
         } else if let sprite = companion.sprite {
             CompanionSpriteView(sprite: sprite, phase: phase, level: level, dragging: companion.dragging,
-                                frameInterval: companion.frameRate.interval, animateIdle: companion.animateIdle)
+                                frameInterval: companion.frameRate.interval, animateIdle: companion.animateIdle,
+                                eventRevision: companion.eventRevision, event: event)
                 .id(companion.selection)
         } else {
             GemCloud(phase: phase, level: level, pointer: companion.followsPointer ? pointer : nil,
@@ -497,7 +582,7 @@ private final class CompanionHost: NSHostingView<CompanionPortrait> {
         guard let offset else { return }
         let pointer = NSEvent.mouseLocation
         if let origin, hypot(pointer.x - origin.x, pointer.y - origin.y) < 3 { return }
-        if origin != nil && companion.sprite?.sequence != nil { companion.dragging = true }
+        if origin != nil { companion.dragging = true }
         origin = nil
         companion.drag(to: .init(x: pointer.x - offset.x, y: pointer.y - offset.y))
     }
@@ -508,7 +593,7 @@ private final class CompanionHost: NSHostingView<CompanionPortrait> {
         if companion.dragging { companion.dragging = false }
         offset = nil
         origin = nil
-        if click { openChat() } else { companion.moved() }
+        if click { companion.react() } else { companion.moved() }
     }
 
     override func rightMouseDown(with event: NSEvent) {
@@ -526,7 +611,7 @@ private final class CompanionHost: NSHostingView<CompanionPortrait> {
         NSMenu.popUpContextMenu(menu, with: event, for: self)
     }
 
-    @objc private func openChat() { companion.react(); companion.app?.showMain() }
+    @objc private func openChat() { companion.app?.showMain() }
     @objc private func toggleDialogue() { companion.app?.toggleDialogue() }
     @objc private func settings() { companion.app?.openSettings(.companion) }
     @objc private func hideCompanion() { companion.enabled = false }

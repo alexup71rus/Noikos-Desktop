@@ -1,5 +1,6 @@
 import Darwin
 import Foundation
+import Observation
 import PurismCore
 
 struct LiveCharacterError: LocalizedError {
@@ -8,8 +9,57 @@ struct LiveCharacterError: LocalizedError {
     var errorDescription: String? { message }
 }
 
+struct LiveMotionEntry: Identifiable {
+    let id: Int
+    let bindingID: String
+    let group: String
+    let name: String
+    fileprivate(set) var phase: CompanionPhase?
+    fileprivate(set) var clip: MotionClip?
+    fileprivate(set) var unavailableReason: String?
+    fileprivate let path: String
+    fileprivate let libraryID: UUID
+}
+
+struct LiveExpressionEntry: Identifiable {
+    let id: Int
+    let bindingID: String
+    let name: String
+    fileprivate(set) var phase: CompanionPhase?
+    fileprivate(set) var unavailableReason: String?
+    fileprivate let path: String
+    fileprivate let libraryID: UUID
+}
+
+struct LiveAnimationChoices<Clip> {
+    let revision = UUID()
+    let ids: [String]
+    let clips: [Clip]
+
+    fileprivate init(_ entries: [(String, Clip)]) {
+        ids = entries.map(\.0)
+        clips = entries.map(\.1)
+    }
+
+    fileprivate static func updated(_ entries: [CompanionEvent: [(String, Clip)]],
+                                    previous: [CompanionEvent: Self]) -> [CompanionEvent: Self] {
+        entries.reduce(into: [:]) { result, entry in
+            let (event, choices) = entry
+            if let current = previous[event], current.ids == choices.map(\.0) {
+                result[event] = current
+            } else {
+                result[event] = Self(choices)
+            }
+        }
+    }
+}
+
 @MainActor
+@Observable
 final class LiveCharacter {
+    private static let motionFileLimit = 4 * 1024 * 1024
+    private static let expressionFileLimit = 1024 * 1024
+
     static var bundledURL: URL {
         let resources = Bundle.main.resourceURL?.appendingPathComponent("Live2D/Arch", isDirectory: true)
         if let resources, FileManager.default.fileExists(atPath: resources.path) {
@@ -26,6 +76,15 @@ final class LiveCharacter {
                 let Name: String?
                 let File: String
                 let Sound: String?
+
+                func title(removing suffix: String) -> String {
+                    let title = Name?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                    let basename = title.isEmpty ? (File as NSString).lastPathComponent : title
+                    if basename.lowercased().hasSuffix(suffix), basename.count > suffix.count {
+                        return String(basename.dropLast(suffix.count))
+                    }
+                    return basename
+                }
             }
             let Moc: String
             let Textures: [String]
@@ -55,8 +114,31 @@ final class LiveCharacter {
     let scene: LiveCharacterScene
     let blinkIDs: [String]
     let lipSyncIDs: [String]
+    let discreteIDs: [String]
     let motions: [CompanionPhase: [MotionClip]]
+    let motionLibrary: [LiveMotionEntry]
     let happyExpression: ExpressionClip?
+    let expressionLibrary: [LiveExpressionEntry]
+    private let defaultIdleMotionIDs: [String]
+    @ObservationIgnored private var motionChoices: [CompanionEvent: LiveAnimationChoices<MotionClip>]
+    @ObservationIgnored private var expressionChoices: [CompanionEvent: LiveAnimationChoices<ExpressionClip>]
+    @ObservationIgnored private var motionCache: [String: MotionClip] = [:]
+    @ObservationIgnored private var expressionCache: [String: ExpressionClip] = [:]
+    private(set) var animationRevision: UInt64 = 0
+
+    var idleMotionIsAmbient: Bool { (motionChoices[.idle]?.ids ?? []) == defaultIdleMotionIDs }
+    func motionChoices(for event: CompanionEvent) -> LiveAnimationChoices<MotionClip>? { motionChoices[event] }
+    func expressionChoices(for event: CompanionEvent) -> LiveAnimationChoices<ExpressionClip>? { expressionChoices[event] }
+
+    static let reactionExpressionDuration: TimeInterval = 3
+
+    func reactionDuration(for event: CompanionEvent) -> TimeInterval {
+        let motion = motionChoices[event]?.clips.map(\.duration).max() ?? 0
+        let expression = expressionChoices[event] == nil ? 0 : Self.reactionExpressionDuration
+        return max(motion, expression)
+    }
+
+    private let clipLibraryID: UUID
     private let physics: PuppetPhysics?
     var hasPhysics: Bool { physics?.hasOutputs == true }
 
@@ -70,38 +152,70 @@ final class LiveCharacter {
         let moc = try Self.asset(files.Moc, in: directory)
         let textures = try files.Textures.map { try Self.asset($0, in: directory) }
         let rig = try LiveCharacterRig(data: Self.read(moc, limit: 128 * 1024 * 1024))
+        let libraryID = UUID()
 
         for metadata in [files.Pose, files.DisplayInfo, files.UserData].compactMap({ $0 }) {
             _ = try Self.asset(metadata, in: directory)
         }
-        var motions: [String: [URL]] = [:]
+        var bindingOccurrences: [String: Int] = [:]
+        func bindingID(_ key: String) -> String {
+            let occurrence = bindingOccurrences[key, default: 0]
+            bindingOccurrences[key] = occurrence + 1
+            return "\(key):\(occurrence)"
+        }
+        var motionLibrary: [LiveMotionEntry] = []
+        var motionAssets: [String: [(id: Int, url: URL)]] = [:]
         for (group, clips) in (files.Motions ?? [:]).sorted(by: { $0.key < $1.key }) {
             for clip in clips {
-                let motion = try Self.asset(clip.File, in: directory)
-                let key = group.lowercased()
-                motions[key, default: []].append(motion)
+                let url = try Self.asset(clip.File, in: directory)
                 if let sound = clip.Sound, !sound.isEmpty { _ = try Self.asset(sound, in: directory) }
+                let id = motionLibrary.count
+                let key = bindingID("motion:\(group.utf8.count):\(group):\(clip.File)")
+                motionLibrary.append(LiveMotionEntry(id: id, bindingID: key, group: group, name: clip.title(removing: ".motion3.json"),
+                                                     path: clip.File, libraryID: libraryID))
+                motionAssets[group.lowercased(), default: []].append((id, url))
+            }
+        }
+        var expressionLibrary: [LiveExpressionEntry] = []
+        var automaticExpression: (id: Int, url: URL)?
+        for (id, clip) in (files.Expressions ?? []).enumerated() {
+            let url = try Self.asset(clip.File, in: directory)
+            let key = bindingID("expression:\(clip.File)")
+            expressionLibrary.append(LiveExpressionEntry(id: id, bindingID: key, name: clip.title(removing: ".exp3.json"),
+                                                         path: clip.File, libraryID: libraryID))
+            if let name = clip.Name?.lowercased(), ["happy", "smile"].contains(name) {
+                automaticExpression = (id, url)
             }
         }
         var happyExpression: ExpressionClip?
-        for clip in files.Expressions ?? [] {
-            let url = try Self.asset(clip.File, in: directory)
-            if let name = clip.Name?.lowercased(), ["happy", "smile"].contains(name) {
-                happyExpression = try? ExpressionClip(data: Self.read(url, limit: 1024 * 1024))
+        if let (id, url) = automaticExpression {
+            do {
+                let clip = try Self.readExpression(url)
+                try Self.validateExpressionParameters(clip, defaults: rig.defaults)
+                happyExpression = clip
+                expressionLibrary[id].phase = .happy
+            } catch {
+                expressionLibrary[id].unavailableReason = error.localizedDescription
             }
         }
         // A model can offer several variations per action. Decode only useful groups
         // once, with a shared budget for large, user-supplied motion libraries.
         var remaining = 12 * 1024 * 1024
-        func clips(_ groups: String...) -> [MotionClip] {
+        func clips(for phase: CompanionPhase, _ groups: String...) -> [MotionClip] {
             var result: [MotionClip] = []
             for group in groups {
-                for url in motions[group] ?? [] {
+                for (id, url) in motionAssets[group] ?? [] {
                     guard result.count < 4, remaining > 0 else { return result }
-                    guard let data = try? Self.read(url, limit: min(remaining, 4 * 1024 * 1024)) else { continue }
+                    guard let data = try? Self.read(url, limit: min(remaining, Self.motionFileLimit)) else { continue }
                     remaining -= data.count
-                    if let clip = try? MotionClip(data: data), clip.duration > 0.001 {
+                    do {
+                        let clip = try Self.decodeMotion(data, filename: url.lastPathComponent)
+                        try Self.validateMotionParameters(clip, defaults: rig.defaults)
                         result.append(clip)
+                        motionLibrary[id].phase = phase
+                        motionLibrary[id].clip = clip
+                    } catch {
+                        motionLibrary[id].unavailableReason = error.localizedDescription
                     }
                 }
             }
@@ -125,16 +239,121 @@ final class LiveCharacter {
         self.rig = rig
         blinkIDs = parameters(for: "EyeBlink", fallback: ["ParamEyeLOpen", "ParamEyeROpen"])
         lipSyncIDs = parameters(for: "LipSync", fallback: ["ParamMouthOpenY", "ParamMouthOpen"])
+        discreteIDs = parameters(for: "Discrete", fallback: [])
         self.motions = [
-            .idle: clips("idle", "idle2", "standby"),
-            .speaking: clips("speaking", "talking", "speak", "talk", "speech", "lipsync"),
-            .happy: clips("happy", "hello", "tapbody", "wave", "cheer", "nod", "taphead"),
-            .thinking: clips("thinking", "think", "ponder"),
-            .listening: clips("listening", "listen", "headtilt", "tilt"),
-            .attention: clips("attention", "surprised", "surprise")
+            .idle: clips(for: .idle, "idle", "idle2", "standby"),
+            .speaking: clips(for: .speaking, "speaking", "talking", "speak", "talk", "speech", "lipsync"),
+            .happy: clips(for: .happy, "happy", "hello", "tapbody", "wave", "cheer", "nod", "taphead"),
+            .thinking: clips(for: .thinking, "thinking", "think", "ponder"),
+            .listening: clips(for: .listening, "listening", "listen", "headtilt", "tilt"),
+            .attention: clips(for: .attention, "attention", "surprised", "surprise")
         ]
+        self.motionLibrary = motionLibrary
         self.happyExpression = happyExpression
+        self.expressionLibrary = expressionLibrary
+        self.clipLibraryID = libraryID
+        var motionGroups: [CompanionEvent: [(String, MotionClip)]] = [:]
+        for entry in motionLibrary {
+            guard let clip = entry.clip else { continue }
+            let events = CompanionAnimation.motion(entry).defaultEvents
+            for event in events { motionGroups[event, default: []].append((entry.bindingID, clip)) }
+        }
+        var expressionGroups: [CompanionEvent: [(String, ExpressionClip)]] = [:]
+        if let happyExpression, let (id, _) = automaticExpression {
+            let key = expressionLibrary[id].bindingID
+            for event in CompanionAnimation.expression(expressionLibrary[id]).defaultEvents {
+                expressionGroups[event] = [(key, happyExpression)]
+            }
+        }
+        defaultIdleMotionIDs = motionGroups[.idle]?.map(\.0) ?? []
+        motionChoices = motionGroups.mapValues(LiveAnimationChoices.init)
+        expressionChoices = expressionGroups.mapValues(LiveAnimationChoices.init)
         scene = try LiveCharacterScene(rig: rig, textures: textures, painter: LiveCharacterPainter.shared.get())
+    }
+
+    func configureAnimations(_ assignments: [String: Set<CompanionEvent>]) throws {
+        var motionGroups: [CompanionEvent: [(String, MotionClip)]] = [:]
+        var expressionGroups: [CompanionEvent: [(String, ExpressionClip)]] = [:]
+        var nextMotions: [String: MotionClip] = [:]
+        var nextExpressions: [String: ExpressionClip] = [:]
+        for entry in motionLibrary {
+            guard let events = assignments[entry.bindingID], !events.isEmpty else { continue }
+            let clip = try loadMotion(entry)
+            nextMotions[entry.bindingID] = clip
+            for event in events { motionGroups[event, default: []].append((entry.bindingID, clip)) }
+        }
+        for entry in expressionLibrary {
+            guard let events = assignments[entry.bindingID], !events.isEmpty else { continue }
+            let clip = try loadExpression(entry)
+            nextExpressions[entry.bindingID] = clip
+            for event in events { expressionGroups[event, default: []].append((entry.bindingID, clip)) }
+        }
+        let nextMotionChoices = LiveAnimationChoices.updated(motionGroups, previous: motionChoices)
+        let nextExpressionChoices = LiveAnimationChoices.updated(expressionGroups, previous: expressionChoices)
+        let changed = nextMotionChoices.mapValues(\.revision) != motionChoices.mapValues(\.revision)
+            || nextExpressionChoices.mapValues(\.revision) != expressionChoices.mapValues(\.revision)
+        motionCache = nextMotions
+        expressionCache = nextExpressions
+        motionChoices = nextMotionChoices
+        expressionChoices = nextExpressionChoices
+        if changed { animationRevision &+= 1 }
+    }
+
+    func loadMotion(_ entry: LiveMotionEntry) throws -> MotionClip {
+        guard entry.libraryID == clipLibraryID else {
+            throw LiveCharacterError("Эта анимация относится к другой модели Live2D.")
+        }
+        if let clip = entry.clip ?? motionCache[entry.bindingID] { return clip }
+        let file = try previewAsset(entry.path)
+        let clip = try Self.decodeMotion(Self.read(file, limit: Self.motionFileLimit), filename: file.lastPathComponent)
+        try Self.validateMotionParameters(clip, defaults: rig.defaults)
+        return clip
+    }
+
+    func loadExpression(_ entry: LiveExpressionEntry) throws -> ExpressionClip {
+        guard entry.libraryID == clipLibraryID else {
+            throw LiveCharacterError("Это выражение относится к другой модели Live2D.")
+        }
+        if entry.phase == .happy, let happyExpression { return happyExpression }
+        if let clip = expressionCache[entry.bindingID] { return clip }
+        let clip = try Self.readExpression(previewAsset(entry.path))
+        try Self.validateExpressionParameters(clip, defaults: rig.defaults)
+        return clip
+    }
+
+    private func previewAsset(_ path: String) throws -> URL {
+        let directory = url.deletingLastPathComponent()
+        guard directory.resolvingSymlinksInPath().path == directory.path else {
+            throw LiveCharacterError("Ссылка Live2D ведёт за пределы папки модели.")
+        }
+        return try Self.asset(path, in: directory)
+    }
+
+    private static func decodeMotion(_ data: Data, filename: String) throws -> MotionClip {
+        guard let clip = try? MotionClip(data: data), clip.duration > 0.001 else {
+            throw LiveCharacterError("Не удалось прочитать анимацию Live2D «\(filename)».")
+        }
+        return clip
+    }
+
+    private static func validateMotionParameters(_ clip: MotionClip, defaults: [String: Float]) throws {
+        guard clip.hasParameters(in: defaults) else {
+            throw LiveCharacterError("В анимации нет кривых для параметров этой модели Live2D.")
+        }
+    }
+
+    private static func readExpression(_ url: URL) throws -> ExpressionClip {
+        let data = try read(url, limit: expressionFileLimit)
+        guard let clip = try? ExpressionClip(data: data) else {
+            throw LiveCharacterError("Не удалось прочитать выражение Live2D «\(url.lastPathComponent)».")
+        }
+        return clip
+    }
+
+    private static func validateExpressionParameters(_ clip: ExpressionClip, defaults: [String: Float]) throws {
+        guard clip.hasParameters(in: defaults) else {
+            throw LiveCharacterError("В выражении нет изменений для параметров этой модели Live2D.")
+        }
     }
 
     nonisolated static func manifest(at selected: URL) throws -> URL {

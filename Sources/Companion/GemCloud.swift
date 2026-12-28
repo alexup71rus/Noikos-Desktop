@@ -21,13 +21,14 @@ struct GemCloud: View {
     var pointer: (() -> CloudPointer)? = nil
     var frameRate: CompanionFrameRate = .normal
     var animateIdle = true
+    var previewing = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var motion = GemCloudMotion()
     @State private var settled = true
 
     var body: some View {
         let resting = phase == .idle && !animateIdle && pointer == nil
-        let paused = reduceMotion || (resting && settled)
+        let paused = (reduceMotion && !previewing) || (resting && settled)
         TimelineView(.animation(minimumInterval: frameRate.interval, paused: paused)) { _ in
             let pose = paused ? CloudPose(phase: phase) : motion.advance(
                 time: ProcessInfo.processInfo.systemUptime, phase: phase, level: level(), pointer: pointer?() ?? .neutral)

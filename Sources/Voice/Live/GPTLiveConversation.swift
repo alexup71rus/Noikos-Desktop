@@ -17,8 +17,7 @@ protocol LiveConversation: AnyObject {
     func stop()
 }
 
-/// A direct voice session is separate from the text model. The socket never receives
-/// text history, local attachments, application tools, or the user's pending draft.
+/// A direct voice session can delegate current-information requests to OpenAI web search.
 @MainActor
 final class GPTLiveConversation: LiveConversation {
     var microphoneUID = ""
@@ -145,10 +144,16 @@ final class GPTLiveConversation: LiveConversation {
                 if isReply { reply?.heardTranscript(at: ProcessInfo.processInfo.systemUptime) }
                 onEvent?(.subtitle(text, reply: isReply))
             }
+        case .webSearchStarted:
+            reply?.beginWebSearch(at: ProcessInfo.processInfo.systemUptime)
+        case .webSearchFinished(let failed):
+            reply?.finishWebSearch(at: ProcessInfo.processInfo.systemUptime, failed: failed)
         case .failure(let message):
             complete(.failure(message))
         case .closed:
-            if let reply, reply.heardAudio || audio?.hasAudiblePlayback == true {
+            if reply?.searchStartedAt != nil {
+                complete(.failure("GPT Live завершил сеанс до окончания веб-поиска."))
+            } else if let reply, reply.heardAudio || audio?.hasAudiblePlayback == true {
                 self.reply?.remoteClosed = true
             } else {
                 complete(.closed)
@@ -171,8 +176,8 @@ final class GPTLiveConversation: LiveConversation {
                     self.complete(.closed)
                     return
                 }
-                if !reply.heardAudio && !audiblePlayback && now - startedAt >= reply.duration + 25 {
-                    self.complete(.failure("GPT Live не ответил на голосовое сообщение."))
+                if let failure = reply.timeoutMessage(at: now, startedAt: startedAt, audiblePlayback: audiblePlayback) {
+                    self.complete(.failure(failure))
                     return
                 }
                 // The primary socket takes a continuous PCM stream. Give the model silence
@@ -211,10 +216,13 @@ struct GPTLiveHeldReply {
 
     private(set) var heardAudio = false
     private var lastActivity: TimeInterval = 0
+    private(set) var searchStartedAt: TimeInterval?
+    private var searchFinishedAt: TimeInterval?
+    private var searchFailed = false
     var remoteClosed = false
 
     mutating func heardAudio(at time: TimeInterval) {
-        heardAudio = true
+        if searchStartedAt == nil { heardAudio = true }
         lastActivity = time
     }
 
@@ -222,9 +230,31 @@ struct GPTLiveHeldReply {
         lastActivity = time
     }
 
+    mutating func beginWebSearch(at time: TimeInterval) {
+        searchStartedAt = time
+        heardAudio = false
+        searchFinishedAt = nil
+        searchFailed = false
+    }
+
+    mutating func finishWebSearch(at time: TimeInterval, failed: Bool) {
+        searchStartedAt = nil
+        searchFinishedAt = time
+        searchFailed = failed
+    }
+
+    func timeoutMessage(at time: TimeInterval, startedAt: TimeInterval, audiblePlayback: Bool) -> String? {
+        if let searchStartedAt {
+            return time - searchStartedAt >= 45 ? "Веб-поиск GPT Live не завершился за 45 секунд." : nil
+        }
+        guard !heardAudio, !audiblePlayback,
+              time >= (searchFinishedAt.map { $0 + 25 } ?? (startedAt + duration + 25)) else { return nil }
+        return searchFailed ? "GPT Live не смог выполнить веб-поиск." : "GPT Live не ответил на голосовое сообщение."
+    }
+
     func finished(at time: TimeInterval, audiblePlayback: Bool) -> Bool {
         // The primary socket has no output-audio-done event and can stream silence.
         guard !audiblePlayback else { return false }
-        return remoteClosed || (heardAudio && time - lastActivity >= 1.5)
+        return remoteClosed || (searchStartedAt == nil && heardAudio && time - lastActivity >= 1.5)
     }
 }

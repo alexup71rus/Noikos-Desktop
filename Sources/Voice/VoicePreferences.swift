@@ -26,6 +26,7 @@ struct VoicePreferences: View {
     @ObservedObject var library: VoiceLibrary
     @ObservedObject var models: ModelCatalog
     @State private var browse = false
+    @State private var showSources = false
     @State private var importing = false
     @State private var removal: VoiceModel?
     @State private var help = false
@@ -91,6 +92,10 @@ struct VoicePreferences: View {
         .onDisappear { dialogue.stopPreview() }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
             available = AVSpeechSynthesisVoice.speechVoices()
+        }
+        .sheet(isPresented: $showSources) {
+            VoiceSourcePreferences(dialogue: dialogue, chat: app.workspace.chat, hub: app.workspace.hub,
+                                   skills: app.workspace.skills, models: models)
         }
         .sheet(isPresented: $browse) {
             VoiceCatalogSheet(library: library, initialLanguage: dialogue.choice.locale.replacingOccurrences(of: "-", with: "_"),
@@ -198,12 +203,14 @@ struct VoicePreferences: View {
                 .disabled(provider == nil || configured != provider?.id)
                 .accessibilityIdentifier("PreviewLiveVoice")
             }
+            LabeledContent("Веб-поиск", value: "OpenAI · автоматически")
+                .accessibilityIdentifier("GPTLiveWebSearch")
             if provider == nil || configured != provider?.id {
                 Button("Настроить ключ OpenAI…") { app.openSettings(.models, source: .cloud) }
             }
             if let message = dialogue.previewError { Text(message).font(.callout).foregroundStyle(.secondary) }
         } footer: {
-            Text("Генерация образца и разговор оплачиваются по тарифу OpenAI API. При прослушивании образца микрофон выключен.")
+            Text("GPT Live сам решает, когда искать в интернете. Разговор, поиск и образец голоса оплачиваются по тарифам OpenAI. При прослушивании образца микрофон выключен.")
                 .fixedSize(horizontal: false, vertical: true)
         }.disabled(dialogue.active)
         .task(id: models.liveProvider(id: dialogue.liveProviderID)) {
@@ -218,9 +225,16 @@ struct VoicePreferences: View {
     private var controls: some View {
         Section {
             if !dialogue.usesGPTLive {
-                Toggle("Быстрые ответы без инструментов", isOn: $dialogue.fastReplies)
-                    .disabled(dialogue.active)
-                    .help("Озвучивать первую фразу сразу. Навыки и поиск остаются доступны в текстовом чате.")
+                HStack {
+                    Toggle("Быстрые ответы", isOn: $dialogue.fastReplies)
+                        .toggleStyle(.checkbox)
+                        .accessibilityIdentifier("FastVoiceReplies")
+                        .help("Сократить размышление и начать озвучку раньше, когда можно ответить сразу.")
+                    Spacer()
+                    Button("Источники и навыки…", systemImage: "slider.horizontal.3") { showSources = true }
+                        .accessibilityIdentifier("VoiceSources")
+                }
+                .disabled(dialogue.active)
             }
             VoiceShortcutPicker(shortcut: app.voiceShortcut)
             HStack {
@@ -252,13 +266,14 @@ struct VoicePreferences: View {
             Text("Модель чата получает текст. Распознавание и озвучка работают на Mac. GPT Live ведёт отдельный разговор и получает аудио.")
             if dialogue.usesGPTLive {
                 Text("GPT Live получает запись после отпускания в темпе речи. Для ответа без этой задержки потяните кнопку вверх. Разговор не добавляется в чат.")
-            } else if models.hasSelection { Text("Модель чата — \(models.activeName).") }
-            if !dialogue.usesGPTLive {
+                Text("Поиск выполняет OpenAI через GPT-6 Luna. Локальные навыки, память и документы SuperGem в этом разговоре недоступны.")
+            } else {
+                if models.hasSelection { Text("Модель чата — \(models.activeName).") }
+                Text("Быстрые ответы сокращают размышление. Доступ к поиску, памяти и документам настраивается в «Источниках и навыках».")
                 Text("В «Скачать голоса» выберите язык и модель. Если дикторов несколько, они появятся в списке «Голос».")
+                Text("Для импорта Piper выберите .onnx с одноимённым файлом .onnx.json рядом.")
+                    .foregroundStyle(.secondary)
             }
-            Text("Быстрые ответы отключают навыки и поиск в разговоре. Озвучка начинается с первой законченной фразы.")
-            Text("Для импорта Piper выберите .onnx с одноимённым файлом .onnx.json рядом.")
-                .foregroundStyle(.secondary)
         }.fixedSize(horizontal: false, vertical: true).frame(width: 310).padding(18)
     }
 

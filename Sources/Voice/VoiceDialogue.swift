@@ -58,6 +58,7 @@ final class VoiceDialogue: ObservableObject {
     @Published private(set) var caption = Caption()
     @Published private(set) var partial = ""
     // Audio levels must not invalidate the editor, model lists or the entire preferences window.
+    let replyCompleted = PassthroughSubject<Void, Never>()
     let levels = CurrentValueSubject<Double, Never>(0)
     let speechLevels = CurrentValueSubject<Double?, Never>(nil)
     private(set) var level: Double {
@@ -69,6 +70,9 @@ final class VoiceDialogue: ObservableObject {
     @Published private(set) var previewing = false
     @Published private(set) var preparingPreview = false
     @Published var previewError: String?
+    @Published var sources: VoiceSources {
+        didSet { sources.save(to: defaults) }
+    }
     @Published var fastReplies: Bool {
         didSet { defaults.set(fastReplies, forKey: "dialogue.fastReplies") }
     }
@@ -134,6 +138,7 @@ final class VoiceDialogue: ObservableObject {
          livePreview: (any GPTLivePreviewing)? = nil) {
         self.live = live ?? GPTLiveConversation()
         self.livePreview = livePreview ?? GPTLiveVoicePreview()
+        sources = VoiceSources.load(from: defaults)
         fastReplies = defaults.bool(forKey: "dialogue.fastReplies")
         usesGPTLive = defaults.bool(forKey: "dialogue.gptLive")
         let savedVoice = defaults.string(forKey: "dialogue.liveVoice") ?? "marin"
@@ -191,6 +196,7 @@ final class VoiceDialogue: ObservableObject {
         if fastReplies {
             chat.$items.sink { [weak self] items in
                 guard let self, self.stage == .waiting, !self.interrupted, self.earlySentence == nil,
+                      self.session?.canStreamVoiceEarly == true,
                       let last = items.last, last.id == self.turn, !last.user, last.activities.isEmpty,
                       last.problem == nil, last.interruption == nil, last.toolTurns.isEmpty,
                       let sentence = SpokenText.firstSentence(last.text) else { return }
@@ -370,7 +376,7 @@ final class VoiceDialogue: ObservableObject {
             showCaption(text)
             fadeCaption(after: 4)
             stage = .waiting
-            session.send(spokenText: text, fastVoice: fastReplies)
+            session.send(spokenText: text, fastVoice: fastReplies, voiceSources: sources)
             guard session.busy else { end(); return }
             turn = session.items.last?.id
         }
@@ -387,19 +393,16 @@ final class VoiceDialogue: ObservableObject {
         guard let session, let last = session.items.last, last.id == turn, !last.user, session.skillDraft == nil,
               last.problem == nil, !last.failedToolResponse, last.interruption == nil else { end(); return }
         turn = nil
+        var reply = last.text
         if let earlySentence {
-            // Never replay a sentence, even if a provider rewrites its final text.
-            let tail = last.text.hasPrefix(earlySentence)
-                ? String(last.text.dropFirst(earlySentence.count)).trimmingCharacters(in: .whitespacesAndNewlines) : ""
-            if stage == .speaking { remainder = tail; return }
-            guard !tail.isEmpty else { nextPhrase(); return }
-            stage = .speaking
-            speak(tail, preview: false)
-            return
+            if reply.hasPrefix(earlySentence) {
+                reply = String(reply.dropFirst(earlySentence.count)).trimmingCharacters(in: .whitespacesAndNewlines)
+            }
+            if stage == .speaking { remainder = reply; return }
         }
-        guard !last.text.isEmpty else { nextPhrase(); return }
+        guard !reply.isEmpty else { nextPhrase(); return }
         stage = .speaking
-        speak(last.text, preview: false)
+        speak(reply, preview: false)
     }
 
     private func nextPhrase() {
@@ -539,9 +542,11 @@ final class VoiceDialogue: ObservableObject {
     }
 
     private func completeReply() {
+        let answered = caption.reply || stage == .speaking
         if caption.reply { fadeCaption(after: 2) }
         else { showCaption("") }
         cleanUp()
+        if answered { replyCompleted.send() }
     }
 
     func end() {

@@ -6,6 +6,8 @@ enum GPTLiveEvent {
     case failure(String)
     case closed
     case interrupted
+    case webSearchStarted
+    case webSearchFinished(failed: Bool)
 }
 
 /// Keep audio from the moment the user starts the call. The socket can take
@@ -70,6 +72,7 @@ protocol GPTLiveSocketSession: AnyObject {
 
 @MainActor
 final class GPTLiveSocket: GPTLiveSocketSession, GPTLivePreviewSocketSession {
+    enum Purpose { case conversation, voicePreview }
     static let voices = [
         "marin", "yomna", "nader", "pearl", "quartz", "ripple", "halo", "vesper", "aabha", "willow", "stone",
         "gleam", "meridian", "bossa", "tempo", "beacon", "delta", "cinder", "calandria", "compas", "hornero",
@@ -85,8 +88,10 @@ final class GPTLiveSocket: GPTLiveSocketSession, GPTLivePreviewSocketSession {
                  onEvent: @escaping (GPTLiveEvent) -> Void) throws {
         let selectedVoice = Self.voices.contains(voice) ? voice : "marin"
         let replyLanguage = ["ru": "Russian", "en": "English", "uk": "Ukrainian"][language] ?? "Russian"
+        let instructions = "Delegate requests for web lookup or current information, such as a weather forecast, to the backend with web search. Ask for the location if needed. Wait for the result before giving current facts, and say if the lookup could not verify them."
         try prepare(key: key, voice: selectedVoice,
-                    instructions: "Have a natural voice conversation and answer in \(replyLanguage). Keep spoken answers concise. Answer directly using your own knowledge. Do not delegate or call tools.\n\(role)",
+                    instructions: "Have a natural voice conversation and answer in \(replyLanguage). Keep spoken answers concise. \(instructions)\n\(role)",
+                    purpose: .conversation,
                     onEvent: onEvent)
     }
 
@@ -94,26 +99,41 @@ final class GPTLiveSocket: GPTLiveSocketSession, GPTLivePreviewSocketSession {
         guard Self.voices.contains(voice) else { throw GPTLiveError("Этот голос GPT Live недоступен.") }
         try prepare(key: key, voice: voice,
                     instructions: "This is a voice preview. Wait for the script. Read it once, then remain silent. Do not delegate or call tools.",
+                    purpose: .voicePreview,
                     onEvent: onEvent)
     }
 
-    private func prepare(key: String, voice: String, instructions: String,
+    private func prepare(key: String, voice: String, instructions: String, purpose: Purpose,
                          onEvent: @escaping (GPTLiveEvent) -> Void) throws {
         try Task.checkCancellation()
         stop()
         let apiKey = key.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !apiKey.isEmpty else { throw GPTLiveError("Добавьте ключ OpenAI для GPT Live.") }
-        startupMessage = try GPTLiveConnection.message([
+        startupMessage = try GPTLiveConnection.message(Self.sessionStart(
+            voice: voice, instructions: instructions, purpose: purpose
+        ))
+        connection = GPTLiveConnection(key: apiKey, webSearchEnabled: purpose == .conversation, onEvent: onEvent)
+    }
+
+    static func sessionStart(voice: String, instructions: String, purpose: Purpose) -> [String: Any] {
+        let delegation: [String: Any] = purpose == .conversation ? [
+            "type": "responses",
+            "responses": [
+                "model": "gpt-6-luna",
+                "tools": [["type": "web_search"]],
+                "tool_choice": "auto",
+            ],
+        ] : ["type": "client"]
+        return [
             "type": "session.start",
             "session": [
                 "model": "gpt-live-1.2",
                 "instructions": instructions,
                 "audio": ["format": ["type": "audio/pcm", "rate": 24_000], "output": ["voice": voice]],
-                "delegation": ["type": "client"],
+                "delegation": delegation,
                 "store": false,
             ],
-        ])
-        connection = GPTLiveConnection(key: apiKey, onEvent: onEvent)
+        ]
     }
 
     func connect() async throws {
@@ -166,20 +186,55 @@ private final class GPTLiveSessionDelegate: NSObject, URLSessionTaskDelegate {
     }
 }
 
+struct GPTLiveServerEvent: Decodable {
+    struct ServerError: Decodable { let code: String? }
+    struct Delegation: Decodable {
+        let id: String
+        let target: String
+    }
+    struct ResponseEvent: Decodable { let type: String }
+
+    let type: String
+    let delta: String?
+    let start_ms: Int?
+    let end_ms: Int?
+    let reason: String?
+    let error: ServerError?
+    let delegation: Delegation?
+    let delegation_id: String?
+    let event: ResponseEvent?
+}
+
+struct GPTLiveResponsesProgress {
+    private var active = Set<String>()
+    private var failed = false
+
+    mutating func receive(_ notice: GPTLiveServerEvent) -> GPTLiveEvent? {
+        if notice.type == "session.delegation.created", let delegation = notice.delegation,
+           delegation.target == "responses", !delegation.id.isEmpty {
+            let first = active.isEmpty
+            active.insert(delegation.id)
+            if first {
+                failed = false
+                return .webSearchStarted
+            }
+        } else if notice.type == "response.event", let id = notice.delegation_id, let event = notice.event {
+            switch event.type {
+            case "response.completed", "response.failed", "response.incomplete", "error":
+                guard active.remove(id) != nil else { return nil }
+                failed = failed || event.type != "response.completed"
+                if active.isEmpty { return .webSearchFinished(failed: failed) }
+            default:
+                break
+            }
+        }
+        return nil
+    }
+}
+
 @MainActor
 private final class GPTLiveConnection {
     private enum State { case connecting, active, closing, finished }
-
-    private struct ServerEvent: Decodable {
-        struct ServerError: Decodable { let code: String? }
-
-        let type: String
-        let delta: String?
-        let start_ms: Int?
-        let end_ms: Int?
-        let reason: String?
-        let error: ServerError?
-    }
 
     private struct Caption {
         var text = ""
@@ -211,8 +266,9 @@ private final class GPTLiveConnection {
     var hasPendingInput: Bool { writer != nil || !queuedPCM.isEmpty }
     private var inputCaption = Caption()
     private var outputCaption = Caption()
+    private var responsesProgress: GPTLiveResponsesProgress?
 
-    init(key: String, onEvent: @escaping (GPTLiveEvent) -> Void) {
+    init(key: String, webSearchEnabled: Bool, onEvent: @escaping (GPTLiveEvent) -> Void) {
         let configuration = URLSessionConfiguration.ephemeral
         configuration.httpShouldSetCookies = false
         configuration.waitsForConnectivity = false
@@ -222,6 +278,7 @@ private final class GPTLiveConnection {
         socket = session.webSocketTask(with: request)
         socket.maximumMessageSize = 1_048_576
         self.onEvent = onEvent
+        responsesProgress = webSearchEnabled ? GPTLiveResponsesProgress() : nil
     }
 
     deinit { session.invalidateAndCancel() }
@@ -335,7 +392,7 @@ private final class GPTLiveConnection {
         case .data(let bytes): data = bytes
         @unknown default: return true
         }
-        guard let event = try? JSONDecoder().decode(ServerEvent.self, from: data) else { return true }
+        guard let event = try? JSONDecoder().decode(GPTLiveServerEvent.self, from: data) else { return true }
         switch event.type {
         case "session.started" where state == .connecting:
             state = .active
@@ -367,6 +424,8 @@ private final class GPTLiveConnection {
             }
         case "error":
             fail(GPTLiveError(serverErrorMessage(code: event.error?.code)))
+        case "session.delegation.created", "response.event":
+            if state == .active, let progress = responsesProgress?.receive(event) { onEvent?(progress) }
         case "session.output_audio.delta" where state == .active:
             if let encoded = event.delta, let pcm = Data(base64Encoded: encoded), !pcm.isEmpty,
                pcm.count.isMultiple(of: 2) { onEvent?(.audio(pcm)) }

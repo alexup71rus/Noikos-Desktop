@@ -10,13 +10,17 @@ struct LiveCharacterView: View {
     var followsPointer = true
     var animateIdle = true
     var physicsStrength: Float = 1
+    var preview: CompanionPlayback? = nil
+    var eventRevision: UInt64 = 0
+    var event: CompanionEvent? = nil
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
-        LiveCharacterSurface(character: character, phase: phase, level: level, reduceMotion: reduceMotion,
+        LiveCharacterSurface(character: character, phase: phase, level: level, reduceMotion: reduceMotion && preview == nil,
                              frameRate: frameRate, followsPointer: followsPointer, animateIdle: animateIdle,
-                             physicsStrength: physicsStrength)
+                             physicsStrength: physicsStrength, preview: preview, animationRevision: character.animationRevision,
+                             eventRevision: eventRevision, event: event)
             .id(ObjectIdentifier(character))
             .allowsHitTesting(false)
             .accessibilityHidden(true)
@@ -32,6 +36,10 @@ private struct LiveCharacterSurface: NSViewRepresentable {
     let followsPointer: Bool
     let animateIdle: Bool
     let physicsStrength: Float
+    let preview: CompanionPlayback?
+    let animationRevision: UInt64
+    let eventRevision: UInt64
+    let event: CompanionEvent?
 
     func makeNSView(context: Context) -> LiveCharacterStage {
         LiveCharacterStage(character)
@@ -40,8 +48,13 @@ private struct LiveCharacterSurface: NSViewRepresentable {
     func updateNSView(_ view: LiveCharacterStage, context: Context) {
         let changed = view.phase != phase || view.reduceMotion != reduceMotion
             || view.followsPointer != followsPointer || view.animateIdle != animateIdle
-            || view.physicsStrength != physicsStrength
+            || view.physicsStrength != physicsStrength || view.preview?.start != preview?.start
+            || view.animationRevision != animationRevision || view.eventRevision != eventRevision || view.event != event
+        view.preview = preview
         view.phase = phase
+        view.animationRevision = animationRevision
+        view.eventRevision = eventRevision
+        view.event = event
         view.level = level
         view.reduceMotion = reduceMotion
         view.followsPointer = followsPointer
@@ -81,6 +94,10 @@ private final class LiveCharacterStage: MTKView {
     var followsPointer = true
     var animateIdle = true
     var physicsStrength: Float = 1
+    var preview: CompanionPlayback? = nil
+    var animationRevision: UInt64 = 0
+    var eventRevision: UInt64 = 0
+    var event: CompanionEvent? = nil
     var frameRate = CompanionFrameRate.normal {
         didSet {
             guard oldValue != frameRate else { return }
@@ -154,7 +171,8 @@ private final class LiveCharacterStage: MTKView {
             return
         }
         // Let the gaze, expression and hair settle, then stop submitting static frames.
-        let still = phase == .idle && (reduceMotion || (!animateIdle && !followsPointer))
+        let still = preview == nil && phase == .idle && (event ?? CompanionEvent(phase)) == .idle
+            && (reduceMotion || (!animateIdle && !followsPointer))
         settleUntil = still ? ProcessInfo.processInfo.systemUptime + 1 : nil
         guard timer == nil else { return }
         let timer = Timer(timeInterval: frameRate.interval, repeats: true) { [weak self] timer in
@@ -208,7 +226,8 @@ private final class LiveCharacterStage: MTKView {
         let cursor = SIMD2(Float(min(1, max(-1, x))), Float(min(1, max(-1, y))))
         character.rig.update(animation.parameters(delta: delta, phase: phase, level: level(),
                                                    cursor: cursor, reduceMotion: reduceMotion, animateIdle: animateIdle,
-                                                   physicsStrength: physicsStrength))
+                                                   physicsStrength: physicsStrength, preview: preview,
+                                                   eventRevision: eventRevision, event: event))
         guard let buffer = frames[slot].vertices,
               let command = character.scene.encode(to: texture, mask: mask, buffer: buffer) else { return }
         command.present(frame)

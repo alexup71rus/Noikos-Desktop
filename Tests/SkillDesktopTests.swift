@@ -149,6 +149,89 @@ func runDesktopSkillTests() throws {
 }
 
 final class SkillDesktopTests: XCTestCase {
+    @MainActor func testBundledWeatherRunsWithoutApprovalInChatAndFastVoice() async throws {
+        let bundle = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+            .appending(path: "Vendor/SuperGem/Skills/Bundled")
+        let archive = KiwixArchive(id: UUID(), book: nil, title: "Synthetic archive", size: 1, indexed: false, enabled: true)
+        var cities: [String] = []
+        let fixture = try ChatFixture(bundle: bundle, kiwixArchives: [archive], weather: { arguments in
+            cities.append(try XCTUnwrap(arguments["city"] as? String))
+            let data: [String: Any] = ["city": "Тула", "temperature_c": -4, "weather_code": 3, "is_day": true,
+                                       "days": [["date": "2026-12-27", "min_c": -7, "max_c": -3, "weather_code": 3]]]
+            return SkillToolOutput(text: try toolJSON(data), data: data, detail: "Тула")
+        })
+        defer { fixture.close() }
+        try await fixture.withModel()
+        fixture.hub.webEnabled = true
+        fixture.hub.kiwixEnabled = true
+
+        for spoken in [false, true] {
+            let chat = fixture.session(ScriptedEngine([
+                { _, tools in
+                    let names = Set(tools.map(\.name))
+                    XCTAssertTrue(names.contains("weather"))
+                    if spoken {
+                        XCTAssertTrue(names.contains("web_search"))
+                        XCTAssertTrue(names.contains("kiwix_search"))
+                    }
+                    return Reply(text: "", calls: [ToolCall(name: "weather", arguments: ["city": "Тула"])])
+                },
+                { messages, _ in
+                    let result = try XCTUnwrap(messages.last { $0.role == "tool" })
+                    XCTAssertTrue(result.text.contains("Тула"))
+                    return Reply(text: "В Туле минус четыре.")
+                }
+            ]), history: spoken ? "weather-voice" : "weather-chat")
+            chat.toolsEnabled = true
+            defer { chat.stop() }
+            if spoken {
+                chat.send(spokenText: "Какая погода в Туле?", fastVoice: true)
+            } else {
+                chat.draft = "Какая погода в Туле?"
+                chat.send()
+            }
+            try await fixture.wait { !chat.busy || chat.approval != nil }
+            XCTAssertNil(chat.approval)
+            XCTAssertEqual(chat.items.last?.text, "В Туле минус четыре.")
+            XCTAssertEqual(chat.items.last?.activities.first?.resolvedPlace, "Тула")
+            XCTAssertEqual(chat.items.last?.artifacts.count, 1)
+        }
+        XCTAssertEqual(cities, ["Тула", "Тула"])
+    }
+
+    @MainActor func testWeatherSkillOverrideStillRequiresApproval() async throws {
+        let bundle = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+            .appending(path: "Vendor/SuperGem/Skills/Bundled")
+        let fixture = try ChatFixture(bundle: bundle, weather: { _ in
+            XCTFail("User folder's weather binding was executed before approval")
+            return SkillToolOutput(text: "")
+        })
+        defer { fixture.close() }
+        try await fixture.withModel()
+        let override = fixture.skills.directory.appending(path: "weather")
+        try FileManager.default.createDirectory(at: override, withIntermediateDirectories: false)
+        let manifest = """
+        {"title":"Synthetic weather","description":"Fixture", "tools":[{"native":"weather","expose":"direct"}]}
+        """
+        try manifest.write(to: override.appending(path: "manifest.json"), atomically: true, encoding: .utf8)
+        fixture.skills.reload()
+        XCTAssertFalse(fixture.skills.isBundled("weather"))
+
+        let chat = fixture.session(ScriptedEngine([{ _, tools in
+            XCTAssertTrue(tools.contains { $0.name == "weather" })
+            return Reply(text: "", calls: [ToolCall(name: "weather", arguments: ["city": "Тула"])])
+        }]))
+        chat.toolsEnabled = true
+        chat.selectedSkill = "weather"
+        chat.draft = "Какая погода в Туле?"
+        defer { chat.stop() }
+        chat.send()
+        try await fixture.wait { !chat.busy || chat.approval != nil }
+        XCTAssertNotNil(chat.approval)
+        chat.answer(false)
+        try await fixture.wait { !chat.busy }
+    }
+
     @MainActor func testSwitchRestoresLegacyAndPartialSelectionAcrossLaunches() async throws {
         let bundle = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
             .appending(path: "Vendor/SuperGem/Skills/Bundled")

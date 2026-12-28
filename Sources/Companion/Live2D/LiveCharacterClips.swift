@@ -33,6 +33,10 @@ struct MotionClip {
         }
     }
 
+    func hasParameters(in parameters: [String: Float]) -> Bool {
+        curves.contains { parameters[$0.id] != nil }
+    }
+
     func apply(at seconds: Double, weight: Float, looping: Bool = false, to parameters: inout [String: Float]) {
         guard seconds.isFinite, duration > 0, weight > 0 else { return }
         let time = looping ? max(0, seconds).truncatingRemainder(dividingBy: duration) : min(max(seconds, 0), duration)
@@ -230,6 +234,10 @@ struct ExpressionClip {
             throw ClipError.invalidExpressionParameter(change.id)
         }
         changes = file.parameters
+    }
+
+    func hasParameters(in parameters: [String: Float]) -> Bool {
+        changes.contains { parameters[$0.id] != nil }
     }
 
     func apply(to parameters: inout [String: Float]) {

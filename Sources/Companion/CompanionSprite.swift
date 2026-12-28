@@ -1,23 +1,74 @@
 import ImageIO
 import SwiftUI
 
+struct SpriteMotionEntry: Identifiable {
+    let id: String
+    let name: String
+    let duration: TimeInterval
+    let phases: [CompanionPhase]
+    let dragging: Bool
+    let fallback: String?
+}
+
 struct CompanionSprite {
     enum Track: Int, CaseIterable {
-        case idle = 0, wave = 3, jump = 4, wait = 6, review = 8
+        // Row order and preview timing follow dsh-pet's pinned state.ts and registry.ts.
+        case idle, runRight, runLeft, wave, jump, failed, wait, run, review
 
-        var frameCount: Int {
+        var id: String {
             switch self {
-            case .idle, .wait, .review: 6
-            case .wave: 4
-            case .jump: 5
+            case .idle: "idle"
+            case .runRight: "running-right"
+            case .runLeft: "running-left"
+            case .wave: "waving"
+            case .jump: "jumping"
+            case .failed: "failed"
+            case .wait: "waiting"
+            case .run: "running"
+            case .review: "review"
             }
         }
 
-        var frameDuration: TimeInterval {
+        var name: String {
+            switch self {
+            case .idle: "Покой"
+            case .runRight: "Бег вправо"
+            case .runLeft: "Бег влево"
+            case .wave: "Приветствие"
+            case .jump: "Прыжок"
+            case .failed: "Реакция на неудачу"
+            case .wait: "Ожидание"
+            case .run: "В работе"
+            case .review: "Проверка"
+            }
+        }
+
+        func previewFrameMilliseconds(for pack: CompanionModelPack) -> [Int] {
+            switch (self, pack) {
+            case (.idle, .deepChan): [520, 500, 560, 620, 520, 500]
+            case (.wave, .deepChan): [420, 420, 420, 480]
+            case (.jump, .deepChan): [380, 360, 420, 400, 460]
+            case (.failed, .deepChan): [560, 560, 600, 560, 600, 620, 560, 600]
+            case (.wait, .deepChan): [560, 560, 600, 560, 560, 620]
+            case (.run, .deepChan): [320, 320, 320, 320, 320, 400]
+            case (.review, .deepChan): [600, 600, 620, 600, 600, 640]
+            case (.idle, _): [500, 500, 600, 500, 500, 600]
+            case (.runRight, _), (.runLeft, _): Array(repeating: 300, count: 7) + [400]
+            case (.wave, _): Array(repeating: 450, count: 4)
+            case (.jump, _): [400, 400, 400, 450, 450]
+            case (.failed, _): [550, 550, 550, 600, 650, 700, 550, 550]
+            case (.wait, _): [550, 550, 600, 550, 550, 600]
+            case (.run, _): [330, 330, 330, 330, 330, 400]
+            case (.review, _): Array(repeating: 650, count: 6)
+            }
+        }
+
+        var desktopFrameDuration: TimeInterval? {
             switch self {
             case .idle, .wait, .review: 0.5
             case .wave: 0.28
             case .jump: 0.25
+            case .runRight, .runLeft, .failed, .run: nil
             }
         }
     }
@@ -26,7 +77,11 @@ struct CompanionSprite {
     let name: String
     let aspect: Double
     private let frames: [Track: [CGImage]]
+    private let atlasPack: CompanionModelPack?
     let sequence: CompanionFrames?
+    fileprivate let identity = UUID()
+    fileprivate private(set) var animationRevision: UInt64 = 0
+    private var animations: [CompanionEvent: [String]]?
 
     init(manifest: URL, name: String) throws {
         let sequence = try CompanionFrames(url: manifest)
@@ -34,16 +89,18 @@ struct CompanionSprite {
         self.name = name
         aspect = Double(sequence.first.width) / Double(sequence.first.height)
         frames = [:]
+        atlasPack = nil
     }
 
     init(pack: CompanionModelPack, url: URL) throws {
         sequence = nil
         name = pack.name
+        atlasPack = pack
         let image = try Self.atlas(at: url, pack: pack)
         let (width, height) = Self.cell(for: pack)
         aspect = Double(width) / Double(height)
         frames = try Dictionary(uniqueKeysWithValues: Track.allCases.map { track in
-            let images = try (0..<track.frameCount).map { frame in
+            let images = try track.previewFrameMilliseconds(for: pack).indices.map { frame in
                 let rect = CGRect(x: frame * width, y: track.rawValue * height, width: width, height: height)
                 guard let image = image.cropping(to: rect) else { throw Self.invalidAtlas }
                 return image
@@ -62,6 +119,125 @@ struct CompanionSprite {
         }
     }
 
+    var motionLibrary: [SpriteMotionEntry] {
+        let phases: [CompanionPhase] = [.idle, .ready, .listening, .thinking, .attention, .speaking, .happy]
+        if let sequence {
+            return sequence.clips.sorted { left, right in
+                if left.key == sequence.idle { return right.key != sequence.idle }
+                if right.key == sequence.idle { return false }
+                return left.key < right.key
+            }.map { name, clip in
+                SpriteMotionEntry(id: name, name: name, duration: Double(clip.duration) / 1000,
+                                  phases: phases.filter { phase in
+                                      (name != sequence.idle || phase == .idle) &&
+                                          sequence.track(for: phase, dragging: false) == name
+                                  }, dragging: sequence.dragTrack == name, fallback: sequence.fallback(for: clip))
+            }
+        }
+        guard let atlasPack else { return [] }
+        return Track.allCases.map { track in
+            SpriteMotionEntry(id: track.id, name: track.name,
+                              duration: Double(track.previewFrameMilliseconds(for: atlasPack).reduce(0, +)) / 1000,
+                              phases: phases.filter { $0 != .speaking && self.track(for: $0) == track },
+                              dragging: false, fallback: nil)
+        }
+    }
+
+    mutating func configureAnimations(_ assignments: [String: Set<CompanionEvent>]) {
+        var choices: [CompanionEvent: [String]] = [:]
+        var usesDefaults = true
+        for track in motionLibrary {
+            let events = assignments["track-" + track.id] ?? []
+            if events != CompanionAnimation.track(track).defaultEvents { usesDefaults = false }
+            for event in events {
+                choices[event, default: []].append(track.id)
+            }
+        }
+        let animations = usesDefaults ? nil : choices
+        if self.animations != animations {
+            self.animations = animations
+            animationRevision &+= 1
+        }
+    }
+
+    fileprivate var usesCustomAnimations: Bool { animations != nil }
+
+    func reactionDuration(for event: CompanionEvent) -> TimeInterval {
+        let tracks = animationTracks(for: event, phase: .idle)
+        if animations == nil, event != .idle, tracks == [sequence?.idle ?? Track.idle.id] {
+            return 0
+        }
+        return tracks.compactMap { id -> TimeInterval? in
+            if let clip = sequence?.clips[id] { return Double(clip.duration) / 1000 }
+            guard let atlasPack, let track = Track.allCases.first(where: { $0.id == id }),
+                  let images = frames[track] else { return nil }
+            if animations == nil { return (track.desktopFrameDuration ?? 0) * Double(images.count) }
+            return Double(track.previewFrameMilliseconds(for: atlasPack).reduce(0, +)) / 1000
+        }.max() ?? 0
+    }
+
+    fileprivate func animationTracks(for event: CompanionEvent, phase: CompanionPhase) -> [String] {
+        if let animations { return animations[event] ?? [] }
+        let animationPhase: CompanionPhase
+        switch event {
+        case .idle: animationPhase = .idle
+        case .ready: animationPhase = .ready
+        case .listening: animationPhase = .listening
+        case .thinking: animationPhase = .thinking
+        case .speaking: animationPhase = .speaking
+        case .happy, .click: animationPhase = .happy
+        case .attention: animationPhase = .attention
+        case .dragging: animationPhase = phase
+        }
+        if let sequence {
+            return [sequence.track(for: animationPhase, dragging: event == .dragging)]
+        }
+        return [track(for: animationPhase).id]
+    }
+
+    fileprivate var stillFrame: CGImage? {
+        sequence?.first ?? frames[.idle]?.first
+    }
+
+    fileprivate func animationSample(track id: String, elapsed: TimeInterval, animated: Bool,
+                                     oneShot: Bool) -> (String, CGImage?) {
+        if let sequence {
+            if animations == nil && !animated { return ("", sequence.first) }
+            if !animated { return (id, sequence.stillFrame(track: id)) }
+            let holdLastFrame = animations != nil && oneShot && sequence.clips[id]?.loop == true
+            return sequence.sample(track: id, elapsed: elapsed, holdLastFrame: holdLastFrame)
+        }
+        guard let atlasPack, let track = Track.allCases.first(where: { $0.id == id }),
+              let images = frames[track], !images.isEmpty else { return ("", stillFrame) }
+        if !animated { return (id, images.first) }
+        if animations == nil {
+            return (id, atlasFrame(track: track, images: images, elapsed: elapsed))
+        }
+        let durations = track.previewFrameMilliseconds(for: atlasPack)
+        let duration = Double(durations.reduce(0, +)) / 1000
+        let position = oneShot ? elapsed : elapsed.truncatingRemainder(dividingBy: duration)
+        return (id, atlasPreviewFrame(images: images, durations: durations, elapsed: position))
+    }
+
+    func previewFrame(track id: String, elapsed: TimeInterval) -> CGImage? {
+        if let sequence {
+            return sequence.sample(track: id, elapsed: elapsed, preview: true).1
+        }
+        guard let atlasPack, let track = Track.allCases.first(where: { $0.id == id }),
+              let images = frames[track] else { return nil }
+        return atlasPreviewFrame(images: images, durations: track.previewFrameMilliseconds(for: atlasPack),
+                                 elapsed: elapsed)
+    }
+
+    private func atlasPreviewFrame(images: [CGImage], durations: [Int], elapsed: TimeInterval) -> CGImage? {
+        var milliseconds = max(0, elapsed) * 1000
+        for (index, duration) in durations.enumerated() {
+            milliseconds -= Double(duration)
+            if milliseconds < 0 { return images[index] }
+        }
+        return images.last
+    }
+
     func frame(phase: CompanionPhase, elapsed: TimeInterval, animated: Bool) -> CGImage? {
         if let sequence {
             let key = sequence.track(for: phase, dragging: false)
@@ -69,8 +245,12 @@ struct CompanionSprite {
         }
         let track = track(for: phase)
         guard let images = frames[track], !images.isEmpty else { return nil }
-        guard animated else { return images.first }
-        let frame = Int(max(0, elapsed) / track.frameDuration)
+        return animated ? atlasFrame(track: track, images: images, elapsed: elapsed) : images.first
+    }
+
+    private func atlasFrame(track: Track, images: [CGImage], elapsed: TimeInterval) -> CGImage? {
+        guard let duration = track.desktopFrameDuration else { return images.first }
+        let frame = Int(max(0, elapsed) / duration)
         return images[track == .jump ? min(frame, images.count - 1) : frame % images.count]
     }
 
@@ -110,6 +290,12 @@ struct CompanionSprite {
     }
 }
 
+private extension CompanionEvent {
+    var isSpriteReaction: Bool {
+        self == .click || self == .happy || self == .attention
+    }
+}
+
 /// Retain the currently visible mix on a new transition, including mid-fade reversals.
 final class SpriteMotion {
     struct Layer {
@@ -117,7 +303,20 @@ final class SpriteMotion {
         let opacity: Double
     }
 
-    private var requested = ""
+    private struct Request: Equatable {
+        let event: CompanionEvent
+        let revision: UInt64
+        let candidates: [String]
+        let animated: Bool
+        let usesCustomAnimations: Bool
+    }
+
+    private var spriteIdentity: UUID?
+    private var request: Request?
+    private var activeTrack: String?
+    private var variations: [CompanionEvent: CompanionVariation] = [:]
+    private var lastTrack: [CompanionEvent: String] = [:]
+    private var restartFade = false
     private var displayed = ""
     private var started = 0.0
     private var changed = 0.0
@@ -125,40 +324,104 @@ final class SpriteMotion {
     private var visible: [Layer] = []
     private var current: CGImage?
     private var lastTime: Double?
+    private var previewTrack: String?
+    private var previewStarted: TimeInterval?
+    private var previewImage: CGImage?
     private(set) var emphasis = 0.0
 
     func advance(sprite: CompanionSprite, time: TimeInterval, phase: CompanionPhase, level: Double,
-                 dragging: Bool, animateIdle: Bool, reduceMotion: Bool) -> [Layer] {
+                 dragging: Bool, animateIdle: Bool, reduceMotion: Bool, previewTrack: String? = nil,
+                 eventRevision: UInt64 = 0, event: CompanionEvent? = nil) -> [Layer] {
+        if spriteIdentity != sprite.identity {
+            spriteIdentity = sprite.identity
+            request = nil
+            activeTrack = nil
+            variations = [:]
+            lastTrack = [:]
+            restartFade = false
+            displayed = ""
+            previous = []
+            visible = []
+            current = nil
+            lastTime = nil
+            self.previewTrack = nil
+            emphasis = 0
+        }
+        if let previewTrack {
+            return preview(sprite: sprite, track: previewTrack, time: time)
+        }
+        self.previewTrack = nil
+        previewImage = nil
         let dt = min(0.1, max(0, time - (lastTime ?? time)))
         lastTime = time
-        let sequence = sprite.sequence
-        let track = sequence?.track(for: phase, dragging: dragging) ?? String(sprite.track(for: phase).rawValue)
         let sound = !reduceMotion && phase == .speaking && level.isFinite ? min(1, max(0, level)) : 0
         emphasis += (sound - emphasis) * (1 - exp(-dt * (sound > emphasis ? 24 : 10)))
         if reduceMotion { emphasis = 0 }
-        let animated = !reduceMotion && (animateIdle || phase != .idle || dragging)
-        let key = animated ? track : ""
-        if requested != key {
-            requested = key
-            started = time
-        }
-        let elapsed = max(0, time - started)
-        let sample: (String, CGImage?)
-        if let sequence {
-            sample = animated ? sequence.sample(track: track, elapsed: elapsed) : ("", sequence.first)
-        } else {
-            sample = (key, sprite.frame(phase: phase, elapsed: elapsed, animated: animated))
-        }
+        let event = event ?? (dragging ? .dragging : CompanionEvent(phase))
+        let next = Request(event: event, revision: event.isSpriteReaction ? eventRevision : 0,
+                           candidates: sprite.animationTracks(for: event, phase: phase),
+                           animated: !reduceMotion && (animateIdle || event != .idle),
+                           usesCustomAnimations: sprite.usesCustomAnimations)
+        if request != next { begin(next, at: time) }
 
+        let sample = activeTrack.map {
+            sprite.animationSample(track: $0, elapsed: max(0, time - started), animated: next.animated,
+                                   oneShot: event.isSpriteReaction)
+        } ?? ("", sprite.stillFrame)
         if let image = sample.1 {
-            return blend(image: image, track: sample.0, time: time, immediate: reduceMotion)
+            let layers = blend(image: image, track: sample.0, time: time, immediate: reduceMotion,
+                               restart: restartFade)
+            restartFade = false
+            return layers
         }
-        guard let image = current ?? sequence?.first else { return [] }
+        guard let image = current ?? sprite.stillFrame else { return [] }
         return blend(image: image, track: displayed, time: time, immediate: reduceMotion)
     }
 
-    func blend(image: CGImage, track: String, time: Double, immediate: Bool) -> [Layer] {
-        if displayed != track {
+    private func begin(_ next: Request, at time: TimeInterval) {
+        let triggered = request?.event != next.event || request?.revision != next.revision ||
+            request?.candidates != next.candidates
+        let selected = triggered ? chooseTrack(for: next) : activeTrack
+        let replay = next.event.isSpriteReaction && triggered && selected != nil
+        if selected != activeTrack || request?.animated != next.animated ||
+            request?.usesCustomAnimations != next.usesCustomAnimations || replay {
+            restartFade = replay && selected == activeTrack
+            started = time
+        }
+        activeTrack = selected
+        request = next
+    }
+
+    private func chooseTrack(for request: Request) -> String? {
+        let candidates = request.candidates
+        guard !candidates.isEmpty else { return nil }
+        let event = request.event
+        let index = variations[event, default: CompanionVariation()].next(count: candidates.count)
+        // Candidate indices may have shifted after an edit. Compare IDs as well.
+        let track = candidates.count > 1 && candidates[index] == lastTrack[event]
+            ? candidates[(index + 1) % candidates.count] : candidates[index]
+        lastTrack[event] = track
+        return track
+    }
+
+    private func preview(sprite: CompanionSprite, track: String, time: TimeInterval) -> [Layer] {
+        emphasis = 0
+        if previewTrack != track {
+            previewTrack = track
+            previewStarted = nil
+            previewImage = nil
+        }
+        let elapsed = time - (previewStarted ?? time)
+        if let image = sprite.previewFrame(track: track, elapsed: elapsed) {
+            previewStarted = previewStarted ?? time
+            previewImage = image
+        }
+        let image = previewImage ?? sprite.frame(phase: .idle, elapsed: 0, animated: false)
+        return image.map { [Layer(image: $0, opacity: 1)] } ?? []
+    }
+
+    func blend(image: CGImage, track: String, time: Double, immediate: Bool, restart: Bool = false) -> [Layer] {
+        if displayed != track || restart {
             previous = visible
             changed = time
             displayed = track
@@ -176,22 +439,36 @@ final class SpriteMotion {
 }
 
 struct CompanionSpriteView: View {
+    private struct RestState: Equatable {
+        let sprite: UUID
+        let animationRevision: UInt64
+    }
+
     let sprite: CompanionSprite
     let phase: CompanionPhase
     let level: () -> Double
     let dragging: Bool
     let frameInterval: TimeInterval
     let animateIdle: Bool
+    var previewTrack: String? = nil
+    var previewing = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var motion = SpriteMotion()
-    @State private var settled = true
+    @State private var settled: RestState?
+    var eventRevision: UInt64 = 0
+    var event: CompanionEvent? = nil
 
     var body: some View {
-        let resting = !animateIdle && phase == .idle && !dragging
-        TimelineView(.animation(minimumInterval: frameInterval, paused: reduceMotion || (resting && settled))) { _ in
+        let reduceMotion = self.reduceMotion && !previewing
+        let event = event ?? (dragging ? .dragging : CompanionEvent(phase))
+        let resting = previewTrack == nil && !animateIdle && event == .idle
+        let rest = resting ? RestState(sprite: sprite.identity, animationRevision: sprite.animationRevision) : nil
+        let paused = previewTrack == nil && (reduceMotion || (rest != nil && settled == rest))
+        TimelineView(.animation(minimumInterval: frameInterval, paused: paused)) { _ in
             let layers = motion.advance(sprite: sprite, time: ProcessInfo.processInfo.systemUptime,
                                         phase: phase, level: level(), dragging: dragging,
-                                        animateIdle: animateIdle, reduceMotion: reduceMotion)
+                                        animateIdle: animateIdle, reduceMotion: reduceMotion,
+                                        previewTrack: previewTrack, eventRevision: eventRevision, event: event)
             let emphasis = motion.emphasis
             Canvas { context, size in
                 let rect = CGRect(origin: .zero, size: size)
@@ -207,11 +484,11 @@ struct CompanionSpriteView: View {
                 }
             }
         }
-        .task(id: resting) {
-            if resting && !settled {
+        .task(id: rest) {
+            if rest != nil {
                 do { try await Task.sleep(for: .milliseconds(700)) } catch { return }
             }
-            settled = resting
+            settled = rest
         }
         .accessibilityLabel(sprite.name)
         .accessibilityValue(phase.accessibilityValue)

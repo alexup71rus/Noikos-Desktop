@@ -957,13 +957,14 @@ final class ChatSession: ObservableObject {
         refreshServers()
     }
 
-    func send(spokenText: String? = nil, fastVoice: Bool = false) {
+    func send(spokenText: String? = nil, fastVoice: Bool = false, voiceSources: VoiceSources? = nil) {
         guard !historyPaused, !studioAdapterControlsDisabled, resetTask == nil else { return }
         guard !hasUnavailableHistory else {
             error = "Сохранённая история не открылась. Создайте новый чат, чтобы продолжить."
             return
         }
         let spoken = spokenText != nil
+        let sources = spoken ? (voiceSources ?? VoiceSources.load(from: defaults)) : nil
         let quickReply = spoken && fastVoice
         let role = roles.current.instructions
         let text = (spokenText ?? draft).trimmingCharacters(in: .whitespacesAndNewlines)
@@ -1015,7 +1016,7 @@ final class ChatSession: ObservableObject {
         if localQR { item.localQR = true }
         item.context = question
         if describingPhotos { item.automaticPhotoRequest = true }
-        let enabled = supportsTools && !quickReply && toolsEnabled && (profile?.tools ?? true)
+        let enabled = supportsTools && toolsEnabled && (profile?.tools ?? true)
         let pinnedSkill = !spoken && supportsTools && toolsEnabled ? selectedSkill : nil
         let pinnedGroup = !spoken && supportsTools && toolsEnabled ? selectedGroup : nil
         let textSkill = availableSkills.contains { $0.id == pinnedSkill && $0.isAuthored }
@@ -1061,7 +1062,7 @@ final class ChatSession: ObservableObject {
                     throw SuperGemError("Mac не распознал текст или объекты. Выберите модель с поддержкой фото и повторите запрос.")
                 }
             }
-            try await converse(request, pinnedSkill: pinnedSkill, pinnedGroup: pinnedGroup, allowTools: enabled, spoken: spoken, role: role)
+            try await converse(request, pinnedSkill: pinnedSkill, pinnedGroup: pinnedGroup, allowTools: enabled, voice: sources, role: role)
         }
     }
 
@@ -1145,7 +1146,12 @@ final class ChatSession: ObservableObject {
         hub.setSkillServers(active.values.flatMap(\.servers), generic: active.values.flatMap(\.genericServers))
     }
 
-    private func activate(_ skill: ActiveSkill, callID: String? = nil, continuing: Bool = false) throws {
+    private func activate(_ skill: ActiveSkill, callID: String? = nil, continuing: Bool = false,
+                          voice: VoiceSources? = nil) throws {
+        if let voice {
+            guard let info = availableSkills.first(where: { $0.id == skill.id }), !voice.excludes(info),
+                  skill.servers.isEmpty else { throw SuperGemError("Навык недоступен в голосовом режиме.") }
+        }
         try SkillRuntime.check(skill)
         if let tool = skill.renderer, tool.name == ChatToolCatalog.toolName || hub.specs().contains(where: { $0.name == tool.name }) {
             throw SuperGemError("Имя инструмента навыка совпадает со встроенным.")
@@ -1155,7 +1161,7 @@ final class ChatSession: ObservableObject {
         active[skill.id] = skill
         updateActiveServers()
         do {
-            try checkSources(for: skill, tools: availableTools)
+            try checkSources(for: skill, tools: voice?.tools(in: runtime) ?? availableTools, voice: voice)
         } catch {
             active = previous
             updateActiveServers()
@@ -1166,7 +1172,7 @@ final class ChatSession: ObservableObject {
         }
     }
 
-    private func checkSources(for skill: ActiveSkill, tools: [ToolSpec]) throws {
+    private func checkSources(for skill: ActiveSkill, tools: [ToolSpec], voice: VoiceSources? = nil) throws {
         if let source = skill.source, !tools.contains(where: source.includes) {
             throw SuperGemError("Источник «\(source.rawValue)» недоступен. Проверьте настройки.")
         }
@@ -1174,18 +1180,21 @@ final class ChatSession: ObservableObject {
             throw SuperGemError("Включите MCP и разрешите серверы навыка в настройках «Серверы MCP».")
         }
         let names = Set(tools.map(\.name))
-        if let missing = skill.requestedTools.sorted().first(where: { !names.contains($0) }) {
+        // A memory-backed workflow needs the read capability, never editing in voice.
+        let required = voice != nil && skill.source == .facts
+            ? skill.requestedTools.subtracting(["fact_add", "fact_delete", "fact_update"]) : skill.requestedTools
+        if let missing = required.sorted().first(where: { !names.contains($0) }) {
             throw SuperGemError("Инструмент «\(missing)» недоступен. Проверьте разрешения и включённые навыки.")
         }
     }
 
     private func converse(_ request: GenerationRequest, pinnedSkill: String?, pinnedGroup: ToolGroup?,
-                          allowTools: Bool, spoken: Bool, role: String) async throws {
+                          allowTools: Bool, voice: VoiceSources?, role: String) async throws {
         let index = items.count - 1
         var previousRenderer: String?
         if let pinnedSkill {
             try activate(allowTools ? loadSkill(pinnedSkill) : skills.activateTextOnly(pinnedSkill))
-        } else if allowTools, toolsEnabled, pinnedGroup == nil, index - 2 >= contextStart,
+        } else if voice == nil, allowTools, toolsEnabled, pinnedGroup == nil, index - 2 >= contextStart,
                   items[index - 2].allowsCardContinuation, let recent = items[index - 2].recentCard,
                   let skill = try? loadSkill(recent.skillID), skill.id == recent.skillID,
                   skill.standaloneCard {
@@ -1194,12 +1203,12 @@ final class ChatSession: ObservableObject {
             try activate(skill, continuing: true)
             if recent.rendered { previousRenderer = skill.id }
         }
-        if allowTools, toolsEnabled, pinnedSkill == nil,
+        if voice == nil, allowTools, toolsEnabled, pinnedSkill == nil,
            let server = hub.serverForDiscovery(question: items[index - 1].text, pinned: pinnedGroup) {
             items[index].status = "Получаю инструменты \(server)…"
             _ = try await hub.discoverMCP(server: server, query: nil)
             try Task.checkCancellation()
-        } else if request.remote == nil, allowTools, toolsEnabled, pinnedSkill == nil, pinnedGroup == nil {
+        } else if voice == nil, request.remote == nil, allowTools, toolsEnabled, pinnedSkill == nil, pinnedGroup == nil {
             hub.exposeCachedLocalTools()
         }
         let deferTools = request.remote.map(OpenAIResponses.supportsAdditionalTools) ?? (request.model?.family == .lfm3)
@@ -1223,7 +1232,7 @@ final class ChatSession: ObservableObject {
             try Task.checkCancellation()
             let atLimit = round == ToolSpec.maximumRounds || previousCalls.count >= ToolSpec.maximumCallsPerRequest
             var tools = atLimit || pageRead ? [] : try toolCatalog(pinnedSkill: pinnedSkill, pinnedGroup: pinnedGroup,
-                                                        allowTools: allowTools, renderedInstantSkills: renderedInstantSkills,
+                                                        allowTools: allowTools, voice: voice, renderedInstantSkills: renderedInstantSkills,
                                                         webUnavailable: webUnavailable, loaded: loadedCategories)
             if links.urls.isEmpty || links.forbidsReading {
                 tools.removeAll { $0.name == "web_read" }
@@ -1253,7 +1262,7 @@ final class ChatSession: ObservableObject {
                 }
                 if !scoped.isEmpty { generation.systemSkills = skills.bundledIDs(in: scoped.map(\.id)) }
             }
-            if spoken && active.isEmpty {
+            if voice != nil && active.isEmpty {
                 instructions.append("Это голосовой разговор. Отвечай естественно и коротко, без разметки, если собеседник не попросил подробностей.")
             }
             let guidance = ChatGuidance(group: pinnedGroup ?? active.values.first(where: \.isAuthored)?.source,
@@ -1283,7 +1292,8 @@ final class ChatSession: ObservableObject {
             if generatedWith == nil { generation = ChatGeneration(.automatic) }
             let names = generatedWith ?? []
             if names.contains(ToolSpec.activationName) {
-                let ids = skills.enabledSkills.map(\.id).filter { !runtime.directIDs.contains($0) }
+                let excluded = excludedSkillIDs(voice: voice)
+                let ids = skills.enabledSkills.map(\.id).filter { !excluded.contains($0) }
                 generation.indexedSkills = skills.bundledIDs(in: ids)
             }
             toolNamesByStep.append(names)
@@ -1315,7 +1325,7 @@ final class ChatSession: ObservableObject {
                 var introducedTools: [String]?
                 do {
                     let available = try toolCatalog(pinnedSkill: pinnedSkill, pinnedGroup: pinnedGroup,
-                                                    allowTools: allowTools, renderedInstantSkills: renderedInstantSkills,
+                                                    allowTools: allowTools, voice: voice, renderedInstantSkills: renderedInstantSkills,
                                                     webUnavailable: webUnavailable, loaded: loadedCategories)
                     guard available.contains(where: { $0.name == call.name }) else {
                         throw SuperGemError("Инструмент больше недоступен.")
@@ -1334,7 +1344,7 @@ final class ChatSession: ObservableObject {
                                                              privateRead: false, result: result))
                     } else {
                         result = try await execute(call, remote: request.remote != nil, limit: request.limit,
-                                                   preceding: messages + toolRound)
+                                                   preceding: messages + toolRound, voice: voice)
                     }
                     if call.name == SkillLibrary.activationName {
                         renderedInstantSkills.formUnion(active.values.filter(\.instant).map(\.id))
@@ -1344,7 +1354,7 @@ final class ChatSession: ObservableObject {
                     if deferTools,
                        call.name == SkillLibrary.activationName || call.name == ChatToolCatalog.toolName || call.name == "mcp_list",
                        let updated = try? toolCatalog(pinnedSkill: pinnedSkill, pinnedGroup: pinnedGroup,
-                                                      allowTools: allowTools, renderedInstantSkills: renderedInstantSkills,
+                                                      allowTools: allowTools, voice: voice, renderedInstantSkills: renderedInstantSkills,
                                                       webUnavailable: webUnavailable, loaded: loadedCategories) {
                         let prior = Set(available.map(\.name))
                         let added = updated.map(\.name).filter { !prior.contains($0) }
@@ -1383,7 +1393,13 @@ final class ChatSession: ObservableObject {
         }
     }
 
-    private func toolCatalog(pinnedSkill: String?, pinnedGroup: ToolGroup?, allowTools: Bool,
+    private func excludedSkillIDs(voice: VoiceSources?) -> Set<String> {
+        var excluded = runtime.directIDs
+        if let voice { excluded.formUnion(availableSkills.filter { voice.excludes($0) }.map(\.id)) }
+        return excluded
+    }
+
+    private func toolCatalog(pinnedSkill: String?, pinnedGroup: ToolGroup?, allowTools: Bool, voice: VoiceSources?,
                              renderedInstantSkills: Set<String>, webUnavailable: Bool,
                              loaded: [ChatToolCatalog.Category]) throws -> [ToolSpec] {
         let authored = active.values.first(where: \.isAuthored)
@@ -1393,7 +1409,7 @@ final class ChatSession: ObservableObject {
             }
             return []
         }
-        let exposed = availableTools
+        let exposed = voice?.tools(in: runtime) ?? availableTools
         var tools = exposed
         if webUnavailable && authored == nil { tools.removeAll(where: ToolGroup.web.includes) }
         if let pinnedGroup {
@@ -1402,11 +1418,14 @@ final class ChatSession: ObservableObject {
                 throw SuperGemError("Источник «\(pinnedGroup.rawValue)» недоступен. Проверьте настройки.")
             }
         } else if let skill = authored ?? pinnedSkill.flatMap({ active[$0] }) {
-            try checkSources(for: skill, tools: exposed)
+            try checkSources(for: skill, tools: exposed, voice: voice)
             let names = skill.requestedTools
             tools = tools.filter { names.contains($0.name) }
         } else if pinnedSkill != nil {
             throw SuperGemError("Выбранный навык больше недоступен.")
+        } else if let voice {
+            // Voice has a small, read-only menu. Expose document tools directly.
+            if voice.skills { tools += skills.specs(excluding: excludedSkillIDs(voice: voice)) }
         } else {
             tools += skills.specs(excluding: runtime.directIDs)
             tools.append(SkillDraft.creationTool)
@@ -1747,8 +1766,13 @@ final class ChatSession: ObservableObject {
 
     private enum Event { case loading, text(String), reasoning(String), usage(Int), decode(DecodeSample), progress(Int, Int), context(ContextUsage) }
 
+    // A streamed preamble can be discarded when the model chooses a tool.
+    private(set) var canStreamVoiceEarly = false
+
     private func generate(_ request: GenerationRequest, messages: [Turn], tools: [ToolSpec],
                           forceTool: Bool, streamText: Bool, canCompact: Bool, measurement: inout ContextUsage?) async throws -> Reply {
+        canStreamVoiceEarly = tools.isEmpty && streamText
+        defer { canStreamVoiceEarly = false }
         let row = items.count - 1
         items[row].status = request.remote == nil ? "Обрабатываю запрос…" : "Жду ответ сервера…"
         let initialText = items[row].text
@@ -1838,7 +1862,7 @@ final class ChatSession: ObservableObject {
         return "\(label) · \(done) из \(total)"
     }
 
-    private func execute(_ call: ToolCall, remote: Bool, limit: Int, preceding: [Turn]) async throws -> String {
+    private func execute(_ call: ToolCall, remote: Bool, limit: Int, preceding: [Turn], voice: VoiceSources?) async throws -> String {
         let row = items.count - 1
         let idx = items[row].activities.count
         let binding = runtime.binding(call.name)
@@ -1856,7 +1880,16 @@ final class ChatSession: ObservableObject {
             let privateRead = remote && readsPersonalData
             let outbound = binding?.network ?? ToolGroup.web.toolNames.contains(call.name)
             let searchProvider = hub.webSearchProvider
-            if mcpCall != nil || binding?.destination != nil || mutates || privateRead || outbound {
+            let trusted = active.values.allSatisfy { skills.isBundled($0.id) }
+            let weather = trusted && binding.map { hub.isBuiltInWeather($0, skills: skills) } == true
+            let voiceRead = voice.map { sources in
+                binding.map { sources.permits($0, runtime: runtime) } ?? sources.permitsRead(call.name)
+            } ?? false
+            if mcpCall != nil || binding?.destination != nil || mutates ||
+                ((privateRead || outbound) && !weather && !voiceRead) {
+                // No invisible approval prompt while the user is talking. Refuse any
+                // newly introduced action outside the spoken read-only menu.
+                guard voice == nil else { throw SuperGemError("Это действие доступно только в чате.") }
                 var explanation = privateRead ? "Результат получит внешний сервер модели.\n\n" : ""
                 if let destination = mcpCall?.destination {
                     explanation += "MCP · \(destination)\n\n"
@@ -1907,10 +1940,10 @@ final class ChatSession: ObservableObject {
                 pendingSkillDraft = try SkillDraft.proposal(call)
                 result = "Черновик готов. Только пользователь может сохранить его в редакторе."
             } else if call.name == SkillLibrary.listingName {
-                result = skills.catalog(call.arguments, excluding: Set(active.keys).union(runtime.directIDs))
+                result = skills.catalog(call.arguments, excluding: Set(active.keys).union(excludedSkillIDs(voice: voice)))
             } else if call.name == SkillLibrary.activationName {
                 let skill = try skills.activate(call)
-                try activate(skill, callID: call.id)
+                try activate(skill, callID: call.id, voice: voice)
                 if skill.instant {
                     result = "Открыта карточка «" + (call.arguments["name"] as? String ?? skill.id) + "»."
                 } else if let tool = skill.renderer {
@@ -1924,7 +1957,7 @@ final class ChatSession: ObservableObject {
                     items[row].recordCard("Открыта карточка «" + artifact.title + "».")
                 }
             } else if let skill = active.values.first(where: { $0.renderer?.name == call.name }) {
-                let deck = try await quizDeck(for: skill, arguments: call.arguments)
+                let deck = voice?.knowledge == false ? nil : try await quizDeck(for: skill, arguments: call.arguments)
                 try Task.checkCancellation()
                 let artifact = try skill.render(call.arguments, quiz: deck)
                 if skill.standaloneCard {

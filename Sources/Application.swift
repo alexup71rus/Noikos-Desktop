@@ -172,8 +172,11 @@ final class ApplicationController: NSObject, NSApplicationDelegate, ObservableOb
             }.store(in: &panelObservers)
         chat.$busy.removeDuplicates().dropFirst().filter { !$0 }.receive(on: DispatchQueue.main)
             .sink { [weak self, weak chat] _ in
-                if self?.dialogue.active == false, chat?.items.last?.problem == nil { self?.companion.react() }
+                if self?.dialogue.active == false, let last = chat?.items.last, !last.user,
+                   last.problem == nil, last.interruption == nil { self?.companion.react(to: .happy) }
             }.store(in: &panelObservers)
+        dialogue.replyCompleted.sink { [weak self] in self?.companion.react(to: .happy) }
+            .store(in: &panelObservers)
         let voiceStatus = dialogue.$stage.combineLatest(dialogue.$shortcutError)
         chat.$busy.combineLatest(chat.$approval, voiceStatus, voice.$listening)
             .receive(on: DispatchQueue.main)
@@ -360,31 +363,31 @@ final class ApplicationController: NSObject, NSApplicationDelegate, ObservableOb
         updateDock()
         if window.isMiniaturized { window.deminiaturize(nil) }
         window.makeKeyAndOrderFront(nil)
-        attachSettings()
+        updateSettingsLevel()
         var top = window
         while let sheet = top.attachedSheet { top = sheet }
         if top !== window { top.makeKeyAndOrderFront(nil) }
         NSApp.activate()
     }
 
-    private func attachSettings() {
-        guard let main = chatWindow, let settings = settingsWindow, settings.parent == nil,
-              desktopWindows.contains(main), desktopWindows.contains(settings),
-              !main.isMiniaturized, !settings.isMiniaturized else { return }
-        main.addChildWindow(settings, ordered: .above)
+    // Attaching Settings as a child makes AppKit drag both windows synchronously.
+    // Elevate it only inside the active app, leaving sheets of the chat accessible.
+    private func updateSettingsLevel() {
+        guard let settingsWindow else { return }
+        let aboveChat = NSApp.isActive && chatWindow?.isVisible == true && chatWindow?.attachedSheet == nil
+        let level = aboveChat ? NSWindow.Level(rawValue: NSWindow.Level.normal.rawValue + 1) : .normal
+        if settingsWindow.level != level { settingsWindow.level = level }
     }
 
-    private func detachSettings() {
-        guard let settings = settingsWindow else { return }
-        settings.parent?.removeChildWindow(settings)
+    func applicationDidBecomeActive(_ notification: Notification) { updateSettingsLevel() }
+    func applicationWillResignActive(_ notification: Notification) { settingsWindow?.level = .normal }
+    func windowDidDeminiaturize(_ notification: Notification) { updateSettingsLevel() }
+
+    func windowWillBeginSheet(_ notification: Notification) {
+        if notification.object as? NSWindow === chatWindow { settingsWindow?.level = .normal }
     }
 
-    func windowWillMiniaturize(_ notification: Notification) {
-        guard let window = notification.object as? NSWindow else { return }
-        if window === chatWindow || window === settingsWindow { detachSettings() }
-    }
-
-    func windowDidDeminiaturize(_ notification: Notification) { attachSettings() }
+    func windowDidEndSheet(_ notification: Notification) { updateSettingsLevel() }
 
     private func updateDock() {
         guard !closing, NSApp.delegate === self else { return }
@@ -401,8 +404,10 @@ final class ApplicationController: NSObject, NSApplicationDelegate, ObservableOb
     func windowWillClose(_ notification: Notification) {
         guard let window = notification.object as? NSWindow else { return }
         voicePointer.cancelIfTracking(window: window, dialogue: dialogue)
-        if window === chatWindow || window === settingsWindow { detachSettings() }
-        if window === chatWindow { voice.stop() }
+        if window === chatWindow {
+            settingsWindow?.level = .normal
+            voice.stop()
+        }
         if window === settingsWindow { dialogue.stopPreview() }
         if let index = desktopWindows.firstIndex(of: window) {
             desktopWindows.remove(at: index)

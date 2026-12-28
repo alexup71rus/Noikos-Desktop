@@ -9,13 +9,14 @@
 		"DisplayInfo": "Arch Chan Model0.cdi3.json",
 		"Expressions": [
 			{
-				"Name": "Mouse.exp3.json",
+				"Name": "Рука с мышью",
 				"File": "Mouse.exp3.json"
 			}
 		],
 		"Motions": {
 			"Hello": [
 				{
+					"Name": "Приветствие",
 					"File": "Hello.motion3.json"
 				}
 			]
@@ -26,6 +27,11 @@
 			"Target": "Parameter",
 			"Name": "EyeBlink",
 			"Ids": []
+		},
+		{
+			"Target": "Parameter",
+			"Name": "Discrete",
+			"Ids": ["MouseToggle"]
 		}
 	],
 	"HitAreas": []

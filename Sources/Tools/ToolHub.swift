@@ -211,6 +211,13 @@ final class ToolHub: ObservableObject {
         mcpEnabled = defaults.object(forKey: "tools.mcp.enabled") as? Bool ?? true
     }
 
+    func isBuiltInWeather(_ binding: SkillBinding, skills: SkillLibrary) -> Bool {
+        let weather = WeatherSkillTool.definition
+        return binding.owner == weather.owner && binding.spec.name == weather.spec.name &&
+            binding.declaration.native && binding.declaration.server == nil && binding.declaration.remoteName == nil &&
+            skills.isBundled(binding.owner)
+    }
+
     func specs() -> [ToolSpec] {
         var tools: [ToolSpec] = []
         if webEnabled {

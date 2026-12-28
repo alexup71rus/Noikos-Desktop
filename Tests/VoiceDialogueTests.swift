@@ -79,6 +79,10 @@ private final class FakeLiveSession: LiveConversation {
 
 private actor DelayedVoiceEngine: ChatInference {
     var waiting = true
+    let finalText: String
+    init(finalText: String = "Первая фраза. Вторая фраза.") {
+        self.finalText = finalText
+    }
     func releaseReply() { waiting = false }
     func unload() {}
     func generate(file: URL, family: ModelFamily, messages: [Turn], tools: [ToolSpec], thinking: Bool,
@@ -88,7 +92,7 @@ private actor DelayedVoiceEngine: ChatInference {
         onText("Первая фраза. Вт")
         while waiting { try await Task.sleep(for: .milliseconds(10)) }
         onText("орая фраза.")
-        return Reply(text: "Первая фраза. Вторая фраза.")
+        return Reply(text: finalText)
     }
 }
 
@@ -223,6 +227,87 @@ final class VoiceDialogueTests: XCTestCase {
             XCTAssertTrue(ws.chat.settings.thinking)
             XCTAssertEqual(ws.chat.items.last?.text, "Первая фраза. Вторая фраза.")
         }
+    }
+
+    func testFastSpeechPlaysTheFinalReplyIfTheStreamedSentenceWasRewritten() async throws {
+        let fixture = try ChatFixture()
+        defer { fixture.close() }
+        try await fixture.withModel()
+        let final = "Итоговый ответ. Вторая фраза."
+        let engine = DelayedVoiceEngine(finalText: final)
+        let workspace = fixture.workspace(engine)
+        let microphone = TestMicrophone(), speaker = TestSpeaker()
+        speaker.hold = true
+        let call = VoiceDialogue(input: microphone, output: speaker, defaults: fixture.defaults)
+        defer { call.end() }
+        call.fastReplies = true
+        call.begin(in: workspace)
+        try await fixture.wait { microphone.recording }
+        microphone.events[0](.final("Тест"))
+        try await fixture.wait { speaker.replies == ["Первая фраза."] }
+        await engine.releaseReply()
+        try await fixture.wait { !workspace.chat.busy }
+        speaker.hold = false
+        try await fixture.wait { microphone.events.count == 2 }
+        XCTAssertEqual(speaker.replies, ["Первая фраза.", final])
+    }
+
+    func testVoiceSearchSpeaksTheFinalReplyWithAndWithoutFastReplies() async throws {
+        for fastReplies in [true, false] {
+            let query = "цвет указателей на тропе"
+            let final = "Следуйте синим указателям. Маршрут отмечен на карте."
+            var searches: [String] = []
+            let fixture = try ChatFixture(webSearch: { query, provider, _ in
+                searches.append(query)
+                return try toolJSON(["provider": provider.rawValue, "results": [
+                    ["url": "https://example.invalid/trail", "title": "Карта тропы", "snippet": "Синие указатели"]
+                ]])
+            })
+            defer { fixture.close() }
+            try await fixture.withModel()
+            fixture.hub.webEnabled = true
+            let workspace = fixture.workspace(ScriptedEngine([
+                { _, tools in
+                    XCTAssertEqual(tools.map(\.name), ["web_search"])
+                    return Reply(text: "Это популярная тропа. На маршруте есть указатели.",
+                                 calls: [.init(name: "web_search", arguments: ["query": query])])
+                },
+                { messages, _ in
+                    let evidence = try XCTUnwrap(messages.last { $0.role == "tool" })
+                    XCTAssertTrue(evidence.text.contains("Синие указатели"))
+                    return Reply(text: final)
+                }
+            ]))
+            let microphone = TestMicrophone(), speaker = TestSpeaker()
+            let call = VoiceDialogue(input: microphone, output: speaker, defaults: fixture.defaults)
+            defer { call.end() }
+            call.fastReplies = fastReplies
+            call.begin(in: workspace)
+            try await fixture.wait { microphone.recording }
+            microphone.events[0](.final(query))
+            try await fixture.wait { workspace.chat.approval != nil || microphone.events.count == 2 }
+            XCTAssertNil(workspace.chat.approval)
+            XCTAssertEqual(searches, [query])
+            XCTAssertEqual(speaker.replies, [final], "fastReplies = \(fastReplies)")
+            XCTAssertEqual(workspace.chat.items.last?.text, final)
+            XCTAssertEqual(call.stage, .listening)
+        }
+    }
+
+    func testVoiceSourcePreferencesRoundTrip() throws {
+        let fixture = try ChatFixture()
+        defer { fixture.close() }
+        let call = VoiceDialogue(input: TestMicrophone(), output: TestSpeaker(), defaults: fixture.defaults)
+        XCTAssertEqual(call.sources, VoiceSources())
+        call.sources.web = false
+        call.sources.knowledge = false
+        call.sources.memory = true
+        call.sources.documents = true
+        call.sources.skills = true
+        call.sources.weather = false
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: fixture.identity))
+        let reopened = VoiceDialogue(input: TestMicrophone(), output: TestSpeaker(), defaults: defaults)
+        XCTAssertEqual(reopened.sources, call.sources)
     }
 
     func testInterruptWhileGeneratingResumesVoiceWithoutOpeningAnotherChat() async throws {
@@ -413,7 +498,9 @@ final class VoiceDialogueTests: XCTestCase {
         let mic = TestMicrophone(), output = TestSpeaker(), live = FakeLiveSession()
         let call = VoiceDialogue(input: mic, output: output, defaults: data.defaults, live: live)
         call.usesGPTLive = true
+        call.sources.web = false
         call.microphoneUID = "builtin-test"
+        call.liveLanguage = "ru"
         call.liveVoice = "pearl"
         call.begin(in: workspace)
         try await data.wait { call.stage == .listening && live.started }

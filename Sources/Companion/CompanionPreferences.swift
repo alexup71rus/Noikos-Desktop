@@ -7,6 +7,7 @@ struct CompanionPreferences: View {
     @ObservedObject var companion: DesktopCompanion
     @State private var help = false
     @State private var gallery = false
+    @State private var animations = false
     @State private var dropping = false
 
     var body: some View {
@@ -48,11 +49,15 @@ struct CompanionPreferences: View {
                         .accessibilityIdentifier("SelectCompanion")
                         .lineLimit(1)
                         .frame(maxWidth: 250, alignment: .leading)
-                        Button("Библиотека моделей…") {
-                            companion.refreshModels()
-                            gallery = true
+                        HStack(spacing: 8) {
+                            Button("Библиотека моделей…") {
+                                companion.refreshModels()
+                                gallery = true
+                            }
+                            .accessibilityIdentifier("CompanionModelLibrary")
+                            Button("Анимации…", systemImage: "play.circle") { animations = true }
+                                .accessibilityIdentifier("CompanionAnimations")
                         }
-                        .accessibilityIdentifier("CompanionModelLibrary")
                         HStack(spacing: 8) {
                             Button("Открыть свою модель…") { filePanel.chooseCompanion(companion.select) }
                             Button { help.toggle() } label: { Image(systemName: "questionmark.circle") }
@@ -146,13 +151,17 @@ struct CompanionPreferences: View {
                 }
             } footer: {
                 Text(companion.clickThrough ? "Выключите пропуск кликов, чтобы переместить персонажа." :
-                     "Персонажа можно перетащить за край экрана. Нажмите на него, чтобы открыть чат, или вызовите меню правой кнопкой.")
+                     "Клик запускает анимацию. Для чата и других действий нажмите правой кнопкой. Персонажа можно перетащить за край экрана.")
             }
         }
         .formStyle(.grouped)
         .background(filePanel)
         .sheet(isPresented: $gallery) {
             CompanionModelGallery(companion: companion)
+        }
+        .sheet(isPresented: $animations) {
+            CompanionMotionBrowser(companion: companion, modelID: companion.selection)
+                .frame(height: 508)
         }
         .onAppear {
             companion.refreshModels()

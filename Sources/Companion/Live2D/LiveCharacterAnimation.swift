@@ -6,9 +6,9 @@ struct LiveCharacterAnimation {
     private let physics: PuppetPhysics?
     private var time = 0.0
     private var idleProgress: Double?
-    private var idleIndex = 0
-    private var idleTime = 0.0
-    private var gestures: [CompanionPhase: MotionPlayback] = [:]
+    private var idleMotion = LiveEventTrack<MotionClip>()
+    private var eventMotion = LiveEventTrack<MotionClip>()
+    private var eventExpression = LiveEventTrack<ExpressionClip>()
     private var attention: Float = 0
     private var emphasis: Float = 0
     private var speakingTime = 0.0
@@ -17,6 +17,10 @@ struct LiveCharacterAnimation {
     private var mouth: Float = 0
     private var lipSyncWeight: Float = 0
     private var physicsWasActive = false
+    private var lastPreview: [String: Float]?
+    private var previewOrigin: [String: Float]?
+    private var previewStart: TimeInterval?
+    private var transition = 0.0
 
     init(character: LiveCharacter) {
         self.character = character
@@ -25,20 +29,22 @@ struct LiveCharacterAnimation {
 
     mutating func parameters(delta: Double, phase: CompanionPhase, level: Double,
                              cursor: SIMD2<Float>, reduceMotion: Bool, animateIdle: Bool = true,
-                             physicsStrength: Float = 1) -> [String: Float] {
+                             physicsStrength: Float = 1, preview: CompanionPlayback? = nil,
+                             eventRevision: UInt64 = 0, event: CompanionEvent? = nil) -> [String: Float] {
+        let event = event ?? CompanionEvent(phase)
         let step = min(0.085, max(0, delta.isFinite ? delta : 0))
         time += step
         let idleTarget = animateIdle ? 1.0 : 0.0
         let previousIdle = idleProgress ?? idleTarget
-        let nextIdle = animateIdle ? min(1, previousIdle + step / MotionPlayback.fade)
-                                   : max(0, previousIdle - step / MotionPlayback.fade)
+        let nextIdle = animateIdle ? min(1, previousIdle + step / liveEventFade)
+                                   : max(0, previousIdle - step / liveEventFade)
         idleProgress = nextIdle
         let target = SIMD3<Float>(phase == .listening ? 1 : 0, phase == .thinking ? 1 : 0, phase == .happy ? 1 : 0)
         let response = Float(1 - exp(-step * 9))
         weights += (target - weights) * response
         attention += ((phase == .attention ? 1 : 0) - attention) * response
         gaze += ((reduceMotion ? .zero : cursor) - gaze) * Float(1 - exp(-step * 8))
-        let speaking = phase == .speaking
+        let speaking = event == .speaking || phase == .speaking
         let amplitude = speaking && level.isFinite ? Float(min(1, max(0, level))) : 0
         // The jaw follows syllables, while the head follows much slower phrase accents.
         mouth += (amplitude - mouth) * Float(1 - exp(-step * (amplitude > mouth ? 21 : 16)))
@@ -51,20 +57,14 @@ struct LiveCharacterAnimation {
         let rig = character.rig
         var pose = rig.defaults
         let ambient = reduceMotion ? 0 : poseEase(nextIdle)
-        if ambient > 0, let idle = character.motions[.idle], !idle.isEmpty {
-            idleTime += step
-            if idleTime >= idle[idleIndex].duration {
-                idleTime.formTruncatingRemainder(dividingBy: idle[idleIndex].duration)
-                idleIndex = (idleIndex + 1) % idle.count
-            }
-            let clip = idle[idleIndex]
-            if idle.count == 1 {
-                clip.apply(at: idleTime, weight: ambient, looping: true, to: &pose)
-            } else {
-                // Both sides of a change of idle variant fade through the same neutral pose.
-                let fade = min(0.35, clip.duration / 2)
-                let edge = min(idleTime, clip.duration - idleTime)
-                clip.apply(at: idleTime, weight: ambient * poseEase(edge / fade), to: &pose)
+        if reduceMotion {
+            idleMotion.clear()
+        } else if ambient > 0 {
+            let choices = event == .idle || character.idleMotionIsAmbient ? character.motionChoices(for: .idle) : nil
+            let single = choices?.clips.count == 1
+            idleMotion.apply(choices, event: .idle, step: step, cycle: single ? nil : { $0.duration }, to: &pose) {
+                clip, elapsed, pose in
+                clip.apply(at: elapsed, weight: ambient, looping: single, to: &pose)
             }
         }
         func offset(_ id: String, _ amount: Float) {
@@ -102,23 +102,32 @@ struct LiveCharacterAnimation {
         offset("ParamEyeRSmile", 0.85 * happy)
         offset("ParamCheek", 0.55 * happy)
 
-        if happy > 0.001, let expression = character.happyExpression {
-            var expressionPose = pose
-            expression.apply(to: &expressionPose)
-            for (id, value) in expressionPose {
-                guard let baseline = pose[id] else { continue }
-                pose[id] = baseline + (value - baseline) * happy
+        let oneShot = event == .happy || event == .click
+        let expressions = event == .idle && !animateIdle ? nil : character.expressionChoices(for: event)
+        eventExpression.apply(expressions, event: event, activation: eventRevision, step: step, to: &pose) {
+            clip, elapsed, target in
+            let fadeOut = LiveCharacter.reactionExpressionDuration - elapsed
+            guard !oneShot || fadeOut > 0 else { return }
+            if oneShot && fadeOut < liveEventFade {
+                let base = target
+                clip.apply(to: &target)
+                for (id, value) in base {
+                    target[id] = value + (target[id, default: value] - value) * poseEase(fadeOut / liveEventFade)
+                }
+            } else {
+                clip.apply(to: &target)
             }
         }
         if reduceMotion {
-            gestures.removeAll(keepingCapacity: true)
+            eventMotion.clear()
         } else {
-            // Fixed layer order keeps cross-fades deterministic even when speech interrupts a gesture.
-            for action: CompanionPhase in [.happy, .attention, .thinking, .listening, .speaking] {
-                guard let choices = character.motions[action], !choices.isEmpty,
-                      phase == action || gestures[action]?.playing == true else { continue }
-                gestures[action, default: MotionPlayback()].apply(choices, step: step, active: phase == action,
-                                                                  once: action == .happy, to: &pose)
+            let choices = event == .idle ? nil : character.motionChoices(for: event)
+            eventMotion.apply(choices, event: event, activation: eventRevision, step: step, to: &pose) {
+                clip, elapsed, target in
+                let looping = !oneShot && clip.loops
+                let fade = min(liveEventFade, clip.duration / 2)
+                let weight: Float = looping ? 1 : poseEase((clip.duration - elapsed) / fade)
+                clip.apply(at: elapsed, weight: weight, looping: looping, to: &target)
             }
         }
         let lids = (1 - 0.22 * thinking - 0.30 * happy) * (1 - ambient * (1 - Self.blink(at: time)))
@@ -135,6 +144,9 @@ struct LiveCharacterAnimation {
                 pose[id] = authored + (neutral + opening - authored) * lipSyncWeight
             }
         }
+        if preview != nil || lastPreview != nil {
+            applyPreview(preview, delta: step, to: &pose)
+        }
         if let physics {
             let active = !reduceMotion && physicsStrength.isFinite && physicsStrength > 0
             if active {
@@ -144,7 +156,41 @@ struct LiveCharacterAnimation {
             }
             physicsWasActive = active
         }
+        // Alternative parts such as hands must switch together, even across a cross-fade.
+        for id in character.discreteIDs {
+            guard let value = pose[id], let range = rig.ranges[id] else { continue }
+            pose[id] = value < (range.lowerBound + range.upperBound) / 2 ? range.lowerBound : range.upperBound
+        }
         return pose
+    }
+
+    // A selected clip plays once, independently of the automatic motion cycle.
+    // Keep the last visible pose when a second selection interrupts the first.
+    private mutating func applyPreview(_ preview: CompanionPlayback?, delta: Double, to pose: inout [String: Float]) {
+        if previewStart != preview?.start {
+            previewStart = preview?.start
+            previewOrigin = lastPreview ?? character.rig.defaults
+            transition = 0
+        }
+        switch preview?.content {
+        case .motion(let clip):
+            pose = character.rig.defaults
+            clip.apply(at: preview?.elapsed ?? 0, weight: 1, to: &pose)
+        case .expression(let clip):
+            pose = character.rig.defaults
+            clip.apply(to: &pose)
+        default: break
+        }
+        if let origin = previewOrigin {
+            transition += delta
+            let weight = poseEase(transition / min(0.16, (preview?.duration ?? 1) / 3))
+            for (id, value) in origin {
+                guard let target = pose[id] else { continue }
+                pose[id] = value + (target - value) * weight
+            }
+            if weight >= 1 { previewOrigin = nil }
+        }
+        lastPreview = preview != nil || previewOrigin != nil ? pose : nil
     }
 
     private static let blinkTimes = [2.4, 5.2, 8.7, 9.0, 13.4, 17.1, 21.3, 25.9]
@@ -158,34 +204,93 @@ struct LiveCharacterAnimation {
     }
 }
 
-private struct MotionPlayback {
-    static let fade = 0.18
+private let liveEventFade = 0.18
+
+private struct LiveEventTrack<Clip> {
+    private struct Request: Equatable {
+        let event: CompanionEvent
+        let activation: UInt64
+        let choices: UUID?
+    }
+
+    private struct History {
+        let revision: UUID
+        var variation = CompanionVariation()
+    }
+
+    private var request: Request?
+    private var history: [CompanionEvent: History] = [:]
+    private var selected: Clip?
     private var elapsed = 0.0
-    private var progress = 0.0
+    private var transition = liveEventFade
+    private var offsets: [String: Float] = [:]
+    private var transitionOrigin: [String: Float] = [:]
 
-    private var index = 0
-    private(set) var playing = false
+    mutating func clear() {
+        request = nil
+        selected = nil
+        offsets.removeAll(keepingCapacity: true)
+        transitionOrigin.removeAll(keepingCapacity: true)
+    }
 
-    mutating func apply(_ choices: [MotionClip], step: Double, active: Bool, once: Bool,
-                        to pose: inout [String: Float]) {
-        let clip = choices[index]
-        let looping = !once && clip.loops
-        let fade = min(Self.fade, clip.duration / 2)
-        if active {
-            playing = true
-            elapsed += step
-            progress = min(1, progress + step / fade)
-        } else {
-            progress = max(0, progress - step / fade)
-            if progress == 0 || (!looping && elapsed >= clip.duration) {
-                playing = false
-                elapsed = 0
-                progress = 0
-                index = (index + 1) % choices.count
-                return
+    mutating func apply(_ choices: LiveAnimationChoices<Clip>?, event: CompanionEvent, activation: UInt64 = 0,
+                        step: Double, cycle: ((Clip) -> TimeInterval)? = nil, to pose: inout [String: Float],
+                        sample: (Clip, TimeInterval, inout [String: Float]) -> Void) {
+        let next = Request(event: event, activation: activation, choices: choices?.revision)
+        let cycleEnded = selected.map { clip in cycle.map { elapsed >= $0(clip) } ?? false } ?? false
+        if request != next || cycleEnded {
+            request = next
+            transition = 0
+            transitionOrigin = offsets
+            elapsed = 0
+            selected = nil
+            if let choices {
+                var previous = history[event] ?? History(revision: choices.revision)
+                if previous.revision != choices.revision { previous = History(revision: choices.revision) }
+                selected = choices.clips[previous.variation.next(count: choices.clips.count)]
+                history[event] = previous
             }
         }
-        let ending = looping ? 1 : poseEase((clip.duration - elapsed) / fade)
-        clip.apply(at: elapsed, weight: poseEase(progress) * ending, looping: looping, to: &pose)
+        guard selected != nil || !transitionOrigin.isEmpty else { return }
+        elapsed += step
+        transition += step
+        let weight = poseEase(transition / liveEventFade)
+        var target = pose
+        if let selected { sample(selected, elapsed, &target) }
+        offsets.removeAll(keepingCapacity: true)
+        for (id, baseline) in pose {
+            let from = transitionOrigin[id, default: 0]
+            let to = target[id, default: baseline] - baseline
+            let offset = from + (to - from) * weight
+            if offset != 0 { offsets[id] = offset }
+        }
+        if weight >= 1 { transitionOrigin.removeAll(keepingCapacity: true) }
+        for (id, offset) in offsets { pose[id, default: 0] += offset }
+    }
+}
+
+extension LiveCharacter {
+    func canAnimate(_ phase: CompanionPhase) -> Bool {
+        let parameters: [String]
+        switch phase {
+        case .ready: return false
+        case .idle:
+            if !blinkIDs.isEmpty { return true }
+            parameters = ["ParamBreath", "ParamAngleX", "ParamAngleY", "ParamAngleZ", "ParamBodyAngleX", "ParamBodyAngleZ", "ParamEyeBallX"]
+        case .speaking:
+            if !lipSyncIDs.isEmpty { return true }
+            parameters = ["ParamAngleY", "ParamAngleZ", "ParamBodyAngleX", "ParamBodyAngleY", "ParamBrowLY", "ParamBrowRY"]
+        case .listening:
+            parameters = ["ParamAngleY", "ParamAngleZ", "ParamBodyAngleZ", "ParamEyeBallY", "ParamBrowLY", "ParamBrowRY"]
+        case .thinking:
+            if !blinkIDs.isEmpty { return true }
+            parameters = ["ParamAngleX", "ParamAngleY", "ParamAngleZ", "ParamEyeBallX", "ParamEyeBallY", "ParamBrowLY", "ParamBrowRY"]
+        case .attention:
+            parameters = ["ParamAngleX", "ParamAngleY", "ParamAngleZ", "ParamBrowLY", "ParamBrowRY"]
+        case .happy:
+            if !blinkIDs.isEmpty { return true }
+            parameters = ["ParamAngleZ", "ParamMouthForm", "ParamEyeLSmile", "ParamEyeRSmile", "ParamCheek"]
+        }
+        return parameters.contains { rig.defaults[$0] != nil }
     }
 }
