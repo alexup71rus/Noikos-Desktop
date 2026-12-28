@@ -6,6 +6,7 @@ struct Conversation: Identifiable, Codable, Equatable {
     var title: String
     var modified: Date
     var roleID: String?
+    var customTitle: Bool?
 }
 
 @MainActor
@@ -40,13 +41,14 @@ final class DesktopWorkspace: ObservableObject {
     @Published private(set) var switching = false
     @Published private(set) var reading = false
     @Published private(set) var generating = false
+    @Published private(set) var changingMessage = false
     @Published var focus = 0
     @Published var sidebarVisible = true {
         didSet { defaults.set(sidebarVisible, forKey: "sidebar.visible") }
     }
     @Published var message: String?
     var chat: ChatSession { tab.chat }
-    var blocked: Bool { switching || generating || reading || chat.skillDraft != nil || chat.localGenerationActive }
+    var blocked: Bool { switching || changingMessage || generating || reading || chat.skillDraft != nil || chat.localGenerationActive }
 
     init(models: ModelCatalog, skills: SkillLibrary, hub: ToolHub, engine: any ChatInference = LocalEngine(),
          directory: URL = DesktopPaths.root.appending(path: "Conversations"),
@@ -130,13 +132,46 @@ final class DesktopWorkspace: ObservableObject {
         chat.$busy.removeDuplicates().sink { [weak self] busy in
             guard let self else { return }
             self.generating = busy
-            guard busy, let first = self.chat.items.first else { return }
+            guard busy, !self.chat.items.isEmpty else { return }
             if self.roles.selection == nil { self.roles.select(self.roles.current.id) }
-            let title = first.text.split(whereSeparator: \.isWhitespace).joined(separator: " ")
-            let previous = self.chat.items.count > 2 ? self.conversations.first { $0.id == self.tab.id }?.title : nil
-            let name = previous ?? String(title.prefix(86))
-            self.persist(.init(id: self.tab.id, title: name.isEmpty ? "Вложение" : name, modified: Date(), roleID: self.roles.current.id))
+            let previous = self.conversations.first { $0.id == self.tab.id }
+            let automatic = self.automaticTitle
+            let keep = previous?.customTitle ?? (self.chat.items.count > 2 && previous?.title != automatic)
+            let title = keep ? previous?.title ?? automatic : automatic
+            self.persist(.init(id: self.tab.id, title: title, modified: Date(), roleID: self.roles.current.id,
+                               customTitle: keep))
         }.store(in: &observations)
+    }
+
+    private var automaticTitle: String {
+        let first = chat.items.first { $0.user && $0.removed != true } ?? chat.items.first { $0.removed != true }
+        let title = first?.text.split(whereSeparator: \.isWhitespace).joined(separator: " ") ?? ""
+        return title.isEmpty ? "Вложение" : String(title.prefix(86))
+    }
+
+    func editMessage(_ item: ChatItem, text: String) async throws {
+        try await changeMessage(item, to: text)
+    }
+
+    func deleteMessage(_ item: ChatItem) async throws {
+        try await changeMessage(item, to: nil)
+    }
+
+    private func changeMessage(_ item: ChatItem, to text: String?) async throws {
+        guard !blocked else { throw SuperGemError("Дождитесь завершения текущего действия.") }
+        changingMessage = true
+        defer { changingMessage = false }
+        let oldTitle = automaticTitle
+        try await chat.changeMessage(item, to: text)
+        if chat.items.isEmpty {
+            conversations.removeAll { $0.id == tab.id }
+        } else if var row = conversations.first(where: { $0.id == tab.id }) {
+            // Legacy titles had no flag. Only replace them if they still match the original text.
+            row.customTitle = row.customTitle ?? (row.title != oldTitle)
+            if row.customTitle != true { row.title = automaticTitle }
+            row.modified = Date()
+            persist(row)
+        }
     }
 
     func newChat() async {
@@ -201,8 +236,9 @@ final class DesktopWorkspace: ObservableObject {
 
     func rename(_ id: UUID, to title: String) {
         let title = title.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !switching, !title.isEmpty, var entry = conversations.first(where: { $0.id == id }) else { return }
+        guard !switching, !changingMessage, !title.isEmpty, var entry = conversations.first(where: { $0.id == id }) else { return }
         entry.title = String(title.prefix(120))
+        entry.customTitle = true
         // A draft-only conversation is session-local, including its title.
         if (id == tab.id && chat.items.isEmpty || drafts[id] != nil) &&
             !FileManager.default.fileExists(atPath: directory.appending(path: id.uuidString + "/Index.plist").path) {

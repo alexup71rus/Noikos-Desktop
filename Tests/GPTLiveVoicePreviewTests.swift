@@ -12,12 +12,12 @@ final class GPTLiveVoicePreviewTests: XCTestCase {
         let preview = GPTLiveVoicePreview(makeSocket: { socket }, makeAudio: { audio })
         let silenceSent = expectation(description: "synthetic input")
         let finished = expectation(description: "preview ended")
-        var playbackStarts = 0
+        var playbackLevels: [Double?] = []
         socket.onFirstInput = { silenceSent.fulfill() }
 
         preview.start(key: "fake-key", credentialID: UUID(), voice: "pearl", language: "uk") { event in
             switch event {
-            case .playing: playbackStarts += 1
+            case .level(let value, let playing): playbackLevels.append(playing ? value : nil)
             case .finished: finished.fulfill()
             case .failure(let message): XCTFail(message)
             }
@@ -29,14 +29,17 @@ final class GPTLiveVoicePreviewTests: XCTestCase {
         XCTAssertTrue(audio.didOpenPlayback)
 
         socket.emit(.audio(Data(repeating: 0, count: 960)))
-        XCTAssertEqual(playbackStarts, 0)
+        XCTAssertTrue(playbackLevels.isEmpty)
         XCTAssertTrue(audio.played.isEmpty)
 
         let speech = Self.speech
         socket.emit(.audio(speech))
         socket.emit(.audio(speech))
-        XCTAssertEqual(playbackStarts, 1)
         XCTAssertEqual(audio.played, [speech, speech])
+        XCTAssertTrue(playbackLevels.isEmpty)
+        audio.onLevel?(0.65, true)
+        audio.onLevel?(0, false)
+        XCTAssertEqual(playbackLevels, [0.65, nil])
 
         socket.emit(.closed)
         await fulfillment(of: [finished], timeout: 1)
@@ -66,6 +69,7 @@ final class GPTLiveVoicePreviewTests: XCTestCase {
         XCTAssertEqual(newSocket.voice, "yaz")
         originalSocket.emit(.audio(Data(repeating: 0x20, count: 960)))
         originalSocket.emit(.failure("late error"))
+        originalAudio.onLevel?(0.6, true)
         XCTAssertTrue(originalAudio.played.isEmpty)
         XCTAssertTrue(newAudio.played.isEmpty)
 
@@ -92,13 +96,15 @@ final class GPTLiveVoicePreviewTests: XCTestCase {
         replayAudio.hasPendingPlayback = true
         preview.start(key: "fake-key", credentialID: credentialID, voice: "yomna", language: "ru") { event in
             switch event {
-            case .playing: playbackStarted = true
+            case .level(_, let playing): playbackStarted = playing
             case .finished:
                 playbackFinished = true
                 finished.fulfill()
             case .failure(let message): XCTFail(message)
             }
         }
+        XCTAssertFalse(playbackStarted)
+        replayAudio.onLevel?(0.6, true)
         XCTAssertTrue(playbackStarted)
         XCTAssertEqual(socketsCreated, 1)
         XCTAssertEqual(replayAudio.played, [Self.speech])
@@ -154,12 +160,13 @@ final class GPTLiveVoicePreviewTests: XCTestCase {
         replayAudio.hasPendingPlayback = true
         preview.start(key: "fake-key", credentialID: credentialID, voice: "pearl", language: "en") { event in
             switch event {
-            case .playing: break
+            case .level: XCTFail("Cancelled cached preview emitted a playback level")
             case .finished, .failure: XCTFail("Cancelled cached preview emitted a terminal event")
             }
         }
         preview.stop()
         replayAudio.onError?("late output error")
+        replayAudio.onLevel?(0.6, true)
         XCTAssertEqual(socketsCreated, 2)
         XCTAssertTrue(replayAudio.didStop)
     }
@@ -169,7 +176,7 @@ final class GPTLiveVoicePreviewTests: XCTestCase {
         let finished = expectation(description: "\(voice) preview ended")
         preview.start(key: "fake-key", credentialID: credentialID, voice: voice, language: language) { event in
             switch event {
-            case .playing: break
+            case .level: break
             case .finished: finished.fulfill()
             case .failure(let message): XCTFail(message)
             }
@@ -219,6 +226,7 @@ private final class PreviewAudio: GPTLiveAudioSession {
     private(set) var played: [Data] = []
     var hasAudiblePlayback: Bool { false }
     var hasPendingPlayback = false
+    private(set) var onLevel: ((Double, Bool) -> Void)?
     private(set) var onError: ((String) -> Void)?
 
     func start(onInput: @escaping (GPTLiveCapture.Chunk) -> Void, onLevel: @escaping (Double, Bool) -> Void,
@@ -230,7 +238,8 @@ private final class PreviewAudio: GPTLiveAudioSession {
         return nil
     }
     func openPlayback() throws { didOpenPlayback = true }
-    func openPlayback(onError: @escaping (String) -> Void) throws {
+    func openPlayback(onLevel: @escaping (Double, Bool) -> Void, onError: @escaping (String) -> Void) throws {
+        self.onLevel = onLevel
         self.onError = onError
         try openPlayback()
     }

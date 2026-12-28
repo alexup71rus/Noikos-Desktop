@@ -5,11 +5,13 @@ struct LiveCharacterAnimation {
     private let character: LiveCharacter
     private let physics: PuppetPhysics?
     private var time = 0.0
-    private var phaseTime = 0.0
-    private var previousPhase = CompanionPhase.idle
+    private var idleProgress: Double?
+    private var happyMotion = MotionPlayback()
+    private var speakingMotion = MotionPlayback()
     private var weights = SIMD3<Float>.zero
     private var gaze = SIMD2<Float>.zero
     private var mouth: Float = 0
+    private var lipSyncWeight: Float = 0
     private var physicsWasActive = false
 
     init(character: LiveCharacter) {
@@ -22,41 +24,45 @@ struct LiveCharacterAnimation {
                              physicsStrength: Float = 1) -> [String: Float] {
         let step = min(0.085, max(0, delta.isFinite ? delta : 0))
         time += step
-        if phase != previousPhase {
-            phaseTime = 0
-            previousPhase = phase
-        }
-        phaseTime += step
+        let idleTarget = animateIdle ? 1.0 : 0.0
+        let previousIdle = idleProgress ?? idleTarget
+        let nextIdle = animateIdle ? min(1, previousIdle + step / MotionPlayback.fade)
+                                   : max(0, previousIdle - step / MotionPlayback.fade)
+        idleProgress = nextIdle
         let target = SIMD3<Float>(phase == .listening ? 1 : 0, phase == .thinking ? 1 : 0, phase == .happy ? 1 : 0)
         weights += (target - weights) * Float(1 - exp(-step * 9))
         gaze += ((reduceMotion ? .zero : cursor) - gaze) * Float(1 - exp(-step * 8))
-        let amplitude = phase == .speaking && level.isFinite ? Float(min(1, max(0, level))) : 0
+        let speaking = phase == .speaking
+        let amplitude = speaking && level.isFinite ? Float(min(1, max(0, level))) : 0
         mouth += (amplitude - mouth) * Float(1 - exp(-step * (amplitude > mouth ? 28 : 19)))
+        let lipSyncTarget: Float = speaking ? 1 : 0
+        lipSyncWeight += (lipSyncTarget - lipSyncWeight) * Float(1 - exp(-step * (speaking ? 30 : 10)))
 
         let rig = character.rig
         var pose = rig.defaults
-        if animateIdle, !reduceMotion, let idle = character.idleMotion, idle.duration > 0.001 {
-            idle.apply(at: time.truncatingRemainder(dividingBy: idle.duration), to: &pose)
-        }
+        let ambient = reduceMotion ? 0 : poseEase(nextIdle)
+        character.idleMotion?.apply(at: time, weight: ambient, looping: true, to: &pose)
         func offset(_ id: String, _ amount: Float) {
             guard let baseline = pose[id] else { return }
             pose[id] = baseline + amount
         }
-        let t = animateIdle || phase != .idle ? Float(time.truncatingRemainder(dividingBy: 4096)) : 0
+        let t = Float(time.truncatingRemainder(dividingBy: 4096))
         let listening = weights.x
         let thinking = weights.y
         let happy = weights.z
         let movement: Float = reduceMotion ? 0 : 1
         let thinkingGlance = thinking * (0.25 + 0.08 * sin(t * 1.7))
-        let emphasis = mouth * (1.3 + sin(t * 4)) * movement
-        offset("ParamAngleX", 19 * gaze.x + movement * (2.1 * sin(t * 0.83) - 6 * thinking))
-        offset("ParamAngleY", 15 * gaze.y + movement * (1.8 * sin(t * 0.91) + 8 * thinking + 5 * listening) - emphasis)
-        offset("ParamAngleZ", movement * (2.6 * sin(t * 0.51) + 12 * listening - 8 * thinking - 6 * happy))
-        offset("ParamBodyAngleX", 4 * gaze.x + movement * 1.6 * sin(t * 0.54))
-        offset("ParamBodyAngleZ", movement * (1.2 * sin(t * 0.43) + 2.5 * listening))
+        let emphasis = mouth * movement
+        offset("ParamAngleX", 19 * gaze.x + 2.1 * ambient * sin(t * 0.83) - 6 * movement * thinking)
+        offset("ParamAngleY", 15 * gaze.y + 1.8 * ambient * sin(t * 0.91) + movement * (8 * thinking + 5 * listening)
+            - emphasis * (3 + 2 * sin(t * 4)))
+        offset("ParamAngleZ", 2.6 * ambient * sin(t * 0.51) + movement * (12 * listening - 8 * thinking - 6 * happy)
+            + 2 * emphasis * sin(t * 2.2))
+        offset("ParamBodyAngleX", 4 * gaze.x + 1.6 * ambient * sin(t * 0.54))
+        offset("ParamBodyAngleZ", 1.2 * ambient * sin(t * 0.43) + 2.5 * movement * listening)
         offset("ParamEyeBallX", gaze.x * (0.93 - 0.41 * thinking) - movement * thinkingGlance)
         offset("ParamEyeBallY", gaze.y * (0.93 - 0.41 * thinking) + movement * 0.47 * thinking)
-        offset("ParamBreath", movement * (1 - cos(t * 1.56)) * 0.32)
+        offset("ParamBreath", ambient * (1 - cos(t * 1.56)) * 0.32)
         offset("ParamBrowLY", 0.30 * listening + 0.35 * thinking)
         offset("ParamBrowRY", 0.48 * listening - 0.20 * thinking)
         offset("ParamMouthForm", 0.75 * happy)
@@ -64,7 +70,7 @@ struct LiveCharacterAnimation {
         offset("ParamEyeRSmile", 0.85 * happy)
         offset("ParamCheek", 0.55 * happy)
 
-        if phase == .happy, happy > 0, let expression = character.happyExpression {
+        if happy > 0.001, let expression = character.happyExpression {
             var expressionPose = pose
             expression.apply(to: &expressionPose)
             for (id, value) in expressionPose {
@@ -72,17 +78,26 @@ struct LiveCharacterAnimation {
                 pose[id] = baseline + (value - baseline) * happy
             }
         }
-        let playingHappy = !reduceMotion && phase == .happy && phaseTime < (character.happyMotion?.duration ?? 0)
-        if playingHappy { character.happyMotion?.apply(at: phaseTime, to: &pose) }
-        let lids = (1 - 0.22 * thinking - 0.30 * happy) * (reduceMotion || !animateIdle ? 1 : Self.blink(at: time))
+        if reduceMotion {
+            happyMotion = MotionPlayback()
+            speakingMotion = MotionPlayback()
+        } else {
+            happyMotion.apply(character.happyMotion, step: step, active: phase == .happy, to: &pose)
+            speakingMotion.apply(character.speakingMotion, step: step, active: speaking,
+                                 looping: character.speakingMotion?.loops == true, to: &pose)
+        }
+        let lids = (1 - 0.22 * thinking - 0.30 * happy) * (1 - ambient * (1 - Self.blink(at: time)))
         for id in character.blinkIDs {
             guard let range = rig.ranges[id], let open = pose[id] else { continue }
             pose[id] = range.lowerBound + (open - range.lowerBound) * lids
         }
-        if !playingHappy {
+        if lipSyncWeight > 0.001 {
             for id in character.lipSyncIDs {
-                guard let range = rig.ranges[id], let baseline = rig.defaults[id] else { continue }
-                pose[id] = baseline + (range.upperBound - baseline) * mouth
+                guard let range = rig.ranges[id], let neutral = rig.defaults[id], let authored = pose[id] else { continue }
+                // Audio closes the jaw during pauses while leaving room for authored mouth movement.
+                let clipOpening = max(0, min(range.upperBound, authored) - neutral)
+                let opening = (range.upperBound - neutral + clipOpening * (1 - mouth)) * mouth
+                pose[id] = authored + (neutral + opening - authored) * lipSyncWeight
             }
         }
         if let physics {
@@ -104,11 +119,30 @@ struct LiveCharacterAnimation {
         guard let blink = blinkTimes.first(where: { (progress - 0.14...progress + 0.065).contains($0) }) else {
             return 1
         }
-        return 1 - eased((progress - blink + 0.065) / 0.065) * (1 - eased((progress - blink - 0.025) / 0.115))
+        return 1 - poseEase((progress - blink + 0.065) / 0.065) * (1 - poseEase((progress - blink - 0.025) / 0.115))
     }
+}
 
-    private static func eased(_ progress: Double) -> Float {
-        let value = Float(min(1, max(0, progress)))
-        return value * value * (3 - 2 * value)
+private struct MotionPlayback {
+    static let fade = 0.18
+    private var elapsed = 0.0
+    private var progress = 0.0
+
+    mutating func apply(_ clip: MotionClip?, step: Double, active: Bool, looping: Bool = false,
+                        to pose: inout [String: Float]) {
+        guard let clip else { return }
+        let fade = min(Self.fade, clip.duration / 2)
+        if active {
+            elapsed += step
+            progress = min(1, progress + step / fade)
+        } else {
+            progress = max(0, progress - step / fade)
+            if progress == 0 || (!looping && elapsed >= clip.duration) {
+                self = MotionPlayback()
+                return
+            }
+        }
+        let ending = looping ? 1 : poseEase((clip.duration - elapsed) / fade)
+        clip.apply(at: elapsed, weight: poseEase(progress) * ending, looping: looping, to: &pose)
     }
 }

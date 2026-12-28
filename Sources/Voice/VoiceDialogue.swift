@@ -51,6 +51,7 @@ final class VoiceDialogue: ObservableObject {
     private var heldFinal: String?
     private var operation: Task<Void, Never>?
     private var captionTimeout: Task<Void, Never>?
+    private var outputActivity = PlaybackSpeechActivity()
     private var observations = Set<AnyCancellable>()
     @Published private(set) var stage: Stage = .off
     @Published private(set) var activation: Activation = .live
@@ -58,6 +59,7 @@ final class VoiceDialogue: ObservableObject {
     @Published private(set) var partial = ""
     // Audio levels must not invalidate the editor, model lists or the entire preferences window.
     let levels = CurrentValueSubject<Double, Never>(0)
+    let speechLevels = CurrentValueSubject<Double?, Never>(nil)
     private(set) var level: Double {
         get { levels.value }
         set { if levels.value != newValue { levels.send(newValue) } }
@@ -213,13 +215,17 @@ final class VoiceDialogue: ObservableObject {
                     guard let self, self.cycle == id else { return }
                     switch event {
                     case .level(let value, let playing):
-                        if !self.automatic && !self.holding && !playing {
-                            self.level = 0
-                            return
+                        if playing {
+                            self.publishSpeechLevel(value)
+                            if self.stage != .speaking { self.stage = .speaking }
+                            self.level = value
+                        } else {
+                            let listening = self.automatic || self.holding
+                            let next: Stage = listening ? .listening : .waiting
+                            if self.stage != next { self.stage = next }
+                            self.publishSpeechLevel(nil)
+                            self.level = listening ? value : 0
                         }
-                        let next: Stage = playing ? .speaking : .listening
-                        if self.stage != next { self.stage = next }
-                        self.level = value
                     case .subtitle(let text, let reply):
                         self.showCaption(text, reply: reply)
                         self.fadeCaption(after: 3)
@@ -420,6 +426,7 @@ final class VoiceDialogue: ObservableObject {
         guard !active, !usesGPTLive else { return }
         if previewing { stopPreview(); return }
         previewError = nil
+        preparingPreview = true
         previewing = true
         speak(choice.sample, preview: true)
     }
@@ -438,13 +445,10 @@ final class VoiceDialogue: ObservableObject {
             livePreview.start(key: key, credentialID: provider.livePreviewCredentialID,
                               voice: liveVoice, language: liveLanguage) { [weak self] event in
                 guard let self, self.cycle == id, self.previewing else { return }
-                self.preparingPreview = false
                 switch event {
-                case .playing: break
-                case .finished: self.previewing = false
-                case .failure(let message):
-                    self.previewing = false
-                    self.previewError = message
+                case .level(let value, let playing): self.publishSpeechLevel(playing ? value : nil)
+                case .finished: self.finishPreview()
+                case .failure(let message): self.finishPreview(error: message)
                 }
             }
         } catch { previewError = error.localizedDescription }
@@ -452,6 +456,20 @@ final class VoiceDialogue: ObservableObject {
 
     func stopPreview() {
         if previewing { resetCycle(); previewing = false }
+    }
+
+    private func publishSpeechLevel(_ level: Double?) {
+        if speechLevels.value != level { speechLevels.send(level) }
+        if level != nil, preparingPreview { preparingPreview = false }
+    }
+
+    private func finishPreview(error: String? = nil) {
+        outputActivity = PlaybackSpeechActivity()
+        publishSpeechLevel(nil)
+        level = 0
+        preparingPreview = false
+        previewing = false
+        previewError = error
     }
 
     private func speak(_ text: String, preview: Bool) {
@@ -462,22 +480,26 @@ final class VoiceDialogue: ObservableObject {
                 try await output.speak(text, choice: choice, onCaption: { [weak self] phrase in
                     if !preview && self?.cycle == id { self?.showCaption(phrase, reply: true) }
                 }) { [weak self] level in
-                    if self?.cycle == id { self?.level = level }
+                    guard let self, self.cycle == id else { return }
+                    let speaking = self.outputActivity.update(level: level, at: ProcessInfo.processInfo.systemUptime)
+                    self.publishSpeechLevel(speaking ? level : nil)
+                    self.level = level
                 }
                 guard let self, self.cycle == id else { return }
-                self.level = 0
-                if preview { self.previewing = false; return }
-                if self.turn != nil {
-                    self.stage = .waiting
-                } else if let tail = self.remainder, !tail.isEmpty {
+                if preview { self.finishPreview(); return }
+                if self.turn == nil, let tail = self.remainder, !tail.isEmpty {
                     self.remainder = nil
                     self.speak(tail, preview: false)
-                } else {
-                    self.nextPhrase()
+                    return
                 }
+                self.level = 0
+                self.outputActivity = PlaybackSpeechActivity()
+                self.publishSpeechLevel(nil)
+                if self.turn != nil { self.stage = .waiting }
+                else { self.nextPhrase() }
             } catch {
                 guard let self, self.cycle == id else { return }
-                if preview { self.previewing = false; self.previewError = error.localizedDescription }
+                if preview { self.finishPreview(error: error.localizedDescription) }
                 else { self.fail(error.localizedDescription) }
             }
         }
@@ -510,6 +532,8 @@ final class VoiceDialogue: ObservableObject {
         operation = nil
         input.stop()
         output.stop()
+        outputActivity = PlaybackSpeechActivity()
+        publishSpeechLevel(nil)
         level = 0
         partial = ""
     }

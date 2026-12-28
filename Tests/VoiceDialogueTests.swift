@@ -25,13 +25,17 @@ private final class TestMicrophone: DialogueInput {
 private final class TestSpeaker: DialogueOutput {
     var replies = [String]()
     var hold = false
+    var startingLevel = 0.7
+    private(set) var meter: ((Double) -> Void)?
     var onPlay: (() -> Void)?
     func speak(_ text: String, choice: SpeechChoice, onCaption: @escaping (String) -> Void,
                onLevel: @escaping (Double) -> Void) async throws {
         replies.append(text)
         onPlay?()
         onCaption(text)
-        onLevel(0.7)
+        meter = onLevel
+        defer { meter = nil }
+        onLevel(startingLevel)
         while hold { try await Task.sleep(for: .milliseconds(10)) }
     }
     func stop() {}
@@ -129,14 +133,23 @@ final class VoiceDialogueTests: XCTestCase {
         XCTAssertEqual(service.started.first?.0, "pearl")
         XCTAssertEqual(service.started.first?.1, "uk")
         let old = try XCTUnwrap(service.events.first)
-        old(.playing)
+        old(.level(0, playing: false))
+        XCTAssertTrue(call.preparingPreview)
+        XCTAssertNil(call.speechLevels.value)
+        old(.level(0.7, playing: true))
         XCTAssertTrue(call.previewing && !call.preparingPreview)
+        XCTAssertEqual(call.speechLevels.value, 0.7)
+        old(.level(0, playing: false))
+        XCTAssertTrue(call.previewing && !call.preparingPreview)
+        XCTAssertNil(call.speechLevels.value)
         call.liveVoice = "marin"
         XCTAssertFalse(call.previewing)
         XCTAssertEqual(service.stopped, 1)
         call.previewLive(using: catalog)
         old(.failure("late"))
+        old(.level(1, playing: true))
         XCTAssertTrue(call.preparingPreview)
+        XCTAssertNil(call.speechLevels.value)
         XCTAssertNil(call.previewError)
         service.events.last?(.failure("network"))
         XCTAssertFalse(call.previewing)
@@ -147,6 +160,36 @@ final class VoiceDialogueTests: XCTestCase {
         XCTAssertNil(call.previewError)
         XCTAssertEqual(call.choice, original)
         XCTAssertTrue(mic.events.isEmpty && output.replies.isEmpty)
+    }
+
+    func testLocalVoicePreviewTracksAudiblePlaybackAndSilence() async throws {
+        let data = try ChatFixture()
+        defer { data.close() }
+        let output = TestSpeaker()
+        output.hold = true
+        output.startingLevel = 0
+        let call = VoiceDialogue(input: TestMicrophone(), output: output, defaults: data.defaults)
+        call.preview()
+        try await data.wait { output.meter != nil }
+        let meter = try XCTUnwrap(output.meter)
+        XCTAssertTrue(call.preparingPreview && call.previewing)
+        XCTAssertNil(call.speechLevels.value)
+
+        meter(0.7)
+        meter(0)
+        XCTAssertEqual(call.speechLevels.value, 0)
+        XCTAssertFalse(call.preparingPreview)
+        try await Task.sleep(for: .milliseconds(210))
+        meter(0)
+        XCTAssertNil(call.speechLevels.value)
+        XCTAssertTrue(call.previewing)
+
+        meter(0.8)
+        XCTAssertEqual(call.speechLevels.value, 0.8)
+        call.stopPreview()
+        meter(1)
+        XCTAssertNil(call.speechLevels.value)
+        XCTAssertFalse(call.previewing || call.preparingPreview)
     }
 
     func testFastSpeechDoesNotRepeatPrefixOrChangeChatSettings() async throws {
@@ -381,10 +424,12 @@ final class VoiceDialogueTests: XCTestCase {
         live.post?(.level(0.7, playing: true))
         live.post?(.subtitle("Слышу!", reply: true))
         XCTAssertEqual(call.stage, .speaking)
+        XCTAssertEqual(call.speechLevels.value, 0.7)
         XCTAssertEqual(call.caption, .init(text: "Слышу!", reply: true))
         call.end()
         live.post?(.subtitle("Поздно", reply: true))
         XCTAssertFalse(live.started)
+        XCTAssertNil(call.speechLevels.value)
         XCTAssertTrue(call.caption.text.isEmpty)
         XCTAssertTrue(output.replies.isEmpty && mic.events.isEmpty && workspace.chat.items.isEmpty)
         XCTAssertEqual(workspace.chat.draft, "Не отправлять")
@@ -395,6 +440,11 @@ final class VoiceDialogueTests: XCTestCase {
         live.post?(.level(0.6, playing: false))
         XCTAssertEqual(call.stage, .waiting)
         live.post?(.level(0.5, playing: true))
+        XCTAssertEqual(call.speechLevels.value, 0.5)
+        live.post?(.level(0, playing: false))
+        XCTAssertEqual(call.stage, .waiting)
+        XCTAssertNil(call.speechLevels.value)
+        XCTAssertFalse(call.holding)
         live.post?(.subtitle("Ответ", reply: true))
         live.post?(.closed)
         XCTAssertFalse(call.active)

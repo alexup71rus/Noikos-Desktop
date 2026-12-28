@@ -8,6 +8,55 @@ struct ChatSnapshot {
     var usage: Int
     var generating: Bool
 
+    mutating func changeMessage(_ original: ChatItem, to text: String?) throws -> Range<Int> {
+        guard !generating, let row = items.firstIndex(where: { $0.id == original.id }),
+              items[row].removed != true, items[row].editedAt == original.editedAt,
+              items[row].text == original.text else {
+            throw SuperGemError("Сообщение уже изменено или удалено. Откройте его заново.")
+        }
+        let start = row - row % 2
+        let answer = start + 1
+        guard items.indices.contains(answer) else { throw SuperGemError("История чата неполная.") }
+        if let text {
+            guard items[row].canEdit, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                throw SuperGemError("Введите текст сообщения.")
+            }
+            items[row].text = text
+            items[row].editedAt = Date()
+            if items[row].user {
+                items[row].context = text
+                items[row].automaticPhotoRequest = nil
+            } else {
+                items[row].problem = nil
+                items[row].interruption = nil
+                items[row].toolResponseFailed = false
+                items[row].decode = nil
+            }
+        } else {
+            items[row] = ChatItem(user: items[row].user, removed: true)
+        }
+
+        // Keep displayed sources, cards and activity on the surviving reply.
+        // Its old tool arguments and model traces no longer describe this exchange.
+        items[answer].context = ""
+        items[answer].toolTurns = []
+        items[answer].recentCard = nil
+        items[answer].generationByStep = nil
+        items[answer].guidanceByStep = nil
+        items[answer].toolNamesByStep = nil
+        items[answer].modelSHA256 = nil
+        if items[start].removed == true && items[answer].removed == true {
+            items.removeSubrange(start...answer)
+            if start < contextStart { contextStart -= 2 }
+        }
+        // A recap can contain verbatim text. Rebuild only from the active
+        // provider's scope, never from earlier conversations with another provider.
+        if start < memory.start { memory = ContextMemory(start: contextStart) }
+        if items.isEmpty { currentScope = "" }
+        usage = 0
+        return start..<(answer + 1)
+    }
+
     mutating func markInterrupted() {
         guard generating, let index = items.indices.last, !items[index].user else { return }
         items[index].status = nil
@@ -107,6 +156,30 @@ final class ChatStore: @unchecked Sendable {
         queue.async { completion(Result { try self.commit(snapshot, changedFrom: row) }) }
     }
 
+    func saveChange(_ snapshot: ChatSnapshot, pair: Range<Int>, previousCount: Int) async throws {
+        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+            if snapshot.items.isEmpty {
+                clear { continuation.resume(with: $0) }
+                return
+            }
+            queue.async {
+                continuation.resume(with: Result {
+                    guard !self.loadFailed else { throw SuperGemError("Историю чата не удалось открыть.") }
+                    // Keep the old manifest readable until the replacement pair is on disk.
+                    // A failed checkpoint must be included in this write as well.
+                    let clean = self.firstUncommittedRow == nil && self.manifest?.rows.count == previousCount
+                    let tail = clean ? previousCount - pair.upperBound : 0
+                    let first = min(pair.lowerBound, self.firstUncommittedRow ?? pair.lowerBound,
+                                    self.manifest?.rows.count ?? 0)
+                    try self.write(snapshot, from: first, keepingLast: tail)
+                    self.firstUncommittedRow = nil
+                    let photos = snapshot.items.flatMap(\.attachments).compactMap { $0.jpeg == nil ? nil : $0.id }
+                    self.pruneOrphans(rows: Set(self.manifest?.rows ?? []), photos: Set(photos))
+                })
+            }
+        }
+    }
+
     private func commit(_ snapshot: ChatSnapshot, changedFrom row: Int) throws {
         guard !loadFailed else { throw SuperGemError("Историю чата не удалось открыть.") }
         let first = min(row, firstUncommittedRow ?? row, manifest?.rows.count ?? 0)
@@ -164,7 +237,7 @@ final class ChatStore: @unchecked Sendable {
         }
     }
 
-    private func write(_ snapshot: ChatSnapshot, from changedRow: Int) throws {
+    private func write(_ snapshot: ChatSnapshot, from changedRow: Int, keepingLast tail: Int = 0) throws {
         if !FileManager.default.fileExists(atPath: directory.path) {
             try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         }
@@ -180,7 +253,7 @@ final class ChatStore: @unchecked Sendable {
         var rows = Array(oldRows.prefix(changedRow))
         var staged: [UUID] = []
         do {
-            for var item in snapshot.items.dropFirst(changedRow) {
+            for var item in snapshot.items.dropLast(tail).dropFirst(changedRow) {
                 var photos: [UUID] = []
                 for attachmentIndex in item.attachments.indices {
                     guard let jpeg = item.attachments[attachmentIndex].jpeg else { continue }
@@ -197,6 +270,7 @@ final class ChatStore: @unchecked Sendable {
                 try encoder.encode(Row(item: item, photos: photos)).write(to: rowURL(id), options: options)
                 rows.append(id)
             }
+            rows.append(contentsOf: oldRows.suffix(tail))
             let index = Manifest(rows: rows, contextStart: snapshot.contextStart, currentScope: snapshot.currentScope,
                                  memory: snapshot.memory, usage: snapshot.usage, generating: snapshot.generating)
             try encoder.encode(index).write(to: indexURL, options: options)
@@ -205,6 +279,6 @@ final class ChatStore: @unchecked Sendable {
             for id in staged { try? FileManager.default.removeItem(at: rowURL(id)) }
             throw error
         }
-        for id in oldRows.dropFirst(changedRow) { try? FileManager.default.removeItem(at: rowURL(id)) }
+        for id in oldRows.dropLast(tail).dropFirst(changedRow) { try? FileManager.default.removeItem(at: rowURL(id)) }
     }
 }

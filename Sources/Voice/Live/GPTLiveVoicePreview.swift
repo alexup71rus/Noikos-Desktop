@@ -20,7 +20,7 @@ protocol GPTLivePreviewSocketSession: AnyObject {
 @MainActor
 final class GPTLiveVoicePreview: GPTLivePreviewing {
     enum Event {
-        case playing
+        case level(Double, playing: Bool)
         case finished
         case failure(String)
     }
@@ -72,12 +72,15 @@ final class GPTLiveVoicePreview: GPTLivePreviewing {
         do {
             try socket?.preparePreview(key: key, voice: voice) { [weak self] event in
                 guard self?.sessionID == id else { return }
-                self?.receive(event, id: id)
+                self?.receive(event)
             }
-            try audio.openPlayback { [weak self] message in
+            try audio.openPlayback(onLevel: { [weak self] level, playing in
+                guard self?.sessionID == id else { return }
+                self?.onEvent?(.level(level, playing: playing))
+            }, onError: { [weak self] message in
                 guard self?.sessionID == id else { return }
                 self?.complete(.failure(message))
-            }
+            })
         } catch {
             complete(.failure(error.localizedDescription))
             return
@@ -121,13 +124,12 @@ final class GPTLiveVoicePreview: GPTLivePreviewing {
         recording = nil
     }
 
-    private func receive(_ event: GPTLiveEvent, id: UUID) {
+    private func receive(_ event: GPTLiveEvent) {
         switch event {
         case .audio(let data):
             var chunk = GPTLivePCMQueue()
             chunk.append(data)
             let audible = chunk.hasAudibleSamples
-            let firstSpeech = audible && !reply.heardAudio
             if audible {
                 reply.heardAudio(at: ProcessInfo.processInfo.systemUptime)
             }
@@ -135,7 +137,6 @@ final class GPTLiveVoicePreview: GPTLivePreviewing {
                 record(data, audible: audible)
                 audio?.play(data)
             }
-            if firstSpeech && sessionID == id { onEvent?(.playing) }
         case .subtitle(_, reply: true):
             reply.heardTranscript(at: ProcessInfo.processInfo.systemUptime)
         case .closed:
@@ -219,7 +220,6 @@ final class GPTLiveVoicePreview: GPTLivePreviewing {
                 do { try await Task.sleep(for: .milliseconds(50)) } catch { return }
             }
         }
-        onEvent?(.playing)
     }
 
     private static let maximumSampleBytes = GPTLivePCMQueue.sampleRate * 2 * 15

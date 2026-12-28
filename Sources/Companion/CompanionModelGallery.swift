@@ -18,7 +18,8 @@ struct CompanionModelGallery: View {
         [.cloud, .arch, .pack(.bird), .pack(.starLan),
          .pack(.neko), .pack(.radium), .pack(.starry), .pack(.puer),
          .pack(.mio), .pack(.longNiang), .pack(.tml), .pack(.deepChan),
-         .pack(.whale), .pack(.refined)]
+         .pack(.whale), .pack(.refined), .pack(.doro), .pack(.miku),
+         .pack(.jyn), .pack(.jynFoxtail), .pack(.jynLoli)]
     }
 
     var body: some View {
@@ -172,7 +173,7 @@ struct CompanionModelGallery: View {
         case .arch, .pack:
             if let image = item.image {
                 Image(nsImage: image).resizable().scaledToFit()
-            } else if case .pack(let pack) = item, pack.spriteRows != nil {
+            } else if case .pack(let pack) = item, !pack.isLive2D {
                 SpritePreview(pack: pack, installed: companion.installedSpriteURL(pack), tint: item.tint)
             } else {
                 Image(systemName: "person.crop.artframe").font(.largeTitle).foregroundStyle(item.tint)
@@ -183,11 +184,27 @@ struct CompanionModelGallery: View {
     @ViewBuilder
     private func actions(_ item: GalleryCharacter, active: Bool) -> some View {
         if case .pack(let pack) = item, companion.downloadingModels.contains(pack) {
-            HStack(spacing: 7) {
-                ProgressView().controlSize(.small).accessibilityHidden(true)
-                Text("Загрузка…").font(.caption).foregroundStyle(.secondary)
+            if pack.isFrames {
+                HStack(spacing: 8) {
+                    ProgressView(value: companion.downloadProgress[pack])
+                        .progressViewStyle(.linear)
+                        .controlSize(.small)
+                        .accessibilityLabel("Загрузка \(item.name)")
+                    Button { companion.cancelDownload(pack) } label: {
+                        Image(systemName: "xmark.circle")
+                    }
+                    .buttonStyle(.borderless)
+                    .foregroundStyle(.secondary)
+                    .help("Отменить загрузку")
+                    .accessibilityLabel("Отменить загрузку \(item.name)")
+                }
+            } else {
+                HStack(spacing: 7) {
+                    ProgressView().controlSize(.small).accessibilityHidden(true)
+                    Text("Загрузка…").font(.caption).foregroundStyle(.secondary)
+                }
+                .accessibilityLabel("Загрузка \(item.name)")
             }
-            .accessibilityLabel("Загрузка \(item.name)")
         } else if case .pack(let pack) = item, !companion.installedModels.contains(pack) {
             Button {
                 companion.downloadModel(pack)
@@ -224,7 +241,7 @@ struct CompanionModelGallery: View {
             Text("Открытые файлы").font(.headline)
             ForEach(companion.recent, id: \.self) { path in
                 let url = URL(fileURLWithPath: path)
-                let name = url.deletingPathExtension().deletingPathExtension().lastPathComponent
+                let name = DesktopCompanion.localModelName(path)
                 HStack(spacing: 10) {
                     Button { select(path) } label: {
                         HStack {
@@ -325,7 +342,9 @@ private enum GalleryCharacter: Identifiable {
         switch self {
         case .cloud: "Встроенный персонаж"
         case .arch: "Live2D"
-        case .pack(let pack): pack.spriteRows == nil ? "Live2D" : "Спрайт"
+        case .pack(let pack) where pack.isFrames: "Кадры"
+        case .pack(let pack) where pack.isLive2D: "Live2D"
+        case .pack: "Спрайт"
         }
     }
 
@@ -359,7 +378,7 @@ private enum GalleryCharacter: Identifiable {
             ("Apache 2.0", URL(string: "https://www.apache.org/licenses/LICENSE-2.0")!,
              "Разрешено коммерческое использование. Сохраняйте уведомления об авторстве и лицензию при распространении.")
         case .pack(.neko):
-            ("MIT", URL(string: "https://github.com/zhu1090093659/dsh-pet/blob/8c8e17d6f81b02f93c254e7da8a38c9489c5d105/THIRD_PARTY_NOTICES.md#mit-license-copyright-c-2026-pessimist0906")!,
+            ("MIT", Self.dshPetNotice("mit-license-copyright-c-2026-pessimist0906"),
              "Разрешено коммерческое использование. Сохраняйте уведомление об авторстве и лицензию при распространении.")
         case .pack(.starry), .pack(.longNiang):
             ("CC BY-NC-SA 4.0", URL(string: "https://creativecommons.org/licenses/by-nc-sa/4.0/deed.ru")!,
@@ -371,23 +390,36 @@ private enum GalleryCharacter: Identifiable {
             ("MIT", URL(string: "https://opensource.org/license/mit")!,
              "По мотивам DreamSkin DeepSeek-Whale от powerdog996. Сохраняйте уведомление об авторстве и лицензию.")
         case .pack(.deepChan):
-            ("Только для себя", URL(string: "https://github.com/zhu1090093659/dsh-pet/blob/\(CompanionModelPack.spriteRevision)/THIRD_PARTY_NOTICES.md#deep-chan-pet-assetsdeep-chan")!,
+            ("Только для себя", Self.dshPetNotice("deep-chan-pet-assetsdeep-chan"),
              "Неофициальная работа Daizhdd. Только для личного некоммерческого использования.")
+        case .pack(.doro):
+            ("Только для себя", Self.dshPetNotice("doro-pet-assetsdoro"),
+             "Фан-арт по мотивам персонажа Dorothy из Goddess of Victory: Nikke (SHIFT UP). Только для личного некоммерческого использования. Кадры автора распространяются по MIT.")
+        case .pack(.jyn), .pack(.jynFoxtail), .pack(.jynLoli):
+            ("Только для себя", Self.dshPetNotice("jyn-loli-pet-assetsjyn-loli"),
+             "Фан-арт по мотивам знака DeepSeek. Для личного некоммерческого использования. Кадры автора распространяются по MIT.")
+        case .pack(.miku):
+            ("MIT · Piapro", URL(string: "https://piapro.jp/license/pcl")!,
+             "Кадры автора распространяются по MIT. Использование образа Хацунэ Мику регулирует Piapro Character License (Crypton Future Media).")
         case .arch, .pack(.tml), .pack(.starLan), .pack(.mio), .pack(.puer), .pack(.radium):
             ("CC0", URL(string: "https://creativecommons.org/publicdomain/zero/1.0/deed.ru")!,
              "CC0 1.0 разрешает использование, изменение и распространение, в том числе в коммерческих целях.")
         }
     }
 
+    private static func dshPetNotice(_ section: String) -> URL {
+        URL(string: "https://github.com/zhu1090093659/dsh-pet/blob/\(CompanionModelPack.spriteRevision)/THIRD_PARTY_NOTICES.md#\(section)")!
+    }
+
     var tint: Color {
         switch self {
         case .cloud: .purple
         case .arch: .blue
-        case .pack(.bird), .pack(.mio): .teal
-        case .pack(.radium): .orange
-        case .pack(.puer), .pack(.longNiang): .purple
-        case .pack(.tml), .pack(.starLan), .pack(.refined): .indigo
-        case .pack(.neko), .pack(.starry): .pink
+        case .pack(.bird), .pack(.mio), .pack(.miku): .teal
+        case .pack(.radium), .pack(.jynFoxtail): .orange
+        case .pack(.puer), .pack(.longNiang), .pack(.jynLoli): .purple
+        case .pack(.tml), .pack(.starLan), .pack(.refined), .pack(.jyn): .indigo
+        case .pack(.neko), .pack(.starry), .pack(.doro): .pink
         case .pack(.whale), .pack(.deepChan): .cyan
         }
     }

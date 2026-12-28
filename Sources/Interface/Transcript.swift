@@ -2,8 +2,12 @@ import SwiftUI
 
 struct Transcript: View {
     @EnvironmentObject private var app: ApplicationController
+    @ObservedObject var workspace: DesktopWorkspace
     @ObservedObject var chat: ChatSession
     let quick: Bool
+    let talking: Bool
+    @State private var editing: ChatItem?
+    @State private var deleting: ChatItem?
     @State private var follow = true
     @State private var position = ScrollPosition(edge: .bottom)
     @State private var nearEnd = true
@@ -15,7 +19,24 @@ struct Transcript: View {
             if quick { quickHistory }
             else { mainHistory }
         }
-        .id(chat.items.first?.id)
+        .sheet(item: $editing) { item in
+            EditMessageView(workspace: workspace, item: item, quick: quick)
+        }
+        .alert("Удалить сообщение?", isPresented: Binding(
+            get: { deleting != nil }, set: { if !$0 { deleting = nil } }
+        ), presenting: deleting) { item in
+            Button("Отмена", role: .cancel) {}
+            Button("Удалить", role: .destructive) {
+                Task {
+                    do { try await workspace.deleteMessage(item) }
+                    catch { workspace.message = error.localizedDescription }
+                }
+            }
+        } message: { item in
+            Text(item.attachments.isEmpty
+                 ? "Остальная переписка сохранится. Отменить удаление нельзя."
+                 : "Копии вложений в этом сообщении тоже удалятся. Исходные файлы и остальные сообщения сохранятся.")
+        }
         .onAppear {
             follow = true
             nearEnd = true
@@ -25,7 +46,9 @@ struct Transcript: View {
 
     private func row(_ item: ChatItem) -> some View {
         MessageRow(item: item, responding: chat.busy && chat.approval == nil && chat.items.last?.id == item.id,
-                   awaitingApproval: chat.approval != nil && chat.items.last?.id == item.id, quick: quick)
+                   awaitingApproval: chat.approval != nil && chat.items.last?.id == item.id, quick: quick,
+                   locked: workspace.blocked || talking,
+                   edit: { editing = item }, delete: { deleting = item })
             .frame(maxWidth: 706, alignment: item.user ? .trailing : .leading)
             .frame(maxWidth: .infinity)
     }
@@ -36,7 +59,7 @@ struct Transcript: View {
                 // Panel height must come from measured rows, never a lazy estimate
                 // that changes when a long reply or a tool trace enters the viewport.
                 VStack(alignment: .leading, spacing: 13) {
-                    let items = chat.items
+                    let items = chat.messages
                     ForEach(Array(items.enumerated()), id: \.element.id) { index, item in
                         if index == 0 || item.createdAt.timeIntervalSince(items[index - 1].createdAt) > 1800 {
                             Text(verbatim: item.createdAt.formatted(.dateTime.day().month().hour().minute()
@@ -73,7 +96,7 @@ struct Transcript: View {
     private var mainHistory: some View {
         let history = ScrollView {
             LazyVStack(alignment: .leading, spacing: 23) {
-                ForEach(chat.items) { row($0) }
+                ForEach(chat.messages) { row($0) }
             }
             .padding(.horizontal, 28)
             .padding(.vertical, 18)
@@ -98,7 +121,8 @@ struct Transcript: View {
     }
 
     private func trackHistory<History: View>(_ history: History, scroll: @escaping () -> Void) -> some View {
-        let tail = HistoryTail(last: chat.items.last?.id, lastUser: chat.items.last(where: \.user)?.id)
+        let tail = HistoryTail(last: chat.items.last(where: { $0.removed != true })?.id,
+                               lastUser: chat.items.last(where: { $0.user && $0.removed != true })?.id)
         return history
             .onScrollPhaseChange { _, phase in
                 switch phase {
@@ -128,7 +152,7 @@ struct Transcript: View {
                 }
             }
             .onChange(of: tail) { previous, current in
-                if previous.lastUser != current.lastUser { follow = true }
+                if previous.lastUser != current.lastUser && chat.busy { follow = true }
                 if follow && !scrolling { scroll() }
             }
     }
@@ -156,29 +180,38 @@ private struct MessageRow: View {
     let responding: Bool
     let awaitingApproval: Bool
     let quick: Bool
+    let locked: Bool
+    let edit: () -> Void
+    let delete: () -> Void
     @State private var copied = false
 
     var body: some View {
         VStack(alignment: item.user ? .trailing : .leading, spacing: 9) {
             if item.user {
-                ForEach(item.attachments) { file in
-                    if let data = file.jpeg, let image = NSImage(data: data) {
-                        Image(nsImage: image).resizable().scaledToFit()
-                            .frame(maxWidth: 200, maxHeight: 140).clipShape(RoundedRectangle(cornerRadius: 14))
-                            .accessibilityLabel(file.name)
-                    } else {
-                        Label(file.name, systemImage: "doc.text").font(.callout).lineLimit(1).foregroundStyle(.secondary)
+                HStack(alignment: .bottom, spacing: 5) {
+                    menu.padding(.bottom, 12)
+                    VStack(alignment: .trailing, spacing: 7) {
+                        ForEach(item.attachments) { file in
+                            if let data = file.jpeg, let image = NSImage(data: data) {
+                                Image(nsImage: image).resizable().scaledToFit()
+                                    .frame(maxWidth: 200, maxHeight: 140).clipShape(RoundedRectangle(cornerRadius: 14))
+                                    .accessibilityLabel(file.name)
+                            } else {
+                                Label(file.name, systemImage: "doc.text").font(.callout).lineLimit(1).foregroundStyle(.secondary)
+                            }
+                        }
+                        if !item.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                            Text(verbatim: item.text)
+                                .textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+                                .font(.system(size: quick ? 14 : 15)).lineSpacing(2)
+                                .padding(.horizontal, 15).padding(.vertical, 10)
+                                .background(Color.messageSurface, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+                                .overlay { textMenu }
+                        }
                     }
                 }
-                if !item.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                    Text(verbatim: item.text)
-                        .textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
-                        .font(.system(size: quick ? 14 : 15)).lineSpacing(2)
-                        .padding(.horizontal, 15).padding(.vertical, 10)
-                        .background(Color.messageSurface, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
-                        .contextMenu { Button("Скопировать", action: copy) }
-                        .padding(.leading, quick ? 14 : 70)
-                }
+                .padding(.leading, quick ? 0 : 40)
+                editedLabel
             } else {
                 if item.isReasoning || !item.reasoning.isEmpty {
                     ReasoningPanel(text: item.reasoning, duration: item.reasoningDuration, running: item.isReasoning)
@@ -208,6 +241,7 @@ private struct MessageRow: View {
                     .padding(.horizontal, quick ? 13 : 0)
                     .padding(.vertical, quick ? 10 : 0)
                     .background(.primary.opacity(quick ? 0.12 : 0), in: RoundedRectangle(cornerRadius: 19, style: .continuous))
+                    .overlay { textMenu }
                     .padding(.trailing, quick ? 12 : 0)
                 }
                 ForEach(item.artifacts) { card in
@@ -246,12 +280,14 @@ private struct MessageRow: View {
                     Label(problem, systemImage: "exclamationmark.triangle")
                         .foregroundStyle(.secondary).textSelection(.enabled)
                 }
-                if !awaitingApproval && (item.decode?.rate != nil || (!responding && !item.text.isEmpty)) {
+                if !awaitingApproval && (item.decode?.rate != nil || !responding) {
                     HStack(spacing: 8) {
                         if !responding && !item.text.isEmpty {
                             RoundButton(copied ? "checkmark" : "doc.on.doc", copied ? "Скопировано" : "Скопировать ответ",
                                         diameter: 24, action: copy)
                         }
+                        if !responding { menu }
+                        editedLabel
                         if let rate = item.decode?.rate {
                             Text("\(rate.formatted(.number.precision(.fractionLength(1)))) ток/с")
                                 .font(.caption.monospacedDigit())
@@ -261,6 +297,40 @@ private struct MessageRow: View {
                 }
             }
         }
+        .contextMenu { actions }
+    }
+
+    @ViewBuilder private var editedLabel: some View {
+        if let date = item.editedAt {
+            Text("Изменено").font(.caption).foregroundStyle(.secondary)
+                .help(date.formatted(date: .abbreviated, time: .shortened))
+        }
+    }
+
+    private var menu: some View {
+        Menu { actions } label: {
+            Image(systemName: "ellipsis").foregroundStyle(.secondary)
+                .frame(width: 24, height: 24).contentShape(Circle())
+        }
+        .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
+        .accessibilityLabel(item.user ? "Действия с сообщением" : "Действия с ответом")
+        .accessibilityIdentifier("MessageMenu-\(item.id)")
+        .help("Действия с сообщением")
+    }
+
+    @ViewBuilder private var actions: some View {
+        if !item.text.isEmpty {
+            Button("Скопировать", systemImage: "doc.on.doc", action: copy)
+        }
+        if item.canEdit {
+            Button("Редактировать…", systemImage: "pencil", action: edit).disabled(locked)
+        }
+        Divider()
+        Button("Удалить…", systemImage: "trash", role: .destructive, action: delete).disabled(locked)
+    }
+
+    private var textMenu: some View {
+        MessageTextMenu(locked: locked, edit: edit, delete: delete)
     }
 
     private func copy() {
@@ -268,6 +338,114 @@ private struct MessageRow: View {
         NSPasteboard.general.setString(item.text, forType: .string)
         copied = true
         DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { copied = false }
+    }
+}
+
+// Selectable text has its own AppKit menu. Extend that menu so Copy still
+// operates on the selection and native lookup, translation and services work.
+private struct MessageTextMenu: NSViewRepresentable {
+    let locked: Bool
+    let edit: () -> Void
+    let delete: () -> Void
+
+    func makeNSView(context: Context) -> Target { Target() }
+    func updateNSView(_ view: Target, context: Context) { view.actions = self }
+
+    final class Target: NSView {
+        var actions: MessageTextMenu?
+        override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            let center = NotificationCenter.default
+            center.removeObserver(self, name: NSMenu.didBeginTrackingNotification, object: nil)
+            if window != nil {
+                center.addObserver(self, selector: #selector(extendMenu), name: NSMenu.didBeginTrackingNotification, object: nil)
+            }
+        }
+
+        @objc private func extendMenu(_ note: Notification) {
+            // In an unclipped hosting view visibleRect can span the whole scroll area.
+            guard actions?.locked == false, let window, let event = NSApp.currentEvent,
+                  event.window === window, event.type == .rightMouseDown || event.type == .leftMouseDown,
+                  !isHiddenOrHasHiddenAncestor,
+                  bounds.intersection(visibleRect).contains(convert(event.locationInWindow, from: nil)),
+                  let menu = note.object as? NSMenu, menu.supermenu == nil,
+                  !menu.items.contains(where: { $0.action == #selector(editMessage) }),
+                  let copy = menu.items.firstIndex(where: { $0.action == #selector(NSText.copy(_:)) }) else { return }
+            func add(_ title: String, _ symbol: String, _ action: Selector, at index: Int) {
+                let item = menu.insertItem(withTitle: title, action: action, keyEquivalent: "", at: index)
+                item.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)
+                item.target = self
+            }
+            let end = menu.items[copy...].firstIndex(where: \.isSeparatorItem) ?? menu.items.count
+            menu.insertItem(.separator(), at: end)
+            add("Редактировать…", "pencil", #selector(editMessage), at: end + 1)
+            add("Удалить…", "trash", #selector(deleteMessage), at: end + 2)
+        }
+
+        @objc private func editMessage() { actions?.edit() }
+        @objc private func deleteMessage() { actions?.delete() }
+    }
+}
+
+private struct EditMessageView: View {
+    @Environment(\.dismiss) private var dismiss
+    @ObservedObject var workspace: DesktopWorkspace
+    let item: ChatItem
+    let quick: Bool
+    @State private var text: String
+    @State private var problem: String?
+    @FocusState private var focused: Bool
+
+    init(workspace: DesktopWorkspace, item: ChatItem, quick: Bool) {
+        self.workspace = workspace
+        self.item = item
+        self.quick = quick
+        _text = State(initialValue: item.text)
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Text(item.user ? "Редактировать сообщение" : "Редактировать ответ").font(.headline)
+            TextEditor(text: $text)
+                .font(.system(size: 15))
+                .scrollContentBackground(.hidden)
+                .focused($focused)
+                .padding(9)
+                .background(Color(nsColor: .textBackgroundColor), in: RoundedRectangle(cornerRadius: 10))
+                .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(.primary.opacity(0.13)))
+                .frame(height: quick ? 144 : 218)
+                .accessibilityLabel("Текст сообщения")
+                .accessibilityIdentifier("EditMessageText")
+                .disabled(workspace.changingMessage)
+            if let problem {
+                Text(problem).foregroundStyle(Color.warningText).font(.callout).fixedSize(horizontal: false, vertical: true)
+            }
+            HStack {
+                Spacer()
+                Button("Отмена") { dismiss() }
+                    .keyboardShortcut(.cancelAction)
+                    .disabled(workspace.changingMessage)
+                Button("Сохранить") {
+                    Task {
+                        do {
+                            try await workspace.editMessage(item, text: text)
+                            dismiss()
+                        } catch { problem = error.localizedDescription }
+                    }
+                }
+                .buttonStyle(.borderedProminent).tint(.actionFill)
+                .keyboardShortcut(.return, modifiers: .command)
+                .help("Сохранить  ⌘↩")
+                .accessibilityIdentifier("SaveMessage")
+                .disabled(workspace.blocked || text == item.text || text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            }
+        }
+        .padding(20)
+        .frame(width: quick ? 356 : 510)
+        .interactiveDismissDisabled(workspace.changingMessage)
+        .onAppear { focused = true }
     }
 }
 

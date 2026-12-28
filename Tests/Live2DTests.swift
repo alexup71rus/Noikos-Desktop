@@ -65,6 +65,117 @@ final class Live2DTests: XCTestCase {
         XCTAssertLessThan(quietSpeech[lip, default: 1], speech[lip, default: 0])
     }
 
+    @MainActor
+    func testHappyMotionFadesWhenInterruptedOrFinished() async throws {
+        let character = try characterWithMotionFixture()
+        var animation = LiveCharacterAnimation(character: character)
+        func frame(_ phase: CompanionPhase) -> [String: Float] {
+            animation.parameters(delta: 0.01, phase: phase, level: 0, cursor: .zero,
+                                 reduceMotion: false, animateIdle: false, physicsStrength: 0)
+        }
+
+        let entering = frame(.happy)
+        XCTAssertLessThan(entering["ParamAngleY", default: 25], 2)
+        for _ in 0..<29 { _ = frame(.happy) }
+        let happy = frame(.happy)
+        XCTAssertGreaterThan(happy["ParamAngleY", default: 0], 24)
+        XCTAssertGreaterThan(happy["ParamAngleX", default: 0], 8)
+
+        let interrupted = frame(.idle)
+        XCTAssertGreaterThan(interrupted["ParamAngleY", default: 0], 23)
+        XCTAssertGreaterThan(interrupted["ParamAngleX", default: 0], 8)
+        for _ in 0..<20 { _ = frame(.idle) }
+        XCTAssertEqual(frame(.idle)["ParamAngleY"], character.rig.defaults["ParamAngleY"])
+
+        for _ in 0..<83 { _ = frame(.happy) }
+        let beforeEnd = frame(.happy)
+        let atEnd = frame(.happy)
+        XCTAssertLessThan(abs(atEnd["ParamAngleY", default: 0] - beforeEnd["ParamAngleY", default: 0]), 1)
+        XCTAssertEqual(atEnd["ParamAngleY", default: -1], character.rig.defaults["ParamAngleY", default: 0],
+                       accuracy: 0.001)
+    }
+
+    @MainActor
+    func testIdleMotionLoopsAndCanSettleWhenTurnedOff() async throws {
+        let character = try characterWithMotionFixture()
+        var animation = LiveCharacterAnimation(character: character)
+        func angle(animateIdle: Bool = true) -> Float {
+            animation.parameters(delta: 0.01, phase: .idle, level: 0, cursor: .zero,
+                                 reduceMotion: false, animateIdle: animateIdle, physicsStrength: 0)["ParamAngleX", default: 0]
+        }
+
+        for _ in 0..<98 { _ = angle() }
+        let beforeLoop = angle()
+        _ = angle()
+        let afterLoop = angle()
+        XCTAssertLessThan(abs(afterLoop - beforeLoop), 1)
+        XCTAssertGreaterThan(abs(afterLoop), 5)
+        let disabling = angle(animateIdle: false)
+        XCTAssertLessThan(abs(disabling - afterLoop), 1)
+        for _ in 0..<20 { _ = angle(animateIdle: false) }
+        XCTAssertEqual(angle(animateIdle: false), character.rig.defaults["ParamAngleX", default: 0])
+        XCTAssertLessThan(abs(angle()), 1)
+    }
+
+    @MainActor
+    func testSpeakingUsesAuthoredMotionAndAudioWithReduceMotion() async throws {
+        let character = try characterWithMotionFixture()
+        XCTAssertTrue(try XCTUnwrap(character.speakingMotion).loops)
+        let lip = try XCTUnwrap(character.lipSyncIDs.first)
+        let neutral = try XCTUnwrap(character.rig.defaults[lip])
+        let upperBound = try XCTUnwrap(character.rig.ranges[lip]).upperBound
+        var animation = LiveCharacterAnimation(character: character)
+        func frame(level: Double, reduceMotion: Bool = false) -> [String: Float] {
+            animation.parameters(delta: 0.05, phase: .speaking, level: level, cursor: .zero,
+                                 reduceMotion: reduceMotion, animateIdle: false, physicsStrength: 0)
+        }
+
+        for _ in 0..<18 { _ = frame(level: 0) }
+        let silence = frame(level: 0)
+        XCTAssertGreaterThan(silence["ParamAngleX", default: 0], 14)
+        XCTAssertEqual(silence[lip, default: -1], neutral, accuracy: 0.001)
+        let loud = frame(level: 1)
+        XCTAssertGreaterThan(loud[lip, default: 0], neutral + 0.25)
+        XCTAssertLessThanOrEqual(loud[lip, default: 1], upperBound)
+        let reduced = frame(level: 1, reduceMotion: true)
+        XCTAssertEqual(reduced["ParamAngleX"], character.rig.defaults["ParamAngleX"])
+        XCTAssertGreaterThan(reduced[lip, default: 0], neutral + 0.25)
+    }
+
+    @MainActor
+    private func characterWithMotionFixture() throws -> LiveCharacter {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.copyItem(at: LiveCharacter.bundledURL, to: root)
+        addTeardownBlock { try FileManager.default.removeItem(at: root) }
+        let manifestURL = try LiveCharacter.manifest(at: root)
+        var manifest = try XCTUnwrap(try JSONSerialization.jsonObject(with: Data(contentsOf: manifestURL)) as? [String: Any])
+        var files = try XCTUnwrap(manifest["FileReferences"] as? [String: Any])
+        files["Motions"] = [
+            "Idle": [["File": "idle.motion3.json"]],
+            "Happy": [["File": "happy.motion3.json"]],
+            "TaLkInG": [["File": "invalid.motion3.json"], ["File": "talk.motion3.json"]],
+        ]
+        files["Expressions"] = [["Name": "smile", "File": "smile.exp3.json"]]
+        manifest["FileReferences"] = files
+        try JSONSerialization.data(withJSONObject: manifest).write(to: manifestURL)
+        try Data(#"{"Parameters":[{"Id":"ParamAngleX","Value":10,"Blend":"Overwrite"}]}"#.utf8)
+            .write(to: root.appendingPathComponent("smile.exp3.json"))
+        try Data("{}".utf8).write(to: root.appendingPathComponent("invalid.motion3.json"))
+
+        func writeMotion(_ name: String, duration: Double, loops: Bool, curves: [String: [Double]]) throws {
+            let motion: [String: Any] = [
+                "Meta": ["Duration": duration, "Loop": loops] as [String: Any],
+                "Curves": curves.map { ["Target": "Parameter", "Id": $0.key, "Segments": $0.value] as [String: Any] },
+            ]
+            try JSONSerialization.data(withJSONObject: motion).write(to: root.appendingPathComponent(name))
+        }
+        try writeMotion("idle.motion3.json", duration: 1, loops: true, curves: ["ParamAngleX": [0, -8, 0, 1, 16]])
+        try writeMotion("happy.motion3.json", duration: 0.85, loops: false, curves: ["ParamAngleY": [0, 25]])
+        try writeMotion("talk.motion3.json", duration: 0.6, loops: true,
+                        curves: ["ParamAngleX": [0, 15], "ParamMouthOpenY": [0, 0.8]])
+        return try LiveCharacter(url: root)
+    }
+
     func testPhysicsStrengthScalesTheSimulatedChangeAndClampsOutput() throws {
         let fixture = Data("""
         {

@@ -12,7 +12,7 @@ protocol GPTLiveAudioSession: AnyObject {
                onError: @escaping (String) -> Void) async throws
     func finishCapture() throws -> GPTLiveCapture.Chunk?
     func openPlayback() throws
-    func openPlayback(onError: @escaping (String) -> Void) throws
+    func openPlayback(onLevel: @escaping (Double, Bool) -> Void, onError: @escaping (String) -> Void) throws
     func play(_ pcm: Data)
     func interrupt()
     func stop()
@@ -20,7 +20,6 @@ protocol GPTLiveAudioSession: AnyObject {
 
 extension GPTLiveAudioSession {
     var hasPendingPlayback: Bool { hasAudiblePlayback }
-    func openPlayback(onError: @escaping (String) -> Void) throws { try openPlayback() }
 }
 
 @MainActor
@@ -49,7 +48,7 @@ final class GPTLiveAudio: GPTLiveAudioSession {
     private var inputPump: Task<Void, Never>?
     private var flush: Task<Void, Never>?
     private var drain: Task<Void, Never>?
-    private var activity = GPTLiveSpeechActivity()
+    private var activity = PlaybackSpeechActivity()
     private var meterResetAt = 0.0
     private var meter = 0.0
 
@@ -118,11 +117,12 @@ final class GPTLiveAudio: GPTLiveAudioSession {
         try openGraph(capturing: false)
     }
 
-    func openPlayback(onError: @escaping (String) -> Void) throws {
+    func openPlayback(onLevel: @escaping (Double, Bool) -> Void, onError: @escaping (String) -> Void) throws {
         stop()
         sessionID = UUID()
         playbackOnly = true
         bluetoothOutput = VoiceAudioRoute.current.outputIsBluetooth ? Self.currentOutput : nil
+        self.onLevel = onLevel
         self.onError = onError
         do {
             try openPlayback()
@@ -400,7 +400,7 @@ final class GPTLiveAudio: GPTLiveAudioSession {
             guard !Task.isCancelled, let self, self.pending.scheduledFrames == 0 else { return }
             self.drain = nil
             if self.activity.isSpeaking {
-                self.activity = GPTLiveSpeechActivity()
+                self.activity = PlaybackSpeechActivity()
                 self.meter = 0
                 self.onLevel?(0, false)
             }
@@ -415,7 +415,7 @@ final class GPTLiveAudio: GPTLiveAudioSession {
         drain = nil
         if preservingPlayback { pending.rescheduleUnplayed() }
         else { pending = GPTLivePCMQueue() }
-        activity = GPTLiveSpeechActivity()
+        activity = PlaybackSpeechActivity()
         meterResetAt = ProcessInfo.processInfo.systemUptime
         meter = 0
         player?.stop()
@@ -496,9 +496,9 @@ final class GPTLiveCaptureQueue: Sendable {
     }
 }
 
-/// Live servers can stream silence continuously. Only the rendered signal can
-/// start the speaking indicator, and brief intra-word gaps keep it steady.
-struct GPTLiveSpeechActivity {
+/// Only audible playback starts the speaking indicator. Brief gaps in the
+/// rendered signal keep it steady.
+struct PlaybackSpeechActivity {
     private(set) var isSpeaking = false
     private var lastAudible: TimeInterval = 0
 

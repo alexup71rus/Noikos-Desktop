@@ -110,7 +110,7 @@ final class GPTLiveAudioTests: XCTestCase {
     func testStreamingSilenceDoesNotActivatePlaybackIndicator() throws {
         let format = try playbackFormat()
         var queue = GPTLivePCMQueue()
-        var activity = GPTLiveSpeechActivity()
+        var activity = PlaybackSpeechActivity()
         func level(of data: Data) throws -> Double {
             queue.append(data)
             let buffer = try XCTUnwrap(queue.schedule(format: format, maxFrames: 1000))
@@ -430,6 +430,9 @@ private final class TestAudio: GPTLiveAudioSession {
     }
 
     func openPlayback() throws { playbackStarts += 1 }
+    func openPlayback(onLevel: @escaping (Double, Bool) -> Void, onError: @escaping (String) -> Void) throws {
+        XCTFail("Conversation opened preview playback")
+    }
 
     func play(_ pcm: Data) {
         played.append(pcm)

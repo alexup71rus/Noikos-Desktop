@@ -244,6 +244,11 @@ struct ChatItem: Identifiable, Codable {
     private(set) var id = UUID()
     let user: Bool
     var text = ""
+    var editedAt: Date?
+    // History and compaction address question/answer pairs. A deleted half
+    // leaves only a fresh, empty slot until its counterpart is deleted too.
+    var removed: Bool?
+    var canEdit: Bool { removed != true && (!text.isEmpty || user && !attachments.isEmpty) }
     var attachments: [Attachment] = []
     var activities: [ToolActivity] = []
     var artifacts: [Artifact] = []
@@ -334,6 +339,9 @@ extension ChatInference {
 @MainActor
 final class ChatSession: ObservableObject {
     @Published private(set) var items: [ChatItem] = []
+    // Streaming updates usually need no copy of the full transcript.
+    private var hasEmptySlots = false
+    var messages: [ChatItem] { hasEmptySlots ? items.filter { $0.removed != true } : items }
     @Published private(set) var busy = false
     @Published private(set) var hasUnavailableHistory = false
     @Published private var studioAdapterSnapshot: (location: StudioAdapterLocation, adapters: [ModelStudioAdapter])?
@@ -433,6 +441,7 @@ final class ChatSession: ObservableObject {
     private var studioAdaptersNeedRefresh = false
     private var checkpoint: Task<Void, Never>?
     private var resetTask: Task<Void, Never>?
+    private var historyChange: Task<Void, Error>?
     private var historyPaused = false
 
     private var pendingSkillDraft: SkillDraft?
@@ -458,6 +467,7 @@ final class ChatSession: ObservableObject {
         catalog.selectionChanged.sink { [weak self] in self?.syncModel() }.store(in: &observers)
         do {
             if let restored = try store?.load() {
+                hasEmptySlots = restored.items.contains { $0.removed == true }
                 items = restored.items
                 contextStart = restored.contextStart
                 currentScope = restored.currentScope
@@ -800,6 +810,7 @@ final class ChatSession: ObservableObject {
     }
 
     private func clearSession() {
+        hasEmptySlots = false
         items.removeAll()
         contextStart = 0
         currentScope = ""
@@ -830,7 +841,40 @@ final class ChatSession: ObservableObject {
 
     func resumeHistory() { historyPaused = false }
 
+    func changeMessage(_ original: ChatItem, to text: String?) async throws {
+        guard !historyPaused, !localGenerationActive, !hasUnavailableHistory,
+              resetTask == nil, approval == nil, skillDraft == nil else {
+            throw SuperGemError("Дождитесь завершения текущего действия.")
+        }
+        var updated = historySnapshot
+        let pair = try updated.changeMessage(original, to: text)
+        historyPaused = true
+        defer { historyPaused = false; historyChange = nil }
+        let change = Task { [self, updated] in
+            if let store {
+                do {
+                    try await store.saveChange(updated, pair: pair, previousCount: items.count)
+                } catch {
+                    throw SuperGemError("Не удалось сохранить изменения. Проверьте доступ к папке чатов.")
+                }
+            }
+            hasEmptySlots = updated.items.contains { $0.removed == true }
+            items = updated.items
+            contextStart = updated.contextStart
+            currentScope = updated.currentScope
+            memory = updated.memory
+            usage = updated.usage
+            await engine.resetConversation()
+        }
+        historyChange = change
+        try await change.value
+    }
+
     func saveForBackground() async {
+        if let historyChange {
+            try? await historyChange.value
+            return
+        }
         if let resetTask {
             await resetTask.value
             return

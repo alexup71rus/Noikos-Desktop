@@ -27,6 +27,9 @@ final class DesktopCompanion: ObservableObject {
     @Published private(set) var recent: [String]
     @Published private(set) var installedModels: Set<CompanionModelPack>
     @Published private(set) var downloadingModels: Set<CompanionModelPack> = []
+    @Published private(set) var downloadProgress: [CompanionModelPack: Double] = [:]
+    private var downloads: [CompanionModelPack: Task<Void, Never>] = [:]
+    @Published fileprivate var dragging = false
     @Published private(set) var modelErrors: [CompanionModelPack: String] = [:]
     @Published var error: String?
     @Published var enabled: Bool {
@@ -172,6 +175,12 @@ final class DesktopCompanion: ObservableObject {
         }
     }
 
+    nonisolated static func localModelName(_ path: String) -> String {
+        let url = URL(fileURLWithPath: path)
+        if url.lastPathComponent == "pet.json" { return url.deletingLastPathComponent().lastPathComponent }
+        return url.deletingPathExtension().deletingPathExtension().lastPathComponent
+    }
+
     func select(_ id: String) {
         do {
             let previous = selection
@@ -191,13 +200,21 @@ final class DesktopCompanion: ObservableObject {
                     character = nil
                     selection = requested.id
                 } else {
-                    let url = requested.map(modelStore.entryURL) ?? URL(fileURLWithPath: id)
-                    let manifest = try LiveCharacter.manifest(at: url)
+                    let url = (requested.map(modelStore.entryURL) ?? URL(fileURLWithPath: id))
+                        .standardizedFileURL.resolvingSymlinksInPath()
+                    let pet = url.hasDirectoryPath ? url.appending(path: "pet.json") : url
+                    let frames = pet.lastPathComponent == "pet.json" && FileManager.default.fileExists(atPath: pet.path)
+                    let manifest = try frames ? pet : LiveCharacter.manifest(at: url)
                     let pack = requested ?? CompanionModelPack.allCases.first {
                         $0.spriteRows == nil && modelStore.entryURL($0).standardizedFileURL.resolvingSymlinksInPath() == manifest
                     }
-                    character = try LiveCharacter(url: manifest, displayName: pack?.name)
-                    sprite = nil
+                    if frames {
+                        sprite = try CompanionSprite(manifest: manifest, name: pack?.name ?? Self.localModelName(manifest.path))
+                        character = nil
+                    } else {
+                        character = try LiveCharacter(url: manifest, displayName: pack?.name)
+                        sprite = nil
+                    }
                     selection = pack?.id ?? manifest.path
                     if pack == nil {
                         recent = [selection] + recent.filter { $0 != selection }
@@ -214,7 +231,7 @@ final class DesktopCompanion: ObservableObject {
     }
 
     func installedSpriteURL(_ pack: CompanionModelPack) -> URL? {
-        guard pack.spriteRows != nil, installedModels.contains(pack) else { return nil }
+        guard !pack.isLive2D, installedModels.contains(pack) else { return nil }
         return modelStore.entryURL(pack)
     }
 
@@ -226,15 +243,27 @@ final class DesktopCompanion: ObservableObject {
     func downloadModel(_ pack: CompanionModelPack) {
         guard !installedModels.contains(pack), downloadingModels.insert(pack).inserted else { return }
         modelErrors[pack] = nil
-        Task { [weak self, modelStore] in
+        downloads[pack] = Task { [weak self, modelStore] in
             do {
-                try await modelStore.download(pack)
+                try await modelStore.download(pack) { [weak self] value in
+                    await self?.reportProgress(value, pack: pack)
+                }
                 self?.refreshModels()
             } catch {
-                self?.modelErrors[pack] = error.localizedDescription
+                if !Task.isCancelled { self?.modelErrors[pack] = error.localizedDescription }
             }
+            self?.downloadProgress[pack] = nil
             self?.downloadingModels.remove(pack)
+            self?.downloads[pack] = nil
         }
+    }
+
+    private func reportProgress(_ value: Double, pack: CompanionModelPack) {
+        downloadProgress[pack] = value
+    }
+
+    func cancelDownload(_ pack: CompanionModelPack) {
+        downloads[pack]?.cancel()
     }
 
     func deleteModel(_ pack: CompanionModelPack) {
@@ -343,6 +372,7 @@ final class DesktopCompanion: ObservableObject {
     }
 
     func dismiss() {
+        dragging = false
         subtitles?.dismiss()
         window?.orderOut(nil)
         window?.contentView = nil
@@ -407,18 +437,21 @@ private final class CompanionPanel: NSPanel {
 struct CompanionPortrait: View {
     @ObservedObject var companion: DesktopCompanion
     var pointer: (() -> CloudPointer)? = nil
+    var speechPreview: Double? = nil
 
     var body: some View {
+        let phase: CompanionPhase = speechPreview == nil ? companion.phase : .speaking
+        let level = speechPreview ?? companion.level
         if let model = companion.character {
-            LiveCharacterView(character: model, phase: companion.phase, level: companion.level,
+            LiveCharacterView(character: model, phase: phase, level: level,
                               frameRate: companion.frameRate, followsPointer: companion.followsPointer,
                               animateIdle: companion.animateIdle, physicsStrength: companion.physicsStrength)
         } else if let sprite = companion.sprite {
-            CompanionSpriteView(sprite: sprite, phase: companion.phase,
+            CompanionSpriteView(sprite: sprite, phase: phase, level: level, dragging: companion.dragging,
                                 frameInterval: companion.frameRate.interval, animateIdle: companion.animateIdle)
                 .id(companion.selection)
         } else {
-            GemCloud(phase: companion.phase, level: companion.level, pointer: companion.followsPointer ? pointer : nil,
+            GemCloud(phase: phase, level: level, pointer: companion.followsPointer ? pointer : nil,
                      frameRate: companion.frameRate, animateIdle: companion.animateIdle)
         }
     }
@@ -441,6 +474,7 @@ private final class CompanionHost: NSHostingView<CompanionPortrait> {
         guard let offset else { return }
         let pointer = NSEvent.mouseLocation
         if let origin, hypot(pointer.x - origin.x, pointer.y - origin.y) < 3 { return }
+        if origin != nil && companion.sprite?.sequence != nil { companion.dragging = true }
         origin = nil
         companion.drag(to: .init(x: pointer.x - offset.x, y: pointer.y - offset.y))
     }
@@ -448,6 +482,7 @@ private final class CompanionHost: NSHostingView<CompanionPortrait> {
     override func mouseUp(with event: NSEvent) {
         guard offset != nil else { return }
         let click = origin != nil
+        if companion.dragging { companion.dragging = false }
         offset = nil
         origin = nil
         if click { openChat() } else { companion.moved() }

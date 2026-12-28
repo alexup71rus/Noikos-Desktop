@@ -57,6 +57,7 @@ final class LiveCharacter {
     let lipSyncIDs: [String]
     let idleMotion: MotionClip?
     let happyMotion: MotionClip?
+    let speakingMotion: MotionClip?
     let happyExpression: ExpressionClip?
     private let physics: PuppetPhysics?
     var hasPhysics: Bool { physics?.hasOutputs == true }
@@ -75,12 +76,12 @@ final class LiveCharacter {
         for metadata in [files.Pose, files.DisplayInfo, files.UserData].compactMap({ $0 }) {
             _ = try Self.asset(metadata, in: directory)
         }
-        var motions: [String: URL] = [:]
+        var motions: [String: [URL]] = [:]
         for (group, clips) in (files.Motions ?? [:]).sorted(by: { $0.key < $1.key }) {
             for clip in clips {
                 let motion = try Self.asset(clip.File, in: directory)
                 let key = group.lowercased()
-                if motions[key] == nil { motions[key] = motion }
+                motions[key, default: []].append(motion)
                 if let sound = clip.Sound, !sound.isEmpty { _ = try Self.asset(sound, in: directory) }
             }
         }
@@ -91,9 +92,15 @@ final class LiveCharacter {
                 happyExpression = try? ExpressionClip(data: Self.read(url, limit: 1024 * 1024))
             }
         }
-        func motion(_ url: URL?) -> MotionClip? {
-            guard let url else { return nil }
-            return try? MotionClip(data: Self.read(url, limit: 4 * 1024 * 1024))
+        func motion(for groups: [String]) -> MotionClip? {
+            for group in groups {
+                for url in motions[group] ?? [] {
+                    if let clip = try? MotionClip(data: Self.read(url, limit: 4 * 1024 * 1024)), clip.duration > 0.001 {
+                        return clip
+                    }
+                }
+            }
+            return nil
         }
         let physicsURL = try files.Physics.map { try Self.asset($0, in: directory) }
         self.physics = physicsURL.flatMap { url in
@@ -113,8 +120,9 @@ final class LiveCharacter {
         self.rig = rig
         blinkIDs = parameters(for: "EyeBlink", fallback: ["ParamEyeLOpen", "ParamEyeROpen"])
         lipSyncIDs = parameters(for: "LipSync", fallback: ["ParamMouthOpenY", "ParamMouthOpen"])
-        idleMotion = motion(motions["idle"])
-        happyMotion = motion(motions["happy"] ?? motions["hello"])
+        idleMotion = motion(for: ["idle"])
+        happyMotion = motion(for: ["happy", "hello"])
+        speakingMotion = motion(for: ["speaking", "talking", "speak", "talk", "speech", "lipsync"])
         self.happyExpression = happyExpression
         scene = try LiveCharacterScene(rig: rig, textures: textures, painter: LiveCharacterPainter.shared.get())
     }

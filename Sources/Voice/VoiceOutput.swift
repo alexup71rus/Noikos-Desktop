@@ -152,7 +152,7 @@ final class VoiceOutput: NSObject, DialogueOutput, AVSpeechSynthesizerDelegate, 
     private var completion: CheckedContinuation<Void, Error>?
     private var level: ((Double) -> Void)?
     private var generation = UUID()
-    private var wordStart: TimeInterval = 0
+    private var wordStart: TimeInterval?
     private var caption: ((String) -> Void)?
     private var pages: [(start: Double, text: String)] = []
     private var currentPage: Int?
@@ -173,7 +173,15 @@ final class VoiceOutput: NSObject, DialogueOutput, AVSpeechSynthesizerDelegate, 
         let deadline = ContinuousClock.now.advanced(by: .milliseconds(2600))
         level = onLevel
         caption = onCaption
-        defer { if generation == id { level = nil; caption = nil } }
+        startMeter()
+        defer {
+            if generation == id {
+                meter?.cancel()
+                meter = nil
+                level = nil
+                caption = nil
+            }
+        }
         let downloaded = library.installed.contains { $0.id == choice.voiceID }
         let phrases = SpokenText.phrases(text)
         func generate(_ phrase: String) -> Task<Data, Error> {
@@ -211,7 +219,6 @@ final class VoiceOutput: NSObject, DialogueOutput, AVSpeechSynthesizerDelegate, 
                 try await withCheckedThrowingContinuation { continuation in
                     completion = continuation
                     synthesizer.speak(utterance)
-                    startMeter()
                 }
             }
         }
@@ -237,7 +244,6 @@ final class VoiceOutput: NSObject, DialogueOutput, AVSpeechSynthesizerDelegate, 
                 try await withCheckedThrowingContinuation { continuation in
                     completion = continuation
                     guard player.play() else { finish(PlaybackInterrupted(offset: offset)); return }
-                    startMeter()
                 }
                 return
             } catch let interruption as PlaybackInterrupted {
@@ -266,14 +272,17 @@ final class VoiceOutput: NSObject, DialogueOutput, AVSpeechSynthesizerDelegate, 
                 return
             }
             playback?.confirmed = player.currentTime
+            guard player.isPlaying else { level?(0); return }
             displayCaption(at: player.currentTime / max(0.01, player.duration))
             player.updateMeters()
             let power = Double(player.averagePower(forChannel: 0))
             level?(min(1, max(0, (power + 48) / 36)))
-        } else {
+        } else if let wordStart, synthesizer.isSpeaking, !synthesizer.isPaused {
             // System voices expose word timing, but don't expose the playback buffer.
             let elapsed = ProcessInfo.processInfo.systemUptime - wordStart
             level?(elapsed < 0.6 ? 0.22 + 0.72 * abs(sin(elapsed * 19 + 0.7)) : 0)
+        } else {
+            level?(0)
         }
     }
 
@@ -285,6 +294,8 @@ final class VoiceOutput: NSObject, DialogueOutput, AVSpeechSynthesizerDelegate, 
 
     func stop() {
         generation = UUID()
+        meter?.cancel()
+        meter = nil
         if utterance != nil { synthesizer.stopSpeaking(at: .immediate) }
         finish(CancellationError())
         level = nil
@@ -292,13 +303,12 @@ final class VoiceOutput: NSObject, DialogueOutput, AVSpeechSynthesizerDelegate, 
     }
 
     private func finish(_ error: Error? = nil) {
-        meter?.cancel()
-        meter = nil
         player?.delegate = nil
         if error != nil { player?.stop() }
         player = nil
         playback = nil
         utterance = nil
+        wordStart = nil
         level?(0)
         let current = completion
         completion = nil

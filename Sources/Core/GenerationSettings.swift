@@ -74,6 +74,20 @@ struct ContextMemory: Codable {
         for i in stride(from: start, to: items.count - 2, by: 2) {
             let question = items[i], answer = items[i + 1]
             guard question.user, !answer.user else { continue }
+            // Some local templates require strict user/assistant alternation.
+            // Keep the surviving side in its own role, without replaying deleted data.
+            if question.removed == true {
+                guard !answer.text.isEmpty, answer.interruption == nil, answer.problem == nil,
+                      !answer.failedToolResponse else { continue }
+                result.append((i, Turn(role: "user", text: "[Вопрос удалён]")))
+                result.append((i + 1, Turn(role: "assistant", text: answer.text)))
+                continue
+            }
+            if answer.removed == true {
+                result.append((i, question.turn(vision: vision)))
+                result.append((i + 1, Turn(role: "assistant", text: "[Ответ удалён]")))
+                continue
+            }
             if let interruption = answer.interruption {
                 if i == items.count - 4, let notice = interruption.continuationNotice, !question.text.isEmpty {
                     result.append((i, Turn(role: "user", text: question.text, sentAt: question.createdAt, utcOffset: question.utcOffset)))

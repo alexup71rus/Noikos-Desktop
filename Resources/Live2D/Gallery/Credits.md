@@ -8,9 +8,17 @@
 
 ## Модели из dsh-pet с превью на GitHub
 
-Эти пять моделей и их миниатюры загружаются из [dsh-pet](https://github.com/zhu1090093659/dsh-pet/tree/8c8e17d6f81b02f93c254e7da8a38c9489c5d105/assets) отдельно от приложения. Условия приведены по данным авторов.
+Модели и миниатюры из этого раздела загружаются отдельно от приложения. Условия приведены по данным авторов. [Исходники dsh-pet](https://github.com/zhu1090093659/dsh-pet/tree/8c8e17d6f81b02f93c254e7da8a38c9489c5d105/assets)
 
 - [Long Niang](https://github.com/zhu1090093659/dsh-pet/blob/8c8e17d6f81b02f93c254e7da8a38c9489c5d105/assets/long-niang/pet.json) от ZipZipPipe, адаптация zhangyue311, и [Starry Doll](https://github.com/zhu1090093659/dsh-pet/blob/8c8e17d6f81b02f93c254e7da8a38c9489c5d105/assets/starry-doll/pet.json) от Theater-ahyeon — [CC BY-NC-SA 4.0](https://creativecommons.org/licenses/by-nc-sa/4.0/deed.ru).
 - [Whale Girl](https://github.com/zhu1090093659/dsh-pet/blob/8c8e17d6f81b02f93c254e7da8a38c9489c5d105/assets/whale/pet.json) от dsh-web — BSD-3-Clause.
 - [Whale Girl Refined](https://github.com/zhu1090093659/dsh-pet/blob/8c8e17d6f81b02f93c254e7da8a38c9489c5d105/assets/whale-refined/pet.json) от dsh-web — MIT. Вариант на основе [темы DeepSeek-Whale](https://github.com/zhu1090093659/dsh-web/commit/87edd7ff4800dffd40bc93fb76e4ae450390facd) от powerdog996.
 - [Deep-chan](https://github.com/zhu1090093659/dsh-pet/blob/8c8e17d6f81b02f93c254e7da8a38c9489c5d105/THIRD_PARTY_NOTICES.md#deep-chan-pet-assetsdeep-chan) от Daizhdd — неофициальная работа по мотивам DeepSeek. Только для личного некоммерческого использования.
+
+### Покадровые модели
+
+Кадры и превью Doro, Miku, Jyn, Jyn Foxtail и Jyn Mini © 2026 stushansusu (涂山苏苏, также 11726). Лицензия MIT распространяется на вклад автора. При распространении сохраняйте уведомление об авторстве и текст лицензии. Условия использования образов приведены ниже. [Текст MIT](https://github.com/zhu1090093659/dsh-pet/blob/8c8e17d6f81b02f93c254e7da8a38c9489c5d105/THIRD_PARTY_NOTICES.md#mit-license-copyright-c-2026-stushansusu)
+
+- Doro — неофициальная фанатская работа по мотивам Dorothy из Goddess of Victory: Nikke. Права на персонажа принадлежат правообладателям оригинала, включая SHIFT UP. Только для личного некоммерческого использования. [Условия dsh-pet](https://github.com/zhu1090093659/dsh-pet/blob/8c8e17d6f81b02f93c254e7da8a38c9489c5d105/THIRD_PARTY_NOTICES.md#doro-pet-assetsdoro)
+- Jyn, Jyn Foxtail и Jyn Mini (`jyn-loli` в dsh-pet) — неофициальные фанатские варианты девушки-кита по мотивам знака DeepSeek. Название и знак принадлежат DeepSeek. Модели в галерее предназначены для личного некоммерческого использования. [Уведомление о серии Jyn](https://github.com/zhu1090093659/dsh-pet/blob/8c8e17d6f81b02f93c254e7da8a38c9489c5d105/THIRD_PARTY_NOTICES.md#jyn-loli-pet-assetsjyn-loli)
+- Miku — фанатская работа с образом Хацунэ Мику, © Crypton Future Media, Inc. Использование образа регулирует Piapro Character License. Для использования за пределами её условий требуется разрешение правообладателя. [Условия dsh-pet](https://github.com/zhu1090093659/dsh-pet/blob/8c8e17d6f81b02f93c254e7da8a38c9489c5d105/THIRD_PARTY_NOTICES.md#miku-pet-assetsmiku) · [Piapro Character License](https://piapro.jp/license/pcl) · [Разъяснения Crypton](https://piapro.net/intl/en_for_creators.html)

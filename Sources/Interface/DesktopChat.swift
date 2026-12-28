@@ -164,7 +164,7 @@ private struct MainConversation: View {
                 }
                 Spacer().frame(height: 24)
             } else {
-                Transcript(chat: chat, quick: false)
+                Transcript(workspace: workspace, chat: chat, quick: false, talking: talking)
             }
             VStack(spacing: 10) {
                 if let approval = chat.approval {
@@ -339,7 +339,7 @@ private struct QuickContent: View {
                     .accessibilityIdentifier("OpenMain")
             }.frame(height: QuickPanelLayout.header).padding(.horizontal, 3)
             if !direct && !chat.items.isEmpty {
-                Transcript(chat: chat, quick: true)
+                Transcript(workspace: workspace, chat: chat, quick: true, talking: talking)
             }
             VStack(spacing: 8) {
                 if let approval = chat.approval { ApprovalBar(approval: approval, chat: chat) }

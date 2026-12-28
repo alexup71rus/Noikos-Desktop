@@ -154,17 +154,17 @@ final class ApplicationController: NSObject, NSApplicationDelegate, ObservableOb
         panelObservers.removeAll()
         dialogue.end()
         voice.stop()
-        let speech = dialogue.$stage.combineLatest(dialogue.levels, dialogue.$previewing, dialogue.$preparingPreview)
+        let speech = dialogue.$stage.combineLatest(dialogue.levels, dialogue.speechLevels, dialogue.$preparingPreview)
         chat.$busy.combineLatest(voice.$listening, speech, chat.$approval)
             .sink { [weak self] busy, dictating, state, approval in
                 guard let self else { return }
-                let (stage, level, preview, preparing) = state
+                let (stage, level, speechLevel, preparing) = state
                 if approval != nil { self.companion.update(.attention) }
+                else if let speechLevel { self.companion.update(.speaking, level: speechLevel) }
                 else if preparing { self.companion.update(.thinking) }
-                else if preview || stage == .speaking { self.companion.update(.speaking, level: level) }
                 else if stage == .ready { self.companion.update(.ready) }
                 else if dictating || stage == .listening || stage == .starting { self.companion.update(.listening, level: level) }
-                else if busy || stage == .waiting || stage == .finishing { self.companion.update(.thinking) }
+                else if busy || stage == .waiting || stage == .finishing || stage == .speaking { self.companion.update(.thinking) }
                 else { self.companion.update(.idle) }
             }.store(in: &panelObservers)
         chat.$busy.removeDuplicates().dropFirst().filter { !$0 }.receive(on: DispatchQueue.main)

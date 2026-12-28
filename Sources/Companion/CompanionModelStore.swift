@@ -17,15 +17,84 @@ struct CompanionModelStore: Sendable {
         (try? validate(pack, at: entryURL(pack))) != nil
     }
 
-    func download(_ pack: CompanionModelPack) async throws {
-        let session = URLSession(configuration: .ephemeral)
+    func download(_ pack: CompanionModelPack, progress: @escaping @Sendable (Double) async -> Void = { _ in }) async throws {
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.timeoutIntervalForRequest = 30
+        let session = URLSession(configuration: configuration)
         defer { session.finishTasksAndInvalidate() }
+        if pack.isFrames {
+            try await downloadFrames(pack, session: session, progress: progress)
+            return
+        }
         let (file, response) = try await session.download(from: pack.download.url)
         defer { try? FileManager.default.removeItem(at: file) }
         guard let http = response as? HTTPURLResponse, http.statusCode == 200 else {
             throw LiveCharacterError("Сервер не отдал файл модели. Попробуйте скачать её позже.")
         }
         try install(pack, file: file)
+    }
+
+    private func downloadFrames(_ pack: CompanionModelPack, session: URLSession,
+                                progress: @escaping @Sendable (Double) async -> Void) async throws {
+        let files = pack.frameFiles
+        let base = pack.download.url.deletingLastPathComponent()
+        let fs = FileManager.default
+        let stage = root.appending(path: ".install-\(UUID().uuidString)", directoryHint: .isDirectory)
+        defer { try? fs.removeItem(at: stage) }
+        let targets = files.map { stage.appending(path: $0) }
+        for directory in Set(targets.map { $0.deletingLastPathComponent() }) {
+            try fs.createDirectory(at: directory, withIntermediateDirectories: true)
+        }
+        try await withThrowingTaskGroup(of: Void.self) { group in
+            var completed = 0
+            for index in files.indices {
+                if index >= 6 {
+                    try await group.next()
+                    completed += 1
+                    if completed.isMultiple(of: 4) { await progress(Double(completed) / Double(files.count)) }
+                }
+                try Task.checkCancellation()
+                let source = base.appending(path: files[index])
+                let target = targets[index]
+                group.addTask { try await Self.fetchFrame(from: source, to: target, session: session) }
+            }
+            try await group.waitForAll()
+        }
+        try installFrames(pack, from: stage)
+    }
+
+    private static func fetchFrame(from source: URL, to target: URL, session: URLSession) async throws {
+        for attempt in 0...2 {
+            try Task.checkCancellation()
+            do {
+                let (data, response) = try await session.data(from: source)
+                guard (response as? HTTPURLResponse)?.statusCode == 200,
+                      (1...2_000_000).contains(data.count) else { throw URLError(.badServerResponse) }
+                try data.write(to: target)
+                return
+            } catch let error as URLError where attempt < 2 && error.code != .cancelled {
+                try await Task.sleep(for: .milliseconds(350 * (attempt + 1)))
+            }
+        }
+    }
+
+    func installFrames(_ pack: CompanionModelPack, from stage: URL) throws {
+        let expected = pack.download
+        var digest = SHA256(), bytes = 0
+        // Hash each file first, so that shifting bytes between adjacent frames can't give the same digest.
+        for path in pack.frameFiles {
+            try Task.checkCancellation()
+            let data = try Data(contentsOf: stage.appending(path: path), options: .mappedIfSafe)
+            bytes += data.count
+            digest.update(data: Data(SHA256.hash(data: data)))
+        }
+        guard pack.isFrames, bytes == expected.bytes,
+              digest.finalize().map({ String(format: "%02x", $0) }).joined() == expected.sha256 else {
+            throw LiveCharacterError("Не все кадры загрузились правильно. Скачайте модель заново.")
+        }
+        try validate(pack, at: stage.appending(path: pack.entryPath))
+        try Task.checkCancellation()
+        try publish(pack, model: stage)
     }
 
     func install(_ pack: CompanionModelPack, file: URL) throws {
@@ -47,6 +116,11 @@ struct CompanionModelStore: Sendable {
             try extract(pack, from: file, into: stagingRoot)
         }
         try validate(pack, at: entry)
+        try publish(pack, model: model)
+    }
+
+    private func publish(_ pack: CompanionModelPack, model: URL) throws {
+        let fs = FileManager.default
         let destination = folder(pack)
         if fs.fileExists(atPath: destination.path) {
             _ = try fs.replaceItemAt(destination, withItemAt: model)
@@ -84,7 +158,9 @@ struct CompanionModelStore: Sendable {
     }
 
     private func validate(_ pack: CompanionModelPack, at url: URL) throws {
-        if pack.spriteRows != nil {
+        if pack.isFrames {
+            try CompanionFrames.validateInstalled(pack, manifest: url)
+        } else if pack.spriteRows != nil {
             _ = try CompanionSprite.atlas(at: url, pack: pack)
         } else {
             try LiveCharacter.validatePack(url)

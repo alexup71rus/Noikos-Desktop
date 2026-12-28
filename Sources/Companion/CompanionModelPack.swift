@@ -3,6 +3,7 @@ import Foundation
 enum CompanionModelPack: String, CaseIterable, Identifiable, Sendable {
     case radium, puer, tml, starLan, mio
     case bird, neko, longNiang, starry, whale, refined, deepChan
+    case doro, miku, jyn, jynFoxtail, jynLoli
 
     var id: String { rawValue }
 
@@ -20,12 +21,20 @@ enum CompanionModelPack: String, CaseIterable, Identifiable, Sendable {
         case .whale: "Whale Girl"
         case .refined: "Whale Girl Refined"
         case .deepChan: "Deep-chan"
+        case .doro: "Doro"
+        case .miku: "Miku"
+        case .jyn: "Jyn"
+        case .jynFoxtail: "Jyn Foxtail"
+        case .jynLoli: "Jyn Mini"
         }
     }
 
+    var isFrames: Bool { entryPath == "pet.json" }
+    var isLive2D: Bool { entryPath.hasSuffix(".model3.json") }
+
     var spriteRows: Int? {
         switch self {
-        case .radium, .puer, .tml, .starLan, .mio: nil
+        case .radium, .puer, .tml, .starLan, .mio, .doro, .miku, .jyn, .jynFoxtail, .jynLoli: nil
         case .bird, .starry, .whale, .refined, .deepChan: 9
         case .neko, .longNiang: 11
         }
@@ -45,6 +54,9 @@ enum CompanionModelPack: String, CaseIterable, Identifiable, Sendable {
         case .whale: "whale"
         case .refined: "whale-refined"
         case .deepChan: "deep-chan"
+        case .doro, .miku, .jyn: rawValue
+        case .jynFoxtail: "jyn-foxtail"
+        case .jynLoli: "jyn-loli"
         }
     }
 
@@ -56,6 +68,7 @@ enum CompanionModelPack: String, CaseIterable, Identifiable, Sendable {
         case .starLan: "moc3-cmo3-output/star_lan.model3.json"
         case .mio: "export_cubism/kirishima_full_k1.model3.json"
         case .bird, .neko, .longNiang, .starry, .whale, .refined, .deepChan: "spritesheet.webp"
+        case .doro, .miku, .jyn, .jynFoxtail, .jynLoli: "pet.json"
         }
     }
 
@@ -69,6 +82,7 @@ enum CompanionModelPack: String, CaseIterable, Identifiable, Sendable {
         case .longNiang: "ZipZipPipe"
         case .starry: "Theater-ahyeon"
         case .deepChan: "Daizhdd"
+        case .doro, .miku, .jyn, .jynFoxtail, .jynLoli: "stushansusu"
         }
     }
 
@@ -108,6 +122,16 @@ enum CompanionModelPack: String, CaseIterable, Identifiable, Sendable {
             (spriteURL, 2_186_206, "110bd4f63f01997bc5aa236b34009a0a0355f92057805b93fa8619cf91023234")
         case .deepChan:
             (spriteURL, 3_044_254, "970c4bd4d460c407f0a27ac094e669971b751916aedc22d6811589c359d6c011")
+        case .doro:
+            (spriteURL, 12_113_258, "6d483a2c16c5a9cef0f272ff8a027c038cbecf25a687ae1eff1b9581e5f93d1d")
+        case .miku:
+            (spriteURL, 3_978_019, "299d3d98fbf96035d0bd3f9c3a797afc564f170fe3aab4dffc4c1b5b69ed018f")
+        case .jyn:
+            (spriteURL, 13_831_594, "e7780017a5c044959726fa992d37856586b1566acd472df71b01dc4a76ae2e4a")
+        case .jynFoxtail:
+            (spriteURL, 4_631_857, "3ef4031300a3ad0d3f58c832e02e5e350b4814910620495b2e04097bbdb7a2a5")
+        case .jynLoli:
+            (spriteURL, 29_996_236, "1cf22fa87e4aad6c7b8747d37dbd1cb61fef20cff4b682e79a59c7146792ee75")
         }
     }
 
@@ -119,12 +143,43 @@ enum CompanionModelPack: String, CaseIterable, Identifiable, Sendable {
     }
 
     var spritePreviewURL: URL {
+        if isFrames { return spriteURL.deletingLastPathComponent().appending(path: frameFiles[1]) }
         // The upstream Starry Doll GIF has opaque blocks around the silhouette.
-        self == .starry ? spriteURL : spriteURL.deletingLastPathComponent().appending(path: "previews/idle.gif")
+        return self == .starry ? spriteURL : spriteURL.deletingLastPathComponent().appending(path: "previews/idle.gif")
     }
 
     private var spriteURL: URL {
-        URL(string: "https://raw.githubusercontent.com/zhu1090093659/dsh-pet/\(Self.spriteRevision)/assets/\(directory)/spritesheet.webp")!
+        URL(string: "https://raw.githubusercontent.com/zhu1090093659/dsh-pet/\(Self.spriteRevision)/assets/\(directory)/\(entryPath)")!
+    }
+
+    // Install only tracks used by the desktop companion. The file order also defines the package digest.
+    var frameFiles: [String] {
+        func numbered(_ track: String, _ count: Int, _ stem: String? = nil) -> [String] {
+            (0..<count).map { i in
+                let path = "thumb/\(track)/"
+                switch self {
+                case .miku: return path + "miku-pet-\(stem ?? track)\(i + 1).webp"
+                case .doro: return path + "\(track)-\(i + 1)_42.webp"
+                case .jyn: return path + "jyn-\(track)-\(i + 1)_40.webp"
+                case .jynFoxtail: return "frames/\(track)/" + String(format: "f_%03d_120.webp", i)
+                default: return path + String(format: "f_%03d_40.webp", i)
+                }
+            }
+        }
+        switch self {
+        case .doro:
+            return [entryPath] + numbered("idle", 73) + numbered("work", 77) + numbered("tongue", 73) + numbered("move", 73)
+        case .miku:
+            return [entryPath] + numbered("idle", 4, "stop") + numbered("work", 6, "working")
+                + numbered("happy", 3) + numbered("shy", 3) + numbered("drag", 7, "move")
+        case .jyn:
+            return [entryPath] + numbered("idle", 78) + numbered("work", 70) + numbered("shy", 73)
+        case .jynFoxtail:
+            return [entryPath] + ["idle", "work", "heart", "tease"].flatMap { numbered($0, 25) }
+        case .jynLoli:
+            return [entryPath] + ["idle", "work", "dance-sway", "scratch-head"].flatMap { numbered($0, 72) }
+        default: return []
+        }
     }
 
     private static func wiiiiiURL(_ model: String) -> URL {

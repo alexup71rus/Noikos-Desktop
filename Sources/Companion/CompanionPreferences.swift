@@ -25,12 +25,7 @@ struct CompanionPreferences: View {
                         .accessibilityIdentifier("ShowCompanion")
                 }
                 HStack(spacing: 20) {
-                    CompanionPortrait(companion: companion)
-                        .frame(width: 158, height: 144)
-                        .background(Color.accentForeground.opacity(0.055), in: RoundedRectangle(cornerRadius: 16))
-                        .contentShape(Rectangle())
-                        .onTapGesture { companion.react() }
-                        .help("Проверить анимацию")
+                    CompanionPreview(companion: companion)
                     VStack(alignment: .leading, spacing: 12) {
                         Picker("Персонаж", selection: Binding(get: { companion.selection }, set: companion.select)) {
                             Text("Облако").tag(DesktopCompanion.cloud)
@@ -43,7 +38,7 @@ struct CompanionPreferences: View {
                             if !companion.recent.isEmpty {
                                 Divider()
                                 ForEach(companion.recent, id: \.self) { path in
-                                    Text(URL(fileURLWithPath: path).deletingPathExtension().deletingPathExtension().lastPathComponent)
+                                    Text(DesktopCompanion.localModelName(path))
                                         .tag(path)
                                 }
                             }
@@ -63,7 +58,7 @@ struct CompanionPreferences: View {
                             Button { help.toggle() } label: { Image(systemName: "questionmark.circle") }
                                 .buttonStyle(.plain)
                                 .foregroundStyle(Color.accentForeground)
-                                .accessibilityLabel("Где взять модель Live2D")
+                                .accessibilityLabel("Как подключить свою модель")
                                 .popover(isPresented: $help, arrowEdge: .bottom) { ModelHelp() }
                         }
                         if companion.recent.contains(companion.selection) {
@@ -76,7 +71,7 @@ struct CompanionPreferences: View {
                             }
                             .menuStyle(.borderlessButton).fixedSize()
                         } else {
-                            Text("Можно перетащить сюда папку или файл .model3.json.")
+                            Text("Перетащите папку модели, .model3.json или pet.json на портрет.")
                                 .foregroundStyle(.secondary).font(.callout).fixedSize(horizontal: false, vertical: true)
                         }
                     }
@@ -170,13 +165,58 @@ struct CompanionPreferences: View {
     }
 }
 
+private struct CompanionPreview: View {
+    @ObservedObject var companion: DesktopCompanion
+    @State private var testing = false
+    @State private var level: Double?
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        let available = companion.phase == .idle || companion.phase == .happy
+        let help = testing ? "Остановить показ" : "Показать реакцию на речь без звука"
+        CompanionPortrait(companion: companion, speechPreview: testing && available ? level : nil)
+            .frame(width: 158, height: 144)
+            .background(Color.accentForeground.opacity(0.055), in: RoundedRectangle(cornerRadius: 16))
+            .contentShape(Rectangle())
+            .onTapGesture { testing = false; companion.react() }
+            .help("Проверить анимацию")
+            .overlay(alignment: .bottomTrailing) {
+                if !reduceMotion || companion.character?.lipSyncIDs.isEmpty == false {
+                    Button { testing.toggle() } label: {
+                        Image(systemName: testing ? "stop.fill" : "waveform")
+                            .frame(width: 26, height: 26)
+                            .background(.regularMaterial, in: Circle())
+                    }
+                    .buttonStyle(.plain)
+                    .foregroundStyle(Color.accentForeground)
+                    .padding(6)
+                    .help(help)
+                    .accessibilityLabel(help)
+                    .accessibilityIdentifier("PreviewSpeechMotion")
+                    .disabled(!available)
+                }
+            }
+            .onChange(of: available) { if !available { testing = false } }
+            .onChange(of: companion.selection) { testing = false }
+            .task(id: testing) {
+                guard testing else { return }
+                // A silent test in the portrait never starts audio or changes the desktop companion.
+                for amplitude in [0.2, 0.75, 0.34, 0.6, 0, 0.1, 0.8, 0.36, 0.65, 0.2, 0, 0, 0.58, 0.85, 0.22, 0.48, 0.1, 0] {
+                    level = amplitude
+                    do { try await Task.sleep(for: .milliseconds(110)) } catch { return }
+                }
+                testing = false
+            }
+    }
+}
+
 extension FilePanelHost {
     func chooseCompanion(_ selected: @escaping (String) -> Void) {
         let picker = NSOpenPanel()
         picker.canChooseDirectories = true
         picker.canChooseFiles = true
         picker.allowedContentTypes = [.json, .folder]
-        picker.message = "Выберите папку с одной моделью Live2D или файл .model3.json."
+        picker.message = "Выберите папку модели, файл Live2D (.model3.json) или анимацию dsh-pet (pet.json)."
         picker.prompt = "Открыть"
         present(picker) { selected($0.path) }
     }
@@ -185,7 +225,9 @@ extension FilePanelHost {
 private struct ModelHelp: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 13) {
-            Text("Своя модель Live2D").font(.title2.bold())
+            Text("Своя модель").font(.title2.bold())
+            Text("Для покадровой анимации dsh-pet откройте pet.json с форматом frames2d. Оставьте папки с кадрами рядом с файлом.")
+            Text("Live2D").font(.headline)
             HStack(spacing: 16) {
                 Link("Примеры Live2D ↗", destination: URL(string: "https://www.live2d.com/en/learn/sample/")!)
                 Link("Модели на BOOTH ↗", destination: URL(string: "https://booth.pm/en/search/vtuber%20model?max_price=0&tags%5B%5D=live2d")!)

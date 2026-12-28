@@ -16,6 +16,7 @@ enum ClipError: LocalizedError {
 
 struct MotionClip {
     let duration: Double
+    let loops: Bool
     private let curves: [Curve]
     private let restrictedBezier: Bool
 
@@ -25,17 +26,26 @@ struct MotionClip {
             throw ClipError.invalidDuration
         }
         duration = file.meta.duration
+        loops = file.meta.loop ?? false
         restrictedBezier = file.meta.restrictedBezier ?? false
         curves = try file.curves.filter { $0.target == "Parameter" }.map {
             try Curve(id: $0.id, values: $0.segments)
         }
     }
 
-    func apply(at seconds: Double, to parameters: inout [String: Float]) {
-        guard seconds.isFinite else { return }
-        let time = min(max(seconds, 0), duration)
+    func apply(at seconds: Double, weight: Float, looping: Bool = false, to parameters: inout [String: Float]) {
+        guard seconds.isFinite, duration > 0, weight > 0 else { return }
+        let time = looping ? max(0, seconds).truncatingRemainder(dividingBy: duration) : min(max(seconds, 0), duration)
+        let overlap = min(0.18, duration / 4)
+        let wrapWeight = looping ? poseEase((time - duration + overlap) / overlap) : 0
         for curve in curves {
-            parameters[curve.id] = curve.sample(at: time, restrictedBezier: restrictedBezier)
+            guard let baseline = parameters[curve.id] else { continue }
+            var value = curve.sample(at: time, restrictedBezier: restrictedBezier)
+            if wrapWeight > 0 {
+                let first = curve.sample(at: 0, restrictedBezier: restrictedBezier)
+                value += (first - value) * wrapWeight
+            }
+            parameters[curve.id] = baseline + (value - baseline) * weight
         }
     }
 
@@ -43,10 +53,12 @@ struct MotionClip {
         struct Meta: Decodable {
             let duration: Double
             let restrictedBezier: Bool?
+            let loop: Bool?
 
             enum CodingKeys: String, CodingKey {
                 case duration = "Duration"
                 case restrictedBezier = "AreBeziersRestricted"
+                case loop = "Loop"
             }
         }
 
@@ -202,6 +214,11 @@ struct MotionClip {
             return segments[lower].sample(at: time, restrictedBezier: restrictedBezier)
         }
     }
+}
+
+func poseEase(_ progress: Double) -> Float {
+    let value = Float(min(1, max(0, progress)))
+    return value * value * (3 - 2 * value)
 }
 
 struct ExpressionClip {
