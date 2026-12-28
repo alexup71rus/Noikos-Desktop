@@ -272,7 +272,7 @@ final class GPTLiveHeldConversationTests: XCTestCase {
         socket.onConnect = { socket.open(); socket.onConnect = nil }
         try await live.startPushToTalk(key: "test", voice: "marin", language: "ru", role: "") { event in
             switch event {
-            case .lookup(let value): updates.append(value)
+            case .lookup(let value): updates.append(value == .web)
             case .closed: closed = true
             case .failure(let message): XCTFail(message)
             default: break
@@ -284,7 +284,7 @@ final class GPTLiveHeldConversationTests: XCTestCase {
         let receive = try XCTUnwrap(socket.event)
         receive(.delegatedWorkStarted)
         XCTAssertTrue(updates.isEmpty)
-        receive(.webSearchStarted)
+        receive(.lookupStarted(.web))
         receive(.audio(spoken))
         XCTAssertEqual(updates, [true])
         receive(.delegatedWorkFinished(failed: false))
@@ -295,7 +295,7 @@ final class GPTLiveHeldConversationTests: XCTestCase {
         receive(.audio(spoken))
         XCTAssertEqual(audio.played, [spoken, spoken])
         live.stop()
-        receive(.webSearchStarted)
+        receive(.lookupStarted(.web))
         XCTAssertEqual(updates, [true, false])
     }
 

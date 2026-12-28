@@ -127,7 +127,10 @@ struct Composer: View {
                 }
                 thinkingControl
                 Spacer(minLength: 2)
-                if chat.usage > 0 {
+                if chat.compactingHistory {
+                    ProgressView().controlSize(.small).frame(width: 23, height: 23)
+                        .help("Сжимаю историю…").accessibilityLabel("Сжимаю историю")
+                } else if chat.usage > 0 {
                     ContextGauge(usage: chat.usage, limit: chat.contextLimit, compactions: chat.memory.compressions)
                 }
                 control
@@ -326,7 +329,8 @@ private struct ContextGauge: View {
         Circle()
             .stroke(Color.secondary.opacity(0.22), lineWidth: 2.5)
             .overlay(Circle().trim(from: 0, to: progress)
-                .stroke(progress > 0.8 ? Color.warningText : .secondary, style: StrokeStyle(lineWidth: 2.5, lineCap: .round))
+                .stroke(ContextUsage(tokens: usage, limit: limit).reachedCompactionThreshold ? Color.warningText : .secondary,
+                        style: StrokeStyle(lineWidth: 2.5, lineCap: .round))
                 .rotationEffect(.degrees(-90)))
             .frame(width: 13, height: 13).padding(5).help(help).accessibilityLabel(help)
     }

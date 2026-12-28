@@ -7,7 +7,7 @@ enum GPTLiveEvent {
     case closed
     case interrupted
     case delegatedWorkStarted
-    case webSearchStarted
+    case lookupStarted(VoiceCue)
     case delegatedWorkFinished(failed: Bool)
 }
 
@@ -74,53 +74,55 @@ protocol GPTLiveSocketSession: AnyObject {
 @MainActor
 final class GPTLiveSocket: GPTLiveSocketSession, GPTLivePreviewSocketSession {
     enum Purpose { case conversation, voicePreview }
-    static let voices = [
-        "marin", "yomna", "nader", "pearl", "quartz", "ripple", "halo", "vesper", "aabha", "willow", "stone",
-        "gleam", "meridian", "bossa", "tempo", "beacon", "delta", "cinder", "calandria", "compas", "hornero",
-        "luciernaga", "destello", "senda", "lino", "nuri", "juni", "flitz", "brise", "sillage", "nira",
-        "harema", "shida", "noeul", "sandeul", "bailin", "tanyang", "yaz", "orkun",
-    ]
+    private static let settings = VoiceDefaults.shared.settings.live
+    static let voices = settings.voices
 
     var hasPendingInput: Bool { connection?.hasPendingInput ?? false }
+    private let cues: VoiceCueSettings
+    private let screen: GPTLiveScreenSettings?
+
+    init(cues: VoiceCueSettings? = nil, screen: GPTLiveScreenSettings? = nil) {
+        self.cues = cues ?? VoiceCueSettings(defaults: .standard, live: true)
+        self.screen = screen
+    }
+
     private var connection: GPTLiveConnection?
     private var startupMessage: URLSessionWebSocketTask.Message?
 
     func prepare(key: String, voice: String, language: String, role: String,
                  onEvent: @escaping (GPTLiveEvent) -> Void) throws {
-        let selectedVoice = Self.voices.contains(voice) ? voice : "marin"
-        let replyLanguage = ["ru": "Russian", "en": "English", "uk": "Ukrainian"][language] ?? "Russian"
-        let instructions = """
-        Delegate requests for web lookup or current information, such as a weather forecast, to the backend with web search. Ask for the location if needed. Wait for the result before giving current facts, and say if the lookup could not verify them.
-        For web search, skip any unprompted progress announcement. When the application supplies a search progress update, say it once, briefly. If the result is already available, skip the update and give the result.
-        """
+        let selectedVoice = Self.voices.contains(voice) ? voice : Self.settings.voice
+        let replyLanguage = VoiceDefaults.shared.language(language).responseLanguage
+        let instructions = DefaultResources.render(Self.settings.conversation, ["language": replyLanguage])
         try prepare(key: key, voice: selectedVoice,
-                    instructions: "Have a natural voice conversation and answer in \(replyLanguage). Keep spoken answers concise. \(instructions)\n\(role)",
+                    instructions: instructions + "\n" + role,
                     purpose: .conversation,
-                    webSearchUpdate: VoiceCue.web.text(language),
+                    progressUpdate: { [cues] event in cues.next(event, language: language) },
                     onEvent: onEvent)
     }
 
     func preparePreview(key: String, voice: String, onEvent: @escaping (GPTLiveEvent) -> Void) throws {
         guard Self.voices.contains(voice) else { throw GPTLiveError("Этот голос GPT Live недоступен.") }
         try prepare(key: key, voice: voice,
-                    instructions: "This is a voice preview. Wait for the script. Read it once, then remain silent. Do not delegate or call tools.",
+                    instructions: Self.settings.preview,
                     purpose: .voicePreview,
                     onEvent: onEvent)
     }
 
-    private func prepare(key: String, voice: String, instructions: String, purpose: Purpose, webSearchUpdate: String? = nil,
+    private func prepare(key: String, voice: String, instructions: String, purpose: Purpose, progressUpdate: ((VoiceCue) -> String?)? = nil,
                          onEvent: @escaping (GPTLiveEvent) -> Void) throws {
         try Task.checkCancellation()
         stop()
         let apiKey = key.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !apiKey.isEmpty else { throw GPTLiveError("Добавьте ключ OpenAI для GPT Live.") }
+        let screenAccess = purpose == .conversation ? screen?.session(key: apiKey) : nil
         startupMessage = try GPTLiveConnection.message(Self.sessionStart(
-            voice: voice, instructions: instructions, purpose: purpose
+            voice: voice, instructions: instructions, purpose: purpose, screenEnabled: screenAccess != nil
         ))
-        connection = GPTLiveConnection(key: apiKey, webSearchUpdate: webSearchUpdate, onEvent: onEvent)
+        connection = GPTLiveConnection(key: apiKey, progressUpdate: progressUpdate, screen: screenAccess, onEvent: onEvent)
     }
 
-    static func webSearchCommentary(_ content: String, eventID: String) -> [String: Any] {
+    static func progressCommentary(_ content: String, eventID: String) -> [String: Any] {
         [
             "type": "session.commentary.append",
             "event_id": eventID,
@@ -129,20 +131,34 @@ final class GPTLiveSocket: GPTLiveSocketSession, GPTLivePreviewSocketSession {
         ]
     }
 
-    static func sessionStart(voice: String, instructions: String, purpose: Purpose) -> [String: Any] {
-        let delegation: [String: Any] = purpose == .conversation ? [
-            "type": "responses",
-            "responses": [
-                "model": "gpt-6-luna",
-                "tools": [["type": "web_search"]],
-                "tool_choice": "auto",
-            ],
-        ] : ["type": "client"]
+    static func sessionStart(
+        voice: String, instructions: String, purpose: Purpose, screenEnabled: Bool = false
+    ) -> [String: Any] {
+        let delegation: [String: Any]
+        var liveInstructions = instructions
+        if purpose == .conversation {
+            let screen = GPTLiveScreenInstructions.shared
+            var tools: [[String: Any]] = [["type": "web_search"]]
+            var responses: [String: Any] = ["model": settings.backendModel, "tool_choice": "auto"]
+            if settings.backendReasoning != .automatic {
+                responses["reasoning"] = ["effort": settings.backendReasoning.rawValue]
+            }
+            if screenEnabled {
+                tools.append(screen.tool)
+                responses["instructions"] = screen.backend
+                responses["parallel_tool_calls"] = false
+            }
+            responses["tools"] = tools
+            delegation = ["type": "responses", "responses": responses]
+            liveInstructions += "\n" + (screenEnabled ? screen.enabled : screen.disabled)
+        } else {
+            delegation = ["type": "client"]
+        }
         return [
             "type": "session.start",
             "session": [
-                "model": "gpt-live-1.2",
-                "instructions": instructions,
+                "model": settings.model,
+                "instructions": liveInstructions,
                 "audio": ["format": ["type": "audio/pcm", "rate": 24_000], "output": ["voice": voice]],
                 "delegation": delegation,
                 "store": false,
@@ -208,14 +224,31 @@ struct GPTLiveServerEvent: Decodable {
     struct Delegation: Decodable {
         let id: String
         let target: String
+        let response_id: String?
     }
-    struct ResponseEvent: Decodable { let type: String }
+    struct ResponseEvent: Decodable {
+        struct Response: Decodable { let id: String? }
+        struct Item: Decodable {
+            struct Caller: Decodable { let type: String? }
+            let type: String?
+            let call_id: String?
+            let name: String?
+            let arguments: String?
+            let status: String?
+            let caller: Caller?
+        }
+        let type: String
+        let response_id: String?
+        let response: Response?
+        let item: Item?
+    }
 
     let type: String
     let delta: String?
     let start_ms: Int?
     let end_ms: Int?
     let reason: String?
+    let offset_ms: Int?
     let error: ServerError?
     let delegation: Delegation?
     let delegation_id: String?
@@ -242,8 +275,8 @@ struct GPTLiveResponsesProgress {
             case "response.web_search_call.in_progress", "response.web_search_call.searching":
                 guard active.contains(id), !announcedWebSearch else { return nil }
                 announcedWebSearch = true
-                return .webSearchStarted
-            case "response.completed", "response.failed", "response.incomplete", "error":
+                return .lookupStarted(.web)
+            case "response.completed", "response.failed", "response.incomplete", "response.cancelled", "error":
                 guard active.remove(id) != nil else { return nil }
                 failed = failed || event.type != "response.completed"
                 if active.isEmpty { return .delegatedWorkFinished(failed: failed) }
@@ -290,11 +323,16 @@ private final class GPTLiveConnection {
     private var inputCaption = Caption()
     private var outputCaption = Caption()
     private var responsesProgress: GPTLiveResponsesProgress?
-    private let webSearchUpdate: String?
+    private let progressUpdate: ((VoiceCue) -> String?)?
     private var pendingCommentary: URLSessionWebSocketTask.Message?
-    private static let webSearchEventIDPrefix = "web_search_progress_"
+    private let screen: GPTLiveScreenAccess?
+    private var screenProgress: GPTLiveScreenProgress?
+    private var screenCapture: (round: GPTLiveScreenProgress.Round, task: Task<Void, Never>, timeout: Task<Void, Never>)?
+    private var pendingScreenResults: [(round: GPTLiveScreenProgress.Round, frame: ScreenSnapshot.Result?)] = []
+    private static let progressEventIDPrefix = "live_progress_"
 
-    init(key: String, webSearchUpdate: String?, onEvent: @escaping (GPTLiveEvent) -> Void) {
+    init(key: String, progressUpdate: ((VoiceCue) -> String?)?, screen: GPTLiveScreenAccess?,
+         onEvent: @escaping (GPTLiveEvent) -> Void) {
         let configuration = URLSessionConfiguration.ephemeral
         configuration.httpShouldSetCookies = false
         configuration.waitsForConnectivity = false
@@ -304,8 +342,10 @@ private final class GPTLiveConnection {
         socket = session.webSocketTask(with: request)
         socket.maximumMessageSize = 1_048_576
         self.onEvent = onEvent
-        self.webSearchUpdate = webSearchUpdate
-        responsesProgress = webSearchUpdate == nil ? nil : GPTLiveResponsesProgress()
+        self.progressUpdate = progressUpdate
+        self.screen = screen
+        screenProgress = screen == nil ? nil : GPTLiveScreenProgress()
+        responsesProgress = progressUpdate == nil ? nil : GPTLiveResponsesProgress()
     }
 
     deinit { session.invalidateAndCancel() }
@@ -343,6 +383,7 @@ private final class GPTLiveConnection {
         guard (state == .active || state == .connecting), !pcm.isEmpty else { return }
         // The service uses a continuous PCM timeline. Truncating a stalled
         // queue silently changes the user's words and transcript timestamps.
+        if held { screenProgress?.pinHeldTarget(screen?.pin()) }
         let queued = held ? queuedPCM.appendHeld(pcm) : queuedPCM.append(pcm, connecting: state == .connecting)
         guard queued else {
             fail(GPTLiveError("Соединение с GPT Live не успевает передавать звук. Запустите разговор снова."))
@@ -369,6 +410,7 @@ private final class GPTLiveConnection {
 
     func stop() {
         onEvent = nil
+        clearScreenWork()
         switch state {
         case .connecting:
             finish(error: CancellationError())
@@ -398,6 +440,11 @@ private final class GPTLiveConnection {
                         break
                     }
                     guard let self, self.state == .active else { break }
+                    if !self.pendingScreenResults.isEmpty {
+                        let result = self.pendingScreenResults.removeFirst()
+                        try await self.sendScreenResult(result.round, frame: result.frame)
+                        continue
+                    }
                     if let update = self.pendingCommentary {
                         self.pendingCommentary = nil
                         // A best-effort update shares the existing writer. Keep reading PCM and
@@ -428,6 +475,11 @@ private final class GPTLiveConnection {
         @unknown default: return true
         }
         guard let event = try? JSONDecoder().decode(GPTLiveServerEvent.self, from: data) else { return true }
+        let action = state == .active ? screenProgress?.receive(event, now: ProcessInfo.processInfo.systemUptime,
+                                                               display: { [screen] in screen?.pin() }) : nil
+        if let capture = screenCapture, screenProgress?.permitsFrame(for: capture.round) != true {
+            resolveScreenCapture(capture.round, frame: nil)
+        }
         switch event.type {
         case "session.started" where state == .connecting:
             state = .active
@@ -458,20 +510,20 @@ private final class GPTLiveConnection {
                 }
             }
         case "error":
-            if event.error?.client_event_id?.hasPrefix(Self.webSearchEventIDPrefix) == true { break }
+            if event.error?.client_event_id?.hasPrefix(Self.progressEventIDPrefix) == true { break }
             fail(GPTLiveError(serverErrorMessage(code: event.error?.code)))
         case "session.delegation.created", "response.event":
+            switch action {
+            case .run(let round):
+                startScreenCapture(round)
+                return state != .finished
+            case .hold:
+                return state != .finished
+            case .pass, nil:
+                break
+            }
             if state == .active, let progress = responsesProgress?.receive(event) {
-                onEvent?(progress)
-                if case .webSearchStarted = progress, let webSearchUpdate, state == .active, !Task.isCancelled {
-                    let body = GPTLiveSocket.webSearchCommentary(
-                        webSearchUpdate, eventID: Self.webSearchEventIDPrefix + UUID().uuidString
-                    )
-                    pendingCommentary = try? Self.message(body)
-                    startWriter()
-                } else if case .delegatedWorkFinished = progress {
-                    pendingCommentary = nil
-                }
+                publish(progress)
             }
         case "session.output_audio.delta" where state == .active:
             if let encoded = event.delta, let pcm = Data(base64Encoded: encoded), !pcm.isEmpty,
@@ -487,6 +539,89 @@ private final class GPTLiveConnection {
             break
         }
         return state != .finished
+    }
+
+    private func publish(_ progress: GPTLiveEvent) {
+        onEvent?(progress)
+        if case .lookupStarted(let cue) = progress, state == .active, !Task.isCancelled,
+           let update = progressUpdate?(cue) {
+            let body = GPTLiveSocket.progressCommentary(update, eventID: Self.progressEventIDPrefix + UUID().uuidString)
+            pendingCommentary = try? Self.message(body)
+            startWriter()
+        } else if case .delegatedWorkFinished = progress {
+            pendingCommentary = nil
+        }
+    }
+
+    private func startScreenCapture(_ round: GPTLiveScreenProgress.Round) {
+        guard let screen, let utterance = round.currentUtterance, let target = round.target, screenCapture == nil,
+              screen.isEnabled(), screenProgress?.permitsFrame(for: round) == true else {
+            enqueueScreenResult(round, frame: nil)
+            return
+        }
+        let task = Task { [weak self] in
+            // Live has no transcript-done event. Allow a queued correction to
+            // invalidate the candidate before starting the independent check.
+            do { try await Task.sleep(for: .milliseconds(300)) } catch { return }
+            guard self?.state == .active, self?.screenProgress?.permitsFrame(for: round) == true,
+                  screen.isEnabled(), !Task.isCancelled else {
+                self?.resolveScreenCapture(round, frame: nil)
+                return
+            }
+            let frame = await screen.capture(utterance, using: target)
+            guard !Task.isCancelled else { return }
+            self?.resolveScreenCapture(round, frame: frame)
+        }
+        let timeout = Task { [weak self] in
+            do { try await Task.sleep(for: .seconds(15)) } catch { return }
+            self?.resolveScreenCapture(round, frame: nil)
+        }
+        screenCapture = (round, task, timeout)
+    }
+
+    private func resolveScreenCapture(_ round: GPTLiveScreenProgress.Round, frame: ScreenSnapshot.Result?) {
+        guard let capture = screenCapture, capture.round.delegationID == round.delegationID,
+              capture.round.responseID == round.responseID else { return }
+        screenCapture = nil
+        capture.timeout.cancel()
+        capture.task.cancel()
+        enqueueScreenResult(round, frame: frame)
+    }
+
+    private func enqueueScreenResult(_ round: GPTLiveScreenProgress.Round, frame: ScreenSnapshot.Result?) {
+        guard state == .active, screenProgress?.awaitsResult(for: round) == true else { return }
+        let canShare = screen?.isEnabled() == true && screenProgress?.permitsFrame(for: round) == true
+        pendingScreenResults.append((round, canShare ? frame : nil))
+        startWriter()
+    }
+
+    private func sendScreenResult(_ round: GPTLiveScreenProgress.Round, frame: ScreenSnapshot.Result?) async throws {
+        guard state == .active, !Task.isCancelled, screenProgress?.awaitsResult(for: round) == true else { return }
+        let canShare = screen?.isEnabled() == true && screenProgress?.permitsFrame(for: round) == true
+            && frame?.accessValid() == true
+        let commands = round.commands(jpeg: canShare ? frame?.jpeg : nil)
+        // The image, when present, is sent once in its matched function result.
+        // If that write fails, close instead of retrying it on another response.
+        for command in commands.dropLast() {
+            guard state == .active, !Task.isCancelled, screenProgress?.awaitsResult(for: round) == true else { return }
+            try await socket.send(Self.message(command))
+        }
+        guard state == .active, !Task.isCancelled, screenProgress?.awaitsResult(for: round) == true,
+              let continuation = commands.last else { return }
+        // The status appears only after a validated frame was actually sent.
+        if canShare, frame != nil, screenProgress?.permitsFrame(for: round) == true {
+            publish(.lookupStarted(.screen))
+        }
+        screenProgress?.sentResult(for: round)
+        try await socket.send(Self.message(continuation))
+    }
+
+    private func clearScreenWork() {
+        screenCapture?.task.cancel()
+        screenCapture?.timeout.cancel()
+        screenCapture = nil
+        pendingScreenResults.removeAll()
+        screenProgress = nil
     }
 
     private func startHeartbeat() {
@@ -552,6 +687,7 @@ private final class GPTLiveConnection {
     private func finish(error: Error? = nil, event: GPTLiveEvent? = nil) {
         guard state != .finished else { return }
         state = .finished
+        clearScreenWork()
         deadline?.cancel()
         reader?.cancel()
         writer?.cancel()

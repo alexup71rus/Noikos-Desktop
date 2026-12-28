@@ -7,7 +7,7 @@ import CryptoKit
 import ImageIO
 import OSLog
 
-actor LocalEngine: ModelWeightManaging {
+actor LocalEngine: LocalHistoryPreparing {
     private static let log = Logger(subsystem: "SuperGemDesktop", category: "GGUF")
     private static let maximumContextTokens = 16_384
     private static let backend: Void = {
@@ -30,6 +30,8 @@ actor LocalEngine: ModelWeightManaging {
     private nonisolated let events = AsyncStream<WeightState>.makeStream(bufferingPolicy: .bufferingNewest(1))
     nonisolated var weightStates: AsyncStream<WeightState> { events.stream }
     private var idleTimeout: Duration? = .seconds(ModelMemory.defaultMinutes * 60)
+    private var modeCacheEnabled = true
+    private var publishedModeBytes = 0
     private var lastUse: ContinuousClock.Instant?
     private var idleUnload: Task<Void, Never>?
     private(set) var weightLoadCount = 0
@@ -46,6 +48,39 @@ actor LocalEngine: ModelWeightManaging {
     }
     #endif
 
+    var savedModeBytes: Int { loaded?.textContext?.savedModeBytes ?? 0 }
+
+    private func publishModeSizeIfChanged() {
+        guard let loaded, savedModeBytes != publishedModeBytes else { return }
+        publishedModeBytes = savedModeBytes
+        let target = WeightTarget(file: loaded.url, mode: loaded.compute)
+        events.continuation.yield(.ready(target, savedModeBytes: publishedModeBytes))
+    }
+
+    private enum HistoryAction { case measure, prefill }
+    private enum Output { case reply(Reply), history(ContextUsage) }
+
+    func prepareHistory(file: URL, family: ModelFamily, messages: [Turn], tools: [ToolSpec], thinking: Bool,
+                        options: LocalOptions, prefill: Bool) async throws -> ContextUsage {
+        guard options.chatMode != nil, !messages.contains(where: { !$0.images.isEmpty }) else {
+            throw LocalEngineError.context
+        }
+        let cancellation = CancellationFlag(parent: shutdownFlag)
+        return try await withTaskCancellationHandler {
+            try cancellation.check()
+            var local = options
+            local.residentOnly = true
+            local.contextUse = .chat
+            // Neither counting nor preparation extends the user's idle timeout.
+            defer { publishModeSizeIfChanged() }
+            let result = try run(file: file, family: family, messages: messages, tools: tools, thinking: thinking,
+                                 forceTool: false, options: local, cancellation: cancellation, onText: { _ in },
+                                 history: prefill ? .prefill : .measure)
+            guard case .history(let usage) = result else { throw LocalEngineError.context }
+            return usage
+        } onCancel: { cancellation.cancel() }
+    }
+
     func generate(
         file: URL, family: ModelFamily, messages: [Turn], tools: [ToolSpec], thinking: Bool,
         forceTool: Bool = false, options: LocalOptions = .init(), onText: @escaping @Sendable (String) -> Void
@@ -56,8 +91,10 @@ actor LocalEngine: ModelWeightManaging {
             idleUnload?.cancel()
             reusedTokenCount = 0
             defer { finishUse() }
-            return try run(file: file, family: family, messages: messages, tools: tools,
-                    thinking: thinking, forceTool: forceTool, options: options, cancellation: cancellation, onText: onText)
+            let result = try run(file: file, family: family, messages: messages, tools: tools, thinking: thinking,
+                                 forceTool: forceTool, options: options, cancellation: cancellation, onText: onText)
+            guard case .reply(let reply) = result else { throw LocalEngineError.generation }
+            return reply
         } onCancel: {
             cancellation.cancel()
         }
@@ -107,8 +144,10 @@ actor LocalEngine: ModelWeightManaging {
 
     func resetConversation() async {
         loaded?.textContext = nil
+        loaded?.decisionContext = nil
         loaded?.visionProjector = nil
         reusedTokenCount = 0
+        publishModeSizeIfChanged()
     }
 
     func setIdleTimeout(_ timeout: Duration?) {
@@ -117,7 +156,15 @@ actor LocalEngine: ModelWeightManaging {
         scheduleIdleUnload()
     }
 
+    func setModeCacheEnabled(_ enabled: Bool) {
+        guard !Task.isCancelled else { return }
+        modeCacheEnabled = enabled
+        if !enabled { loaded?.textContext?.discardSavedMode() }
+        publishModeSizeIfChanged()
+    }
+
     private func finishUse() {
+        publishModeSizeIfChanged()
         lastUse = loaded == nil ? nil : .now
         scheduleIdleUnload()
     }
@@ -141,20 +188,22 @@ actor LocalEngine: ModelWeightManaging {
 
     private func run(
         file: URL, family: ModelFamily, messages: [Turn], tools: [ToolSpec], thinking: Bool,
-        forceTool: Bool, options: LocalOptions, cancellation: CancellationFlag, onText: (String) -> Void
-    ) throws -> Reply {
+        forceTool: Bool, options: LocalOptions, cancellation: CancellationFlag, onText: (String) -> Void,
+        history: HistoryAction? = nil
+    ) throws -> Output {
         try cancellation.check()
         let threads = options.compute.threads
         #if DEBUG
         let loadStart = ProcessInfo.processInfo.systemUptime
         let previousLoads = weightLoadCount
         #endif
-        let model = try load(file, compute: options.compute.mode, cancellation: cancellation, onLoad: options.onLoad)
+        let model = try load(file, compute: options.compute.mode, cancellation: cancellation, onLoad: options.onLoad,
+                             residentOnly: options.residentOnly)
         #if DEBUG
         lastLoadSeconds = weightLoadCount == previousLoads ? 0 : ProcessInfo.processInfo.systemUptime - loadStart
         #endif
         guard family == .auto || family == model.family else { throw LocalEngineError.unsupported }
-        try model.configureAdapter(options.adapter, cancellation: cancellation)
+        if history != .measure { try model.configureAdapter(options.adapter, cancellation: cancellation) }
         let tools = model.family.supportsTools ? tools : []
         let single = forceTool && messages.last?.role == "user" && tools.count == 1 ? tools.first : nil
         let first = (single?.schema["required"] as? [String])?.first
@@ -166,19 +215,23 @@ actor LocalEngine: ModelWeightManaging {
         let imageData = messages.filter { $0.role == "user" }.flatMap(\.images)
         let projector: VisionProjector?
         if imageData.isEmpty {
-            model.visionProjector = nil
+            if history == nil { model.visionProjector = nil }
             projector = nil
         } else {
             guard model.family == .lfm3 || model.family == .gemma4 || model.family == .qwen3vl || model.family == .joyCaption || isQwen35 else {
                 throw LocalEngineError.invalidProjector
             }
             guard let file = options.projector else { throw LocalEngineError.missingProjector }
-            // Free the text KV before initializing the image encoder.
-            model.textContext = nil
-            projector = try visionProjector(file, model: model, threads: threads, cancellation: cancellation, onLoad: options.onLoad)
+            // An attachment changes the chat prompt. A screen observation has
+            // its own short-lived context and must not invalidate either cache.
+            if options.contextUse == .chat {
+                model.textContext = nil
+                model.decisionContext = nil
+            }
+            projector = try visionProjector(file, model: model, threads: threads, cancellation: cancellation, onLoad: options.onProjectorLoad)
         }
         // The native projector retains image embeddings. Screen observations end with the request.
-        defer { if options.releaseProjector { model.visionProjector = nil } }
+        defer { if options.contextUse != .chat { model.visionProjector = nil } }
         var prompt = LocalPrompt(
             family: model.family, thinking: requestedThinking, lfmThinking: model.lfmThinking,
             forcedTool: single?.name,
@@ -191,57 +244,74 @@ actor LocalEngine: ModelWeightManaging {
         )
         let contextLimit = min(max(3072, options.contextLimit), Self.maximumContextTokens, Int(llama_model_n_ctx_train(model.pointer)))
         guard contextLimit >= 512 else { throw LocalEngineError.context }
-        let formatted = try prompt.render(
-            system: messages.filter { $0.role == "system" },
-            conversation: messages.filter { $0.role != "system" }, tools: tools
-        )
+        let system = messages.filter { $0.role == "system" }
+        let conversation = messages.filter { $0.role != "system" }
+        let formatted = try history == nil
+            ? prompt.render(system: system, conversation: conversation, tools: tools)
+            : prompt.historyPrefix(system: system, conversation: conversation, tools: tools)
         prompt.continuesToolTurn = model.family == .gemma4 && formatted.hasSuffix(LocalGemma4.thoughtPrefix)
         let requestedOutput = options.maxOutputTokens.map { max(1, $0) } ?? contextLimit
-        let minimumOutput = min(384, contextLimit / 4, requestedOutput)
+        let minimumOutput = min(ContextUsage.reserve(in: contextLimit), requestedOutput)
         let tokens: [llama_token]
         let media: VisionInput?
         if let projector {
-            media = try VisionInput(prompt: formatted, images: imageData, projector: projector, cancellation: cancellation)
+            media = try VisionInput(prompt: formatted, images: imageData, projector: projector,
+                                    pixelLimit: options.imagePixelLimit, cancellation: cancellation)
             tokens = []
         } else {
             media = nil
-            tokens = try Self.promptTokens(formatted, vocab: model.vocab, maxTokens: contextLimit - minimumOutput) { count in
-                options.onUsage(count)
-                options.onContext(ContextUsage(tokens: count, limit: contextLimit))
+            var requiredTokens: Int?
+            do {
+                tokens = try Self.promptTokens(formatted, vocab: model.vocab, maxTokens: contextLimit - minimumOutput) { count in
+                    requiredTokens = count
+                    options.onUsage(count)
+                    options.onContext(ContextUsage(tokens: count, limit: contextLimit))
+                }
+            } catch LocalEngineError.promptTooLong where history == .measure {
+                return .history(.init(tokens: requiredTokens ?? contextLimit, limit: contextLimit))
             }
         }
         let promptTokens = media?.tokens ?? tokens.count
         let occupancy = max(promptTokens, media?.positions ?? 0)
         options.onUsage(promptTokens)
-        options.onContext(ContextUsage(tokens: occupancy, limit: contextLimit))
-        if options.autoCompact && occupancy > contextLimit * 4 / 5 { throw LocalEngineError.promptTooLong }
+        let usage = ContextUsage(tokens: occupancy, limit: contextLimit)
+        options.onContext(usage)
+        if history == .measure { return .history(usage) }
+        if options.autoCompact && usage.reachedCompactionThreshold { throw LocalEngineError.promptTooLong }
         guard occupancy + minimumOutput <= contextLimit else { throw LocalEngineError.promptTooLong }
         let outputLimit = min(requestedOutput, contextLimit - occupancy)
         let required = occupancy + outputLimit
-        let contextSize = min(contextLimit, max(3072, ((required + 255) / 256) * 256))
+        let isolated = options.contextUse == .decision && media == nil
+        let cacheChat = options.contextUse == .chat && media == nil
+        let contextSize = min(contextLimit, max(options.contextUse == .chat ? 3072 : 512, ((required + 255) / 256) * 256))
         // Larger batches make fewer passes over mapped expert pages during prefill.
-        let batchSize = model.compute == .cpu && model.family == .gigachat ? 512 : 128
+        let screenPrefill = media != nil && options.contextUse == .oneShot && model.compute == .gpu
+        let batchSize = screenPrefill || (model.compute == .cpu && model.family == .gigachat) ? 512 : 128
         let state: DecodeContext
-        if let textContext = model.textContext, textContext.limit == contextLimit, textContext.capacity >= required {
+        if let textContext = isolated ? model.decisionContext : (cacheChat ? model.textContext : nil),
+           textContext.limit == contextLimit, textContext.capacity >= required {
             // The thread budget can change without invalidating the conversation's KV cache.
             llama_set_n_threads(textContext.pointer, threads, threads)
             state = textContext
         } else {
-            model.textContext = nil
+            if isolated { model.decisionContext = nil } else if cacheChat { model.textContext = nil }
             try cancellation.check()
             state = try DecodeContext(model: model.pointer, size: contextSize, limit: contextLimit,
                                       batchSize: batchSize, threads: threads, compute: model.compute)
             try model.applyAdapter(to: state.pointer)
-            if media == nil { model.textContext = state }
+            if cacheChat { model.textContext = state }
         }
         let context = state.pointer
+        // A foreground request may interrupt preparation. Finish the current small
+        // batch first so that the next request can use every completed token.
+        let abort = history == .prefill ? shutdownFlag : cancellation
         llama_set_abort_callback(context, { data in
             guard let data else { return false }
             return Unmanaged<CancellationFlag>.fromOpaque(data).takeUnretainedValue().isCancelled
-        }, Unmanaged.passUnretained(cancellation).toOpaque())
+        }, Unmanaged.passUnretained(abort).toOpaque())
         defer {
             llama_set_abort_callback(context, nil, nil)
-            withExtendedLifetime(cancellation) {}
+            withExtendedLifetime(abort) {}
         }
         guard state.capacity >= required, let batch = llama_batch_ext_init(context) else {
             throw LocalEngineError.context
@@ -265,7 +335,7 @@ actor LocalEngine: ModelWeightManaging {
             }
             let status = llama_process(context, LLAMA_PROCESS_TYPE_DECODE, batch)
             if status != 0 {
-                model.textContext = nil
+                if isolated { model.decisionContext = nil } else if cacheChat { model.textContext = nil }
                 try cancellation.check()
                 throw LocalEngineError.generation
             }
@@ -274,20 +344,55 @@ actor LocalEngine: ModelWeightManaging {
         #if DEBUG
         let prefillStart = ProcessInfo.processInfo.systemUptime
         #endif
+        // For short ChatML decisions retain just the static system prefix, never the
+        // utterance or the generated decision. Discard partial state on cancellation.
+        var decisionPrefix = 0
+        defer {
+            if decisionPrefix > 0, !cancellation.isCancelled,
+               state.reusePrefix(matching: decisionPrefix) == decisionPrefix {
+                model.decisionContext = state
+            }
+        }
         let promptLength: Int
         if let media {
             promptLength = try media.evaluate(context: context, batchSize: batchSize, cancellation: cancellation)
         } else {
+            if cacheChat {
+                try cancellation.check()
+                state.selectMode(options.chatMode, caching: modeCacheEnabled, prompt: tokens)
+            }
             let common = state.matchingPrefix(of: tokens)
             let start = state.reusePrefix(matching: common)
+            // Leave the final delimiter token for the real message. Tokenizers
+            // may merge it with the first characters of the user's question.
+            if history == .prefill {
+                let end = max(0, tokens.count - 1)
+                var position = start
+                while position < end {
+                    let next = min(position + batchSize, end)
+                    try evaluate(tokens[position..<next], start: position, logits: false)
+                    state.tokens.append(contentsOf: tokens[position..<next])
+                    position = next
+                    options.onPrefill(position - start, end - start)
+                }
+                try cancellation.check()
+                if state.recurrent { state.saveCheckpoint(at: end, family: model.family) }
+                Self.log.notice("Prepared conversation: \(end, privacy: .public) tokens, reused \(start, privacy: .public)")
+                return .history(usage)
+            }
             reusedTokenCount = start
-            Self.log.debug("GGUF prompt: reused \(start, privacy: .public) of \(tokens.count, privacy: .public) tokens")
+            if options.chatMode != nil {
+                Self.log.notice("GGUF prompt: reused \(start, privacy: .public) of \(tokens.count, privacy: .public) tokens")
+            }
             // Report work left after prefix reuse, just like LiteRT. A short
             // follow-up in a long chat should not flash a full prefill bar.
             let incoming = tokens.count - start
             let reportProgress = incoming > 256
             if reportProgress { options.onPrefill(0, incoming) }
-            let transient = messages.last?.role == "tool" || (isQwen35 && tools.contains(where: \.isTemporary))
+            // A tool being offered says nothing about whether this is a new
+            // turn. Advance the checkpoint on each user request, even when
+            // the menu includes optional tools. Only tool results continue it.
+            let continuingToolCall = messages.last?.role == "tool"
             // The assistant marker is a single special token on the hybrid
             // ChatML models. Stop before it: old reasoning/prefixes may be
             // stripped, whereas the complete user text is stable on replay.
@@ -296,6 +401,11 @@ actor LocalEngine: ModelWeightManaging {
                let marker = try? Self.promptTokens("<|im_start|>", vocab: model.vocab, maxTokens: 1, onUsage: { _ in }),
                let token = marker.first {
                 lastRequestEnd = tokens.lastIndex(of: token)
+                if isolated, state.capacity <= 1024, let first = tokens.firstIndex(of: token),
+                   let user = tokens[(first + 1)...].firstIndex(of: token), user != lastRequestEnd {
+                    decisionPrefix = user
+                    model.decisionContext = nil
+                }
             }
             var stableCatalog = 0
             if isQwen35, state.recurrent, start == 0,
@@ -306,8 +416,8 @@ actor LocalEngine: ModelWeightManaging {
                 // token. Save only the exact leading IDs in the full prompt.
                 stableCatalog = catalogTokens.indices.first { catalogTokens[$0] != tokens[$0] } ?? catalogTokens.count
             }
-            let checkpoint = state.checkpointPosition(promptCount: tokens.count, common: common,
-                                                      transient: transient, stableCatalog: stableCatalog,
+            let checkpoint = !cacheChat ? decisionPrefix : state.checkpointPosition(promptCount: tokens.count, common: common,
+                                                      continuingToolCall: continuingToolCall, stableCatalog: stableCatalog,
                                                       lastRequestEnd: lastRequestEnd)
             var position = start
             while position < tokens.count {
@@ -411,16 +521,17 @@ actor LocalEngine: ModelWeightManaging {
             if media == nil { state.tokens.append(token) }
         }
         try cancellation.check()
-        return try output.finish(emit: onText)
+        return .reply(try output.finish(emit: onText))
     }
 
     private func load(_ file: URL, compute: DesktopCompute.Mode, cancellation: CancellationFlag,
-                      onLoad: () -> Void) throws -> Model {
+                      onLoad: () -> Void, residentOnly: Bool = false) throws -> Model {
         let url = file.standardizedFileURL
         try cancellation.check()
         let target = WeightTarget(file: url, mode: compute)
         guard let identity = try? url.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey, .contentModificationDateKey]),
               identity.isRegularFile == true, let size = identity.fileSize, size > 0 else {
+            if residentOnly { throw CancellationError() }
             unload()
             events.continuation.yield(.failed(target, LocalEngineError.load.localizedDescription))
             throw LocalEngineError.load
@@ -431,6 +542,7 @@ actor LocalEngine: ModelWeightManaging {
             Self.log.debug("Reusing GGUF weights")
             return loaded
         }
+        guard !residentOnly else { throw CancellationError() }
         try cancellation.check()
         loaded = nil
         reusedTokenCount = 0
@@ -442,6 +554,7 @@ actor LocalEngine: ModelWeightManaging {
             try cancellation.check()
             loaded = model
             weightLoadCount += 1
+            publishedModeBytes = 0
             events.continuation.yield(.ready(target))
             return model
         } catch {
@@ -586,6 +699,16 @@ private final class DecodeContext {
     private let slidingWindow: Int
     private let memory: llama_memory_t
     private var checkpoint: (count: Int, bytes: Data)?
+    // The local voice and text templates have different system prefixes.
+    // Only the active one needs a native context and its compute buffers.
+    private struct SavedMode {
+        let mode: LocalOptions.ChatMode
+        let tokens: [llama_token]
+        let bytes: Data
+    }
+    private var activeMode: LocalOptions.ChatMode?
+    private var savedMode: SavedMode?
+    var savedModeBytes: Int { savedMode?.bytes.count ?? 0 }
     var tokens: [llama_token] = []
 
     init(model: OpaquePointer, size: Int, limit: Int, batchSize: Int, threads: Int32, compute: DesktopCompute.Mode) throws {
@@ -619,14 +742,56 @@ private final class DecodeContext {
 
     deinit { llama_free(pointer) }
 
-    func checkpointPosition(promptCount: Int, common: Int, transient: Bool, stableCatalog: Int,
+    func discardSavedMode() { savedMode = nil }
+
+    func selectMode(_ mode: LocalOptions.ChatMode?, caching: Bool, prompt: [llama_token]) {
+        defer { activeMode = mode }
+        guard caching, let mode else {
+            discardSavedMode()
+            return
+        }
+        guard let activeMode, activeMode != mode else { return }
+        let previous = savedMode
+        savedMode = saveMode(activeMode)
+        clearSequence()
+        guard let previous, previous.mode == mode else { return }
+        // A recurrent checkpoint is all-or-nothing. The chat may have been
+        // edited or summarized since the previous use of this mode.
+        if recurrent && (previous.tokens.count >= prompt.count || !prompt.starts(with: previous.tokens)) { return }
+        let restored = previous.bytes.withUnsafeBytes { buffer in
+            llama_state_seq_set_data(pointer, buffer.bindMemory(to: UInt8.self).baseAddress, buffer.count, 0)
+        }
+        guard restored == previous.bytes.count,
+              Int(llama_memory_seq_pos_max(memory, 0)) == previous.tokens.count - 1 else {
+            clearSequence()
+            return
+        }
+        tokens = previous.tokens
+        // The ordinary prefix check still runs before any logits are requested.
+    }
+
+    private func saveMode(_ mode: LocalOptions.ChatMode) -> SavedMode? {
+        if recurrent {
+            // A generated assistant prefix can differ from its history form.
+            // Return to the stable user boundary before saving the full sequence.
+            guard let count = checkpoint?.count, count <= tokens.count, reusePrefix(matching: count) == count else { return nil }
+        }
+        guard !tokens.isEmpty, Int(llama_memory_seq_pos_max(memory, 0)) == tokens.count - 1 else { return nil }
+        let size = llama_state_seq_get_size(pointer, 0)
+        guard size > 0, let buffer = malloc(size) else { return nil }
+        let written = llama_state_seq_get_data(pointer, buffer.assumingMemoryBound(to: UInt8.self), size, 0)
+        guard written == size else { free(buffer); return nil }
+        return SavedMode(mode: mode, tokens: tokens, bytes: Data(bytesNoCopy: buffer, count: size, deallocator: .free))
+    }
+
+    func checkpointPosition(promptCount: Int, common: Int, continuingToolCall: Bool, stableCatalog: Int,
                             lastRequestEnd: Int?) -> Int {
         guard recurrent, promptCount > 1 else { return 0 }
         let tail = lastRequestEnd ?? (promptCount - min(64, promptCount / 2))
         // With one bounded checkpoint prefer the whole conversation over a
         // small static catalog when reverting to it would require a long prefill.
         let target = stableCatalog > 0 && promptCount - stableCatalog <= 256 ? min(stableCatalog, tail) : tail
-        guard transient else { return target }
+        guard continuingToolCall else { return target }
         // Across tool rounds retain a compatible snapshot. If it was invalidated,
         // take the replacement before the first changed token.
         if checkpoint != nil { return 0 }
@@ -658,10 +823,14 @@ private final class DecodeContext {
                 return common
             }
         }
+        clearSequence()
+        return 0
+    }
+
+    private func clearSequence() {
         llama_memory_clear(memory, false)
         tokens.removeAll(keepingCapacity: true)
         checkpoint = nil
-        return 0
     }
 
     private func trim(to count: Int) -> Bool {
@@ -769,6 +938,7 @@ private final class Model {
     let topP: Float
     let repeatPenalty: Float
     var textContext: DecodeContext?
+    var decisionContext: DecodeContext?
     var visionProjector: VisionProjector?
     private var adapterBase: StudioAdapter.Base?
     private var adapter: LoadedAdapter?
@@ -821,6 +991,7 @@ private final class Model {
 
     deinit {
         textContext = nil
+        decisionContext = nil
         visionProjector = nil
         adapter = nil
         llama_model_free(pointer)
@@ -842,6 +1013,7 @@ private final class Model {
         guard let options, options.scale > 0 else {
             if adapter != nil {
                 textContext = nil
+                decisionContext = nil
                 adapter = nil
                 adapterScale = 0
             }
@@ -852,6 +1024,7 @@ private final class Model {
         if let adapter, adapter.url == url, adapter.identity == identity {
             if adapterScale != options.scale {
                 textContext = nil
+                decisionContext = nil
                 adapterScale = options.scale
             }
             return
@@ -880,6 +1053,7 @@ private final class Model {
         let replacement = LoadedAdapter(url: url, identity: identity, pointer: pointer)
         try cancellation.check()
         textContext = nil
+        decisionContext = nil
         adapter = replacement
         adapterScale = options.scale
     }
@@ -1300,7 +1474,7 @@ private final class VisionInput {
     let tokens: Int
     let positions: Int
 
-    init(prompt: String, images: [Data], projector: VisionProjector, cancellation: CancellationFlag) throws {
+    init(prompt: String, images: [Data], projector: VisionProjector, pixelLimit: Int, cancellation: CancellationFlag) throws {
         self.projector = projector
         guard prompt.utf8.count <= 1024 * 1024 else { throw LocalEngineError.promptTooLong }
         guard images.count <= 12 else { throw LocalEngineError.promptTooLong }
@@ -1308,7 +1482,7 @@ private final class VisionInput {
         defer { bitmaps.forEach { mtmd_bitmap_free($0) } }
         for image in images {
             try cancellation.check()
-            bitmaps.append(try Self.bitmap(from: image))
+            bitmaps.append(try Self.bitmap(from: image, pixelLimit: pixelLimit))
         }
         guard let chunks = mtmd_input_chunks_init() else { throw LocalEngineError.context }
         let result = prompt.withCString { text in
@@ -1354,13 +1528,13 @@ private final class VisionInput {
 
     deinit { mtmd_input_chunks_free(chunks) }
 
-    private static func bitmap(from data: Data) throws -> OpaquePointer {
+    private static func bitmap(from data: Data, pixelLimit: Int) throws -> OpaquePointer {
         guard data.count <= 20 * 1024 * 1024,
               let source = CGImageSourceCreateWithData(data as CFData, [kCGImageSourceShouldCache: false] as CFDictionary),
               let image = CGImageSourceCreateThumbnailAtIndex(source, 0, [
                 kCGImageSourceCreateThumbnailFromImageAlways: true,
                 kCGImageSourceCreateThumbnailWithTransform: true,
-                kCGImageSourceThumbnailMaxPixelSize: 1280
+                kCGImageSourceThumbnailMaxPixelSize: pixelLimit
               ] as CFDictionary) else { throw LocalEngineError.invalidImage }
         let width = image.width
         let height = image.height

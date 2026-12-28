@@ -25,6 +25,7 @@ final class DesktopPaletteTests: XCTestCase {
             let appearance = try XCTUnwrap(NSAppearance(named: name))
             appearance.performAsCurrentDrawingAppearance {
                 XCTAssertGreaterThanOrEqual(contrast(DesktopPalette.selectedText, DesktopPalette.selection), 7, name.rawValue)
+                XCTAssertGreaterThanOrEqual(contrast(DesktopPalette.sidebarText, .windowBackgroundColor), 7, name.rawValue)
                 XCTAssertGreaterThanOrEqual(contrast(DesktopPalette.selectedText, DesktopPalette.highlight), 4.5, name.rawValue)
                 for fill in [DesktopPalette.action, DesktopPalette.hangUp] {
                     XCTAssertGreaterThanOrEqual(contrast(.white, fill), 4.5, name.rawValue)

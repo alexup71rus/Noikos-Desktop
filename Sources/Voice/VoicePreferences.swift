@@ -19,6 +19,28 @@ private extension VoiceModel {
     }
 }
 
+private struct LiveScreenRow: View {
+    @ObservedObject var settings: GPTLiveScreenSettings
+    @State private var authorized = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 5) {
+            Toggle("Смотреть на экран по просьбе", isOn: $settings.enabled)
+                .toggleStyle(.switch).accessibilityIdentifier("GPTLiveScreen")
+            Text("OpenAI проверит текст просьбы и получит один снимок всего дисплея с указателем мыши. Возможна дополнительная оплата.")
+                .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            if settings.enabled && !authorized {
+                ScreenPermissionButton { authorized = settings.hasAccess }
+            }
+        }
+        .onAppear { authorized = settings.enabled && settings.hasAccess }
+        .onChange(of: settings.enabled) { _, value in authorized = value && settings.hasAccess }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            authorized = settings.enabled && settings.hasAccess
+        }
+    }
+}
+
 struct VoicePreferences: View {
     @State private var filePanel = FilePanelHost()
     @EnvironmentObject private var app: ApplicationController
@@ -27,6 +49,7 @@ struct VoicePreferences: View {
     @ObservedObject var models: ModelCatalog
     @State private var browse = false
     @State private var showSources = false
+    @State private var showCues = false
     @State private var importing = false
     @State private var removal: VoiceModel?
     @State private var help = false
@@ -93,6 +116,7 @@ struct VoicePreferences: View {
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
             available = AVSpeechSynthesisVoice.speechVoices()
         }
+        .sheet(isPresented: $showCues) { VoiceCuePreferences(dialogue: dialogue) }
         .sheet(isPresented: $showSources) {
             VoiceSourcePreferences(dialogue: dialogue, chat: app.workspace.chat, hub: app.workspace.hub,
                                    skills: app.workspace.skills, models: models)
@@ -205,6 +229,7 @@ struct VoicePreferences: View {
             }
             LabeledContent("Веб-поиск", value: "OpenAI · автоматически")
                 .accessibilityIdentifier("GPTLiveWebSearch")
+            LiveScreenRow(settings: dialogue.liveScreen)
             if provider == nil || configured != provider?.id {
                 Button("Настроить ключ OpenAI…") { app.openSettings(.models, source: .cloud) }
             }
@@ -225,6 +250,8 @@ struct VoicePreferences: View {
     private var controls: some View {
         Section {
             if !dialogue.usesGPTLive {
+                ScreenCommentsRow(comments: dialogue.screenComments, dialogue: dialogue, companion: app.companion,
+                                  models: models, chat: app.workspace.chat, title: "Просмотр экрана")
                 HStack {
                     Toggle("Быстрые ответы", isOn: $dialogue.fastReplies)
                         .toggleStyle(.checkbox)
@@ -236,25 +263,31 @@ struct VoicePreferences: View {
                 }
                 .disabled(dialogue.active)
             }
-            Toggle("Приглушать другие приложения во время ответа", isOn: $dialogue.duckBackground)
-                .toggleStyle(.checkbox)
-                .accessibilityIdentifier("DuckBackgroundAudio")
-                .help("Музыка и видео звучат тише, пока говорит SuperGem. Уровень громкости Mac сохраняется.")
+            HStack {
+                Toggle("Приглушать фон", isOn: $dialogue.duckBackground)
+                    .toggleStyle(.checkbox)
+                    .accessibilityIdentifier("DuckBackgroundAudio")
+                    .help("Музыка и видео звучат тише, пока говорит SuperGem. Уровень громкости Mac сохраняется.")
+                Spacer()
+                Button("Промежуточные реплики…", systemImage: "quote.bubble") { showCues = true }
+                    .accessibilityIdentifier("VoiceCues")
+            }
             VoiceShortcutPicker(shortcut: app.voiceShortcut)
             HStack {
                 if !dialogue.usesGPTLive {
                     Picker("Распознавание", selection: $dialogue.recognizer) {
                         ForEach(VoiceRecognizer.allCases, id: \.self) { engine in
                             Label(engine.rawValue, systemImage: engine.symbol).tag(engine)
+                                .disabled(engine == .tinyASR && (try? TinyASRRuntime.languageCode(dialogue.choice.language)) == nil)
                         }
                     }
                 }
                 if dialogue.usesGPTLive { Text("Язык"); Spacer() }
                 Picker("Язык", selection: dialogue.usesGPTLive ? $dialogue.liveLanguage :
                         Binding(get: { dialogue.choice.language }, set: changeLanguage)) {
-                    Text("Русский").tag("ru")
-                    Text("English").tag("en")
-                    Text("Українська").tag("uk")
+                    ForEach(VoiceDefaults.shared.languages, id: \.code) { pack in
+                        Text(pack.name).tag(pack.code)
+                    }
                 }.labelsHidden().accessibilityLabel("Язык")
             }.disabled(dialogue.active)
         } footer: {
@@ -267,7 +300,7 @@ struct VoicePreferences: View {
         VStack(alignment: .leading, spacing: 10) {
             Text("Голосовой разговор").font(.title2.bold())
             Text("Одна запись — одна реплика. Микрофон выключается при отпускании кнопки. В Live разговор продолжается даже при закрытом окне. Для завершения нажмите красную трубку или Esc.")
-            Text("Модель чата получает текст. Распознавание и озвучка работают на Mac. GPT Live ведёт отдельный разговор и получает аудио.")
+            Text("В режиме «Модель чата» распознавание и озвучка работают на Mac. GPT Live ведёт отдельный разговор и получает аудио. Просмотр экрана включается для каждого режима отдельно.")
             if dialogue.usesGPTLive {
                 Text("GPT Live получает запись после отпускания в темпе речи. Для ответа без этой задержки потяните кнопку вверх. Разговор не добавляется в чат.")
                 Text("Поиск выполняет OpenAI через GPT-6 Luna. Локальные навыки, память и документы SuperGem в этом разговоре недоступны.")
@@ -281,25 +314,32 @@ struct VoicePreferences: View {
         }.fixedSize(horizontal: false, vertical: true).frame(width: 310).padding(18)
     }
 
+    private func applyChoice(_ choice: SpeechChoice) {
+        if dialogue.recognizer == .tinyASR, (try? TinyASRRuntime.languageCode(choice.language)) == nil {
+            dialogue.recognizer = .system
+        }
+        dialogue.choice = choice
+    }
+
     private func changeLanguage(_ code: String) {
         var next = dialogue.choice
         next.language = code
         next.voiceID = library.installed.first { $0.languageCode.hasPrefix(code + "_") }?.id ?? ""
         next.speakerID = next.voiceID == VoiceLibrary.sileroID ? SpeechChoice.preferredSpeaker : 0
-        dialogue.choice = next
+        applyChoice(next)
     }
 
     private func selectVoice(_ id: String) {
         dialogue.previewError = nil
         var next = dialogue.choice
         if let model = library.installed.first(where: { $0.id == id }),
-           let language = model.languageCode.split(separator: "_").first, ["ru", "uk", "en"].contains(String(language)) {
+           let language = model.languageCode.split(separator: "_").first, VoiceDefaults.shared.languages.contains(where: { $0.code == language }) {
             next.language = String(language)
         }
         next.voiceID = id
         next.speakerID = id == VoiceLibrary.sileroID ? SpeechChoice.preferredSpeaker : 0
         if id == dialogue.choice.voiceID { next.speakerID = dialogue.choice.speakerID }
-        dialogue.choice = next
+        applyChoice(next)
     }
 
     private func importVoice() {

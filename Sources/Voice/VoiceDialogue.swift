@@ -34,10 +34,10 @@ final class VoiceDialogue: ObservableObject {
     private enum Speech { case preview, reply, progress, failure }
 
     struct FeedbackTiming {
-        var lookup: Duration = .milliseconds(300)
-        var thinking: Duration = .seconds(3.5)
-        var followUp: Duration = .seconds(12)
-        var speechLimit: Duration = .seconds(7)
+        var lookup: Duration = .seconds(VoiceDefaults.shared.settings.timingSeconds.lookup)
+        var thinking: Duration = .seconds(VoiceDefaults.shared.settings.timingSeconds.thinking)
+        var followUp: Duration = .seconds(VoiceDefaults.shared.settings.timingSeconds.followUp)
+        var speechLimit: Duration = .seconds(VoiceDefaults.shared.settings.timingSeconds.speechLimit)
     }
 
     private let defaults: UserDefaults
@@ -61,7 +61,8 @@ final class VoiceDialogue: ObservableObject {
     private var feedback: Task<Void, Never>?
     private var feedbackCount = 0
     private var lookup: VoiceCue?
-    private var hasResults = false
+    let cues: VoiceCueSettings
+    let liveCues: VoiceCueSettings
     private var attemptedLookup = false
     private var speechID = UUID()
     @Published private(set) var progressText: String?
@@ -80,6 +81,7 @@ final class VoiceDialogue: ObservableObject {
     let replyCompleted = PassthroughSubject<Void, Never>()
     let replyProse = PassthroughSubject<String, Never>()
     let screenComments: ScreenCommentary
+    let liveScreen: GPTLiveScreenSettings
     private var screenSpeech = false
     let levels = CurrentValueSubject<Double, Never>(0)
     let speechLevels = CurrentValueSubject<Double?, Never>(nil)
@@ -169,14 +171,20 @@ final class VoiceDialogue: ObservableObject {
         self.ducking = ducking
         duckBackground = defaults.object(forKey: "dialogue.duckBackground") as? Bool ?? true
         screenComments = ScreenCommentary(defaults: defaults, environment: screenEnvironment)
+        let liveScreen = GPTLiveScreenSettings(defaults: defaults, environment: screenEnvironment)
+        self.liveScreen = liveScreen
         self.timing = timing
-        self.live = live ?? GPTLiveConversation()
+        let liveCues = VoiceCueSettings(defaults: defaults, live: true)
+        self.liveCues = liveCues
+        cues = VoiceCueSettings(defaults: defaults)
+        self.live = live ?? GPTLiveConversation(makeSocket: { GPTLiveSocket(cues: liveCues, screen: liveScreen) })
         self.livePreview = livePreview ?? GPTLiveVoicePreview()
         sources = VoiceSources.load(from: defaults)
         fastReplies = defaults.bool(forKey: "dialogue.fastReplies")
         usesGPTLive = defaults.bool(forKey: "dialogue.gptLive")
-        let savedVoice = defaults.string(forKey: "dialogue.liveVoice") ?? "marin"
-        liveVoice = GPTLiveSocket.voices.contains(savedVoice) ? savedVoice : "marin"
+        let preferredVoice = VoiceDefaults.shared.settings.live.voice
+        let savedVoice = defaults.string(forKey: "dialogue.liveVoice") ?? preferredVoice
+        liveVoice = GPTLiveSocket.voices.contains(savedVoice) ? savedVoice : preferredVoice
         liveProviderID = defaults.string(forKey: "dialogue.liveProvider").flatMap(UUID.init(uuidString:))
         self.tinyASR = input
         self.system = systemInput ?? SystemSpeechInput()
@@ -203,6 +211,7 @@ final class VoiceDialogue: ObservableObject {
             return
         }
         end()
+        if !usesGPTLive { workspace.historyMaintenance.voiceBegan() }
         self.activation = activation
         self.workspace = workspace
         let chat = workspace.chat
@@ -276,9 +285,9 @@ final class VoiceDialogue: ObservableObject {
                     case .subtitle(let text, let reply):
                         self.showCaption(text, reply: reply)
                         self.fadeCaption(after: 3)
-                    case .lookup(let active):
+                    case .lookup(let cue):
                         let previous = self.progressText
-                        self.progressText = active ? VoiceCue.web.status(self.liveLanguage) : nil
+                        self.progressText = cue?.status(self.liveLanguage)
                         if let status = self.progressText {
                             if self.stage != .speaking { self.stage = .waiting }
                             self.showCaption(status, reply: true)
@@ -428,14 +437,19 @@ final class VoiceDialogue: ObservableObject {
             showCaption(text)
             fadeCaption(after: 4)
             stage = .waiting
+            // Live has no release event. Bind the display when a phrase is finalized.
+            if automatic, let workspace { screenComments.pinForRequest(in: workspace) }
             let control = workspace.flatMap { screenComments.prepareTurn(in: $0, dialogue: self) }
-            session.send(spokenText: text, fastVoice: fastReplies, voiceSources: sources, screenControl: control)
+            session.send(spokenText: text, fastVoice: fastReplies, voiceSources: sources, screenControl: control,
+                         screenContext: screenComments.context(for: session, spoken: true))
             guard session.busy else {
                 if let error = session.error { fail(error) } else { end() }
                 return
             }
             turn = session.items.last?.id
-            scheduleFeedback(after: timing.thinking)
+            if cues.enabled, cues.isEnabled(.thinking, language: choice.language) {
+                scheduleFeedback(after: timing.thinking)
+            }
         }
     }
 
@@ -444,11 +458,9 @@ final class VoiceDialogue: ObservableObject {
         case .started(let source):
             let first = lookup == nil
             lookup = source
-            hasResults = false
             progressText = source.status(choice.language)
             if first && stage == .waiting { scheduleFeedback(after: timing.lookup) }
         case .finished(let failed):
-            hasResults = !failed
             if failed { lookup = .unavailable }
             progressText = (failed ? VoiceCue.unavailable : .checking).text(choice.language)
         }
@@ -465,13 +477,14 @@ final class VoiceDialogue: ObservableObject {
             do { try await Task.sleep(for: delay) } catch { return }
             guard let self, !Task.isCancelled, self.cycle == id, self.stage == .waiting,
                   self.turn != nil, self.session?.busy == true, self.earlySentence == nil else { return }
-            let cue: String
+            let event: VoiceCue
             if let lookup = self.lookup, !self.attemptedLookup {
                 self.attemptedLookup = true
-                cue = self.hasResults ? lookup.status(self.choice.language) : lookup.text(self.choice.language)
+                event = lookup
             } else {
-                cue = (self.feedbackCount == 0 ? VoiceCue.thinking : .stillWorking).text(self.choice.language)
+                event = self.feedbackCount == 0 ? .thinking : .stillWorking
             }
+            guard let cue = self.cues.next(event, language: self.choice.language) else { return }
             self.feedbackCount += 1
             self.stage = .speaking
             self.speak(cue, kind: .progress)
@@ -482,7 +495,6 @@ final class VoiceDialogue: ObservableObject {
         feedback?.cancel()
         feedback = nil
         lookup = nil
-        hasResults = false
         feedbackCount = 0
         attemptedLookup = false
         progressText = nil
@@ -773,6 +785,7 @@ final class VoiceDialogue: ObservableObject {
         previewing = false
         stage = .off
         session = nil
+        workspace?.historyMaintenance.voiceEnded()
         workspace = nil
     }
 }

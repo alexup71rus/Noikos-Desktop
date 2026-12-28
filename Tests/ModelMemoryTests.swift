@@ -5,10 +5,19 @@ private actor MemoryEngine: ModelWeightManaging {
     private nonisolated let events = AsyncStream<WeightState>.makeStream()
     nonisolated var weightStates: AsyncStream<WeightState> { events.stream }
     private(set) var timeout: Duration?
+    private(set) var modeCacheEnabled: Bool?
     private(set) var starts: [WeightTarget] = []
 
     func setIdleTimeout(_ timeout: Duration?) {
         if !Task.isCancelled { self.timeout = timeout }
+    }
+
+    func setModeCacheEnabled(_ enabled: Bool) {
+        if !Task.isCancelled { modeCacheEnabled = enabled }
+    }
+
+    func reportCache(for model: WeightTarget, bytes: Int) {
+        events.continuation.yield(.ready(model, savedModeBytes: bytes))
     }
 
     func preload(_ target: WeightTarget) async {
@@ -31,6 +40,31 @@ private actor MemoryEngine: ModelWeightManaging {
 }
 
 @MainActor final class ModelMemoryTests: XCTestCase {
+    func testModeCacheSizeBelongsToTheCurrentModelAndClearsWhenDisabled() async throws {
+        let data = try ChatFixture()
+        defer { data.close() }
+        try await data.withModel()
+        let engine = MemoryEngine()
+        let workspace = data.workspace(engine)
+        let memory = workspace.modelMemory
+        try await data.wait { memory.isLoaded }
+        XCTAssertEqual(memory.savedModeBytes, 0)
+        let target = try XCTUnwrap(memory.target)
+        await engine.reportCache(for: target, bytes: 42_000_000)
+        try await data.wait { memory.savedModeBytes == 42_000_000 }
+        memory.modeCacheEnabled = false
+        XCTAssertEqual(memory.savedModeBytes, 0)
+        XCTAssertTrue(memory.isLoaded)
+        await engine.reportCache(for: target, bytes: 0)
+        try await data.wait { memory.state == .ready(target) }
+        memory.modeCacheEnabled = true
+        XCTAssertEqual(memory.savedModeBytes, 0)
+        let other = WeightTarget(file: data.root.appending(path: "Other.gguf"), mode: target.mode)
+        await engine.reportCache(for: other, bytes: 99)
+        try await data.wait { !memory.isLoaded }
+        XCTAssertEqual(memory.savedModeBytes, 0)
+    }
+
     func testLatestSelectionWinsAndCloudReleasesEvenWithNoTimeout() async throws {
         let data = try ChatFixture()
         defer { data.close() }
@@ -74,11 +108,39 @@ private actor MemoryEngine: ModelWeightManaging {
         XCTAssertTrue(ws.chat.items.isEmpty)
     }
 
+    func testHistoryPreloadSurvivesReopeningIndependentlyOfWeightPreload() throws {
+        let data = try ChatFixture()
+        defer { data.close() }
+        let first = ModelMemory(models: data.models, engine: MemoryEngine(), defaults: data.defaults)
+        XCTAssertTrue(first.preloadEnabled)
+        XCTAssertTrue(first.preloadHistoryEnabled)
+        XCTAssertNil(first.historyPreparationProgress)
+        first.preloadHistoryEnabled = false
+
+        let reopenedDefaults = try XCTUnwrap(UserDefaults(suiteName: data.identity))
+        let reopened = ModelMemory(models: data.models, engine: MemoryEngine(), defaults: reopenedDefaults)
+        XCTAssertTrue(reopened.preloadEnabled)
+        XCTAssertFalse(reopened.preloadHistoryEnabled)
+        reopened.preloadEnabled = false
+        reopened.preloadEnabled = true
+        XCTAssertFalse(reopened.preloadHistoryEnabled)
+        reopened.preloadHistoryEnabled = true
+        reopened.preloadEnabled = false
+
+        let again = ModelMemory(models: data.models, engine: MemoryEngine(), defaults: data.defaults)
+        XCTAssertFalse(again.preloadEnabled)
+        XCTAssertTrue(again.preloadHistoryEnabled)
+        again.preloadEnabled = true
+        XCTAssertTrue(again.preloadHistoryEnabled)
+    }
+
     func testDisabledPreloadAndTimeoutSurviveReopening() async throws {
         let data = try ChatFixture()
         defer { data.close() }
         try await data.withModel()
         let first = data.workspace(MemoryEngine())
+        XCTAssertTrue(first.modelMemory.modeCacheEnabled)
+        first.modelMemory.modeCacheEnabled = false
         first.modelMemory.preloadEnabled = false
         first.modelMemory.idleMinutes = 30
         first.modelMemory.stop()
@@ -87,18 +149,25 @@ private actor MemoryEngine: ModelWeightManaging {
         let reopened = data.workspace(engine)
         let memory = reopened.modelMemory
         XCTAssertFalse(memory.preloadEnabled)
+        XCTAssertFalse(memory.modeCacheEnabled)
         XCTAssertEqual(memory.idleMinutes, 30)
         try await Task.sleep(for: .milliseconds(100))
         let initialLoads = await engine.starts.count
         let restored = await engine.timeout
+        let cacheRestored = await engine.modeCacheEnabled
+        XCTAssertEqual(cacheRestored, false)
         XCTAssertEqual(initialLoads, 0)
         XCTAssertEqual(restored, .seconds(1800))
         memory.preloadEnabled = true
+        memory.modeCacheEnabled = true
         try await data.wait { memory.isLoaded }
+        let cacheEnabled = await engine.modeCacheEnabled
+        XCTAssertEqual(cacheEnabled, true)
         memory.preloadEnabled = false
         XCTAssertTrue(memory.isLoaded)
         memory.idleMinutes = 0
         let again = data.workspace(MemoryEngine())
+        XCTAssertTrue(again.modelMemory.modeCacheEnabled)
         XCTAssertEqual(again.modelMemory.idleMinutes, 0)
         let current = try XCTUnwrap(data.models.current)
         data.models.remove(current)

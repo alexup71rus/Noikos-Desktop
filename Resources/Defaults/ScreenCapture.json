@@ -1,0 +1,15 @@
+{
+  "liveMaximumJPEGBytes": 700000,
+  "localRequest": {
+    "maximumPixelSize": 1440,
+    "jpegQuality": 0.95
+  },
+  "request": {
+    "maximumPixelSize": 1920,
+    "jpegQuality": 0.95
+  },
+  "automatic": {
+    "maximumPixelSize": 1280,
+    "jpegQuality": 0.8
+  }
+}

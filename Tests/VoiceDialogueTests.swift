@@ -573,7 +573,11 @@ final class VoiceDialogueTests: XCTestCase {
         XCTAssertTrue(call.automatic)
         live.post?(.subtitle("Привет", reply: false))
         XCTAssertEqual(call.caption, .init(text: "Привет", reply: false))
-        live.post?(.lookup(true))
+        live.post?(.lookup(.screen))
+        XCTAssertEqual(call.progressText, VoiceCue.screen.status("ru"))
+        live.post?(.lookup(nil))
+        XCTAssertNil(call.progressText)
+        live.post?(.lookup(.web))
         live.post?(.level(0, playing: false))
         XCTAssertEqual(call.stage, .waiting)
         XCTAssertEqual(call.caption, .init(text: VoiceCue.web.status("ru"), reply: true))
@@ -584,7 +588,7 @@ final class VoiceDialogueTests: XCTestCase {
         live.post?(.level(0.7, playing: true))
         XCTAssertEqual(duck.changes, [.duck(10)])
         live.post?(.subtitle("Уточню в интернете.", reply: true))
-        live.post?(.lookup(false))
+        live.post?(.lookup(nil))
         XCTAssertNil(call.progressText)
         XCTAssertEqual(call.caption.text, "Уточню в интернете.")
         live.post?(.subtitle("Слышу!", reply: true))
@@ -833,7 +837,8 @@ extension VoiceDialogueTests {
             let f = try await VoiceSearchFixture(secondSearch: true)
             defer { f.close() }
             let call = f.dialogue
-            let intro = VoiceCue.web.text("ru")
+            let intro = "Проверю указатели."
+            call.cues.set([intro], for: .web, language: "ru")
             call.fastReplies = hold
             f.speaker.hold = hold
             try await f.start(hold ? .shortcut : .live)
@@ -909,10 +914,13 @@ extension VoiceDialogueTests {
         let f = try await VoiceSearchFixture(timing: .init(lookup: .milliseconds(20), followUp: .milliseconds(60)))
         defer { f.close() }
         f.dialogue.choice = SpeechChoice(language: "uk")
+        f.dialogue.cues.setEnabled(true, for: .stillWorking, language: "uk")
+        f.dialogue.cues.set(["Триває перевірка."], for: .stillWorking, language: "uk")
         try await f.start()
         try await f.data.wait { f.speaker.replies.count == 2 }
         try await Task.sleep(for: .milliseconds(100))
-        XCTAssertEqual(f.speaker.replies, [VoiceCue.web.text("uk"), VoiceCue.stillWorking.text("uk")])
+        XCTAssertTrue(f.dialogue.cues.phrases(for: .web, language: "uk").contains(f.speaker.replies[0]))
+        XCTAssertEqual(f.speaker.replies[1], "Триває перевірка.")
         f.dialogue.interrupt()
         try await f.data.wait { f.mic.events.count == 2 }
         XCTAssertFalse(f.workspace.chat.busy)
@@ -934,7 +942,8 @@ extension VoiceDialogueTests {
         f.release()
         f.speaker.hold = false
         try await f.data.wait { !f.workspace.chat.busy }
-        XCTAssertEqual(f.speaker.replies, [VoiceCue.web.text("ru")])
+        XCTAssertEqual(f.speaker.replies.count, 1)
+        XCTAssertTrue(f.dialogue.cues.phrases(for: .web, language: "ru").contains(try XCTUnwrap(f.speaker.replies.first)))
         XCTAssertNil(f.dialogue.progressText)
         XCTAssertTrue(f.dialogue.caption.text.isEmpty)
         XCTAssertFalse(f.mic.recording || f.dialogue.active)
@@ -951,31 +960,56 @@ extension VoiceDialogueTests {
         try await f.data.wait { !f.workspace.chat.busy }
         f.speaker.hold = false
         try await f.data.wait { !f.dialogue.active }
-        XCTAssertEqual(f.speaker.replies, [VoiceCue.web.text("en"), VoiceCue.failure.text("en")])
+        XCTAssertEqual(f.speaker.replies.count, 2)
+        XCTAssertTrue(f.dialogue.cues.phrases(for: .web, language: "en").contains(try XCTUnwrap(f.speaker.replies.first)))
+        XCTAssertEqual(f.speaker.replies.last, VoiceCue.failure.text("en"))
         XCTAssertEqual(f.workspace.chat.items.last?.problem, "Internal diagnostic for the chat only")
         XCTAssertFalse(f.mic.recording)
     }
 
-    func testSlowReasoningIsAcknowledgedWithoutClaimingSearch() async throws {
-        let data = try ChatFixture()
-        defer { data.close() }
-        try await data.withModel()
-        let engine = DelayedVoiceEngine()
-        let ws = data.workspace(engine)
-        ws.chat.toolsEnabled = false
-        ws.chat.settings.thinking = false
-        let mic = TestMicrophone(), speaker = TestSpeaker()
-        let call = VoiceDialogue(input: mic, output: speaker, defaults: data.defaults, timing: .init(thinking: .milliseconds(40)))
-        defer { call.end() }
-        call.begin(in: ws)
-        try await data.wait { mic.recording }
-        mic.events[0](.final("Ответь"))
-        try await data.wait { !speaker.replies.isEmpty }
-        XCTAssertEqual(speaker.replies, [VoiceCue.thinking.text("ru")])
-        await engine.releaseReply()
-        try await data.wait { mic.events.count == 2 }
-        XCTAssertEqual(speaker.replies.last, "Первая фраза. Вторая фраза.")
+    func testOrdinaryWaitIsSilentUnlessExplicitlyEnabled() async throws {
+        for (activation, optedIn) in [(VoiceDialogue.Activation.shortcut, false), (.live, false), (.live, true)] {
+            let data = try ChatFixture()
+            defer { data.close() }
+            try await data.withModel()
+            let engine = DelayedVoiceEngine()
+            let ws = data.workspace(engine)
+            ws.chat.toolsEnabled = false
+            ws.chat.settings.thinking = false
+            let mic = TestMicrophone(), speaker = TestSpeaker()
+            let call = VoiceDialogue(input: mic, output: speaker, defaults: data.defaults, timing: .init(thinking: .milliseconds(40)))
+            defer { call.end() }
+            if optedIn {
+                call.cues.set(["Готовлю ответ."], for: .thinking, language: "ru")
+                call.cues.setEnabled(true, for: .thinking, language: "ru")
+            }
+            call.begin(in: ws, activation: activation)
+            try await data.wait { mic.recording }
+            if activation == .shortcut { call.finishPhrase() }
+            mic.events[0](.final("Ответь"))
+            try await data.wait { ws.chat.busy }
+            if optedIn { try await data.wait { !speaker.replies.isEmpty } }
+            else { try await Task.sleep(for: .milliseconds(130)) }
+            XCTAssertEqual(speaker.replies, optedIn ? ["Готовлю ответ."] : [])
+            await engine.releaseReply()
+            try await data.wait { activation == .shortcut ? !call.active : mic.events.count == 2 }
+            XCTAssertEqual(speaker.replies, (optedIn ? ["Готовлю ответ."] : []) + ["Первая фраза. Вторая фраза."])
+        }
     }
+
+    func testMutedLookupKeepsTheStatusAndOnlySpeaksTheAnswer() async throws {
+        let f = try await VoiceSearchFixture(timing: .init(lookup: .milliseconds(15), followUp: .milliseconds(40)))
+        defer { f.close() }
+        f.dialogue.cues.enabled = false
+        try await f.start(.shortcut)
+        try await Task.sleep(for: .milliseconds(130))
+        XCTAssertTrue(f.speaker.replies.isEmpty)
+        XCTAssertEqual(f.dialogue.progressText, VoiceCue.web.status("ru"))
+        f.release()
+        try await f.data.wait { !f.dialogue.active }
+        XCTAssertEqual(f.speaker.replies, [f.final])
+    }
+
 }
 
 extension VoiceDialogueTests {

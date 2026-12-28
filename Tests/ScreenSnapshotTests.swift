@@ -7,6 +7,17 @@ final class ScreenSnapshotTests: XCTestCase {
     private let app: pid_t = 42
     private let display = CGRect(x: 0, y: 0, width: 1440, height: 900)
 
+    func testDisplayFollowsPointerAcrossMixedLayoutsWithoutFallingBackToPrimary() {
+        let screens: [(CGDirectDisplayID, CGRect)] = [
+            (1, display), (2, CGRect(x: -1600, y: -300, width: 1600, height: 900)),
+            (3, CGRect(x: 0, y: 900, width: 1200, height: 800))
+        ]
+        XCTAssertEqual(ScreenSnapshot.displayID(at: CGPoint(x: -1, y: 0), screens: screens), 2)
+        XCTAssertEqual(ScreenSnapshot.displayID(at: CGPoint(x: 0, y: 0), screens: screens), 1)
+        XCTAssertEqual(ScreenSnapshot.displayID(at: CGPoint(x: 20, y: 900), screens: screens), 3)
+        XCTAssertNil(ScreenSnapshot.displayID(at: CGPoint(x: -200, y: 800), screens: screens))
+    }
+
     func testUsesFirstVisibleNormalWindowOwnedByForegroundApplication() {
         let windows = [window(1, owner: 23), window(2, layer: 3), window(3, alpha: 0), window(4), window(5)]
 
@@ -74,7 +85,7 @@ final class ScreenSnapshotTests: XCTestCase {
     func testCancelledCaptureStopsBeforeCheckingSystemAccess() async {
         let task = Task { @MainActor in
             withUnsafeCurrentTask { $0?.cancel() }
-            return try await ScreenSnapshot.capture()
+            return try await ScreenSnapshot.prepare(.display)(.request).jpeg
         }
 
         do {

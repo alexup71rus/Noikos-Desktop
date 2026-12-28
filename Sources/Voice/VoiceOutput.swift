@@ -2,36 +2,24 @@ import AVFoundation
 import Foundation
 
 struct SpeechChoice: Codable, Equatable {
-    var language = "ru"
+    var language = VoiceDefaults.shared.primary.code
     var voiceID = ""
     var speakerID = 0
     var speed = 1.0
 
-    static let preferredSpeaker = 3
+    static let preferredSpeaker = VoiceDefaults.shared.settings.preferredSileroSpeaker
 
     @MainActor static func preferred() -> Self {
-        if SileroSynthesis.available {
+        if VoiceDefaults.shared.primary.locale == VoiceLibrary.sileroVoice.languageCode.replacingOccurrences(of: "_", with: "-"), SileroSynthesis.available {
             return SpeechChoice(voiceID: VoiceLibrary.sileroID, speakerID: preferredSpeaker)
         }
-        let male = AVSpeechSynthesisVoice.speechVoices().first { $0.language == "ru-RU" && $0.gender == .male }
+        let male = AVSpeechSynthesisVoice.speechVoices().first { $0.language == VoiceDefaults.shared.primary.locale && $0.gender == .male }
         return SpeechChoice(voiceID: male?.identifier ?? "")
     }
 
-    var locale: String {
-        switch language {
-        case "uk": "uk-UA"
-        case "en": "en-US"
-        default: "ru-RU"
-        }
-    }
+    var locale: String { VoiceDefaults.shared.language(language).locale }
+    var sample: String { VoiceDefaults.shared.language(language).sample }
 
-    var sample: String {
-        switch language {
-        case "uk": "Привіт! Як пройшов твій день?"
-        case "en": "Hi! How was your day?"
-        default: "Привет! Как прошёл твой день?"
-        }
-    }
 }
 
 @MainActor

@@ -147,7 +147,7 @@ final class GPTLiveVoicePreview: GPTLivePreviewing {
             }
         case .failure(let message):
             complete(.failure(message))
-        case .subtitle, .interrupted, .delegatedWorkStarted, .webSearchStarted, .delegatedWorkFinished:
+        case .subtitle, .interrupted, .delegatedWorkStarted, .lookupStarted, .delegatedWorkFinished:
             break
         }
     }
@@ -226,11 +226,7 @@ final class GPTLiveVoicePreview: GPTLivePreviewing {
     private static let silence = Data(repeating: 0, count: GPTLivePCMQueue.sampleRate * 2 / 10)
 
     private static func instructions(language: String) -> String {
-        let script = switch language {
-        case "en": "Hello! It's a lovely day for a walk and a good conversation."
-        case "uk": "Привіт! Сьогодні чудова погода для прогулянки й цікавої розмови."
-        default: "Привет! Сегодня отличная погода для прогулки и хорошего разговора."
-        }
-        return "Speak immediately. Read this exact line aloud once, then remain silent: \(script)"
+        let script = VoiceDefaults.shared.language(language).liveSample
+        return DefaultResources.render(VoiceDefaults.shared.settings.live.readSample, ["sample": script])
     }
 }

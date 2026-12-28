@@ -34,6 +34,7 @@ final class DesktopWorkspace: ObservableObject {
     private let selectionKey = "conversation.selected"
     private var drafts: [UUID: Draft] = [:]
     let modelMemory: ModelMemory
+    let historyMaintenance = HistoryMaintenance()
     private var observations = Set<AnyCancellable>()
     @Published private(set) var conversations: [Conversation]
     @Published private(set) var hasUnlistedChats = false
@@ -47,6 +48,7 @@ final class DesktopWorkspace: ObservableObject {
         didSet { defaults.set(sidebarVisible, forKey: "sidebar.visible") }
     }
     @Published var message: String?
+    weak var screenComments: ScreenCommentary?
     var chat: ChatSession { tab.chat }
     var blocked: Bool { switching || changingMessage || generating || reading || chat.skillDraft != nil || chat.localGenerationActive }
 
@@ -119,6 +121,7 @@ final class DesktopWorkspace: ObservableObject {
 
     private func observeChat() {
         observations.removeAll()
+        historyMaintenance.observe(self)
         defaults.set(tab.id.uuidString, forKey: selectionKey)
         roles.$selection.dropFirst().sink { [weak self] selected in
             guard let self, var entry = self.conversations.first(where: { $0.id == self.tab.id }) else { return }
@@ -133,14 +136,25 @@ final class DesktopWorkspace: ObservableObject {
             guard let self else { return }
             self.generating = busy
             guard busy, !self.chat.items.isEmpty else { return }
-            if self.roles.selection == nil { self.roles.select(self.roles.current.id) }
-            let previous = self.conversations.first { $0.id == self.tab.id }
-            let automatic = self.automaticTitle
-            let keep = previous?.customTitle ?? (self.chat.items.count > 2 && previous?.title != automatic)
-            let title = keep ? previous?.title ?? automatic : automatic
-            self.persist(.init(id: self.tab.id, title: title, modified: Date(), roleID: self.roles.current.id,
-                               customTitle: keep))
+            self.indexCurrentConversation()
         }.store(in: &observations)
+    }
+
+    private func indexCurrentConversation() {
+        if roles.selection == nil { roles.select(roles.current.id) }
+        let previous = conversations.first { $0.id == tab.id }
+        let automatic = automaticTitle
+        let keep = previous?.customTitle ?? (chat.items.count > 2 && previous?.title != automatic)
+        let title = keep ? previous?.title ?? automatic : automatic
+        persist(.init(id: tab.id, title: title, modified: Date(), roleID: roles.current.id, customTitle: keep))
+    }
+
+    @discardableResult
+    func appendScreenComment(_ text: String) -> Bool {
+        guard !blocked, chat.appendScreenComment(text) else { return false }
+        indexCurrentConversation()
+        historyMaintenance.commentAdded()
+        return true
     }
 
     private var automaticTitle: String {
@@ -306,7 +320,7 @@ final class DesktopWorkspace: ObservableObject {
 
     func submit() {
         guard !blocked, !chat.busy else { return }
-        chat.send()
+        chat.send(screenContext: screenComments?.context(for: chat, spoken: false))
         focus += 1
     }
 

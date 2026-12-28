@@ -4,15 +4,27 @@ import XCTest
 actor ScriptedEngine: ChatInference {
     typealias Step = ([Turn], [ToolSpec]) throws -> Reply
     var steps: [Step]
+    private var decisions: [String]
+    private(set) var decisionInputs = [[Turn]]()
     private(set) var sessions = 0
 
-    init(_ steps: [Step]) { self.steps = steps }
+    init(_ steps: [Step], decisions: [String] = []) {
+        self.steps = steps
+        self.decisions = decisions
+    }
     func unload() {}
     func resetConversation() async { sessions += 1 }
 
     func generate(file: URL, family: ModelFamily, messages: [Turn], tools: [ToolSpec], thinking: Bool,
                   forceTool: Bool, options: LocalOptions, onText: @escaping @Sendable (String) -> Void) async throws -> Reply {
         try Task.checkCancellation()
+        if options.contextUse == .decision {
+            XCTAssertTrue(tools.isEmpty)
+            XCTAssertFalse(thinking)
+            XCTAssertLessThanOrEqual(options.contextLimit, 4096)
+            decisionInputs.append(messages)
+            return Reply(text: decisions.isEmpty ? "NONE" : decisions.removeFirst())
+        }
         guard !steps.isEmpty else { throw SuperGemError("Unexpected generation") }
         let reply = try steps.removeFirst()(messages, tools)
         if !reply.text.isEmpty { onText(reply.text) }

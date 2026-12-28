@@ -92,7 +92,9 @@ private struct PreferencesSidebar: View {
                 VStack(spacing: 2) {
                     ForEach(PreferencesPage.allCases) { page in
                         if page == .skills || page == .mcp {
-                            Divider().padding(.horizontal, 9).padding(.vertical, 7)
+                            Rectangle().fill(Color.sidebarLabel.opacity(contrast == .increased ? 0.4 : 0.13))
+                                .frame(height: 1).padding(.horizontal, 9).padding(.vertical, 7)
+                                .accessibilityHidden(true)
                         }
                         row(page).id(page)
                     }
@@ -128,12 +130,12 @@ private struct PreferencesSidebar: View {
                     .frame(width: 19).accessibilityHidden(true)
                 Text(page.rawValue)
                     .font(.system(size: 13, weight: active ? .semibold : .regular))
-                    .foregroundStyle(active ? Color.selectedLabel : .primary)
+                    .foregroundStyle(active ? Color.selectedLabel : .sidebarLabel)
                     .lineLimit(1).minimumScaleFactor(0.92)
             }
             .padding(.horizontal, 10)
             .frame(maxWidth: .infinity, minHeight: 32, alignment: .leading)
-            .background(active ? Color.selectedSurface : .primary.opacity(hovered == page ? 0.06 : 0), in: shape)
+            .background(active ? Color.selectedSurface : .sidebarLabel.opacity(hovered == page ? 0.06 : 0), in: shape)
             .overlay {
                 if active && contrast == .increased { shape.strokeBorder(Color.selectedLabel) }
             }
@@ -167,6 +169,7 @@ private struct GenerationPreferences: View {
                     }
                 }
                 Toggle("Сжимать длинные диалоги", isOn: $chat.settings.autoCompact)
+                    .help("При заполнении \(HistoryDefaults.current.thresholdPercent) % контекста SuperGem заменяет старые реплики краткой сводкой для модели. В чате остаются все сообщения.")
                 switch chat.capabilities.thinking {
                 case .toggle: Toggle("Рассуждения", isOn: $chat.settings.thinking)
                 case .always: LabeledContent("Рассуждения", value: "Всегда")
@@ -219,19 +222,48 @@ private struct GenerationPreferences: View {
             Section {
                 Toggle("Загружать при запуске и смене модели", isOn: $memory.preloadEnabled)
                     .accessibilityIdentifier("PreloadLocalModel")
+                Toggle("Готовить историю при запуске и смене чата", isOn: $memory.preloadHistoryEnabled)
+                    .padding(.leading, 14)
+                    .disabled(!memory.preloadEnabled)
+                    .foregroundStyle(memory.preloadEnabled ? .primary : .secondary)
+                    .accessibilityIdentifier("PreloadLocalHistory")
+                Toggle(isOn: $memory.modeCacheEnabled) {
+                    Text("Быстро переключаться между текстом и голосом")
+                    Group {
+                        if memory.savedModeBytes > 0 {
+                            let size = max(1, Int((Double(memory.savedModeBytes) / 1_048_576).rounded()))
+                            Text("Дополнительный кеш занимает \(size) МиБ. Отключите, чтобы освободить память.")
+                        } else {
+                            Text("После переключения SuperGem хранит контекст обоих режимов в памяти до смены чата или выгрузки модели.")
+                        }
+                    }
+                    .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                }
+                .accessibilityIdentifier("CacheConversationModes")
                 Picker("Выгружать при простое", selection: $memory.idleMinutes) {
                     ForEach(ModelMemory.intervals, id: \.self) { minutes in
                         Text(intervalTitle(minutes)).tag(minutes)
                     }
                 }.accessibilityIdentifier("LocalModelIdleTime")
                 if models.current != nil {
-                    HStack {
-                        if models.checkingModel || memory.isLoading { ProgressView().controlSize(.small) }
-                        Text(modelStatus).foregroundStyle(.secondary)
-                            .accessibilityIdentifier("LocalModelState")
-                        Spacer()
-                        ModelMemoryButton(memory: memory, compact: true)
-                            .disabled(chat.localGenerationActive || models.checkingModel)
+                    VStack(alignment: .leading, spacing: 6) {
+                        HStack {
+                            if models.checkingModel || memory.isLoading || chat.compactingHistory { ProgressView().controlSize(.small) }
+                            Text(modelStatus).foregroundStyle(.secondary)
+                                .accessibilityIdentifier("LocalModelState")
+                            Spacer()
+                            ModelMemoryButton(memory: memory, compact: true)
+                                .disabled(chat.localGenerationActive || models.checkingModel)
+                        }
+                        if let progress = memory.historyPreparationProgress {
+                            ProgressView(value: progress) {
+                                Text("Подготовка истории · \(Int(progress * 100)) %")
+                                    .font(.caption).monospacedDigit().foregroundStyle(.secondary)
+                            }
+                            .controlSize(.small)
+                            .tint(Color.actionFill)
+                            .accessibilityIdentifier("LocalHistoryPreparationProgress")
+                        }
                     }
                     if let error = memory.loadError { Text(error).font(.callout).foregroundStyle(Color.errorText) }
                 }
@@ -246,7 +278,7 @@ private struct GenerationPreferences: View {
                 Text("Память локальных моделей")
             } footer: {
                 if memory.idleMinutes == 0 {
-                    Text("При смене модели предыдущая выгружается.")
+                    Text("SuperGem не выгружает модель при простое. macOS может освободить часть памяти и при необходимости снова прочитать данные из файла модели.")
                 } else {
                     Text("Таймер запускается после загрузки модели и каждого ответа.")
                 }
@@ -278,6 +310,7 @@ private struct GenerationPreferences: View {
     private var modelStatus: String {
         if models.checkingModel { return "Проверка модели…" }
         if memory.isLoading { return "Загрузка модели…" }
+        if chat.compactingHistory { return "Сжимаю историю…" }
         return memory.isLoaded ? "Модель в памяти" : "Модель не загружена"
     }
 

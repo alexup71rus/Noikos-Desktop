@@ -1,0 +1,118 @@
+{
+  "name": "English",
+  "locale": "en-US",
+  "responseLanguage": "English",
+  "sample": "Hi! How was your day?",
+  "liveSample": "Hello! It's a lovely day for a walk and a good conversation.",
+  "pause": "Screen comments paused for {minutes} min.",
+  "resume": "Screen comments resumed.",
+  "screenMessages": {
+    "unreadable": "I couldn't make out the details. What should I look for?",
+    "permission": "Allow SuperGem to capture the screen in macOS settings.",
+    "noDisplay": "No active display was found. Move the pointer to the display and ask again.",
+    "noWindow": "Open the window in the other app and ask me to look again.",
+    "interrupted": "Screen access was interrupted. Ask me to look again.",
+    "failure": "I couldn't read the screenshot. Check screen recording permission and image support for this model.",
+    "tooLong": "The screenshot didn't fit. Try a single window or a longer model context."
+  },
+  "cues": {
+    "web": {
+      "status": "I'm checking online.",
+      "phrases": [
+        "I'll look that up online now.",
+        "I'll check online.",
+        "Let me look that up."
+      ]
+    },
+    "screen": {
+      "status": "I'm looking at your screen.",
+      "phrases": [
+        "I'll take a look at your screen.",
+        "Let me take a look."
+      ]
+    },
+    "page": {
+      "status": "I'm reading the page.",
+      "phrases": [
+        "I'll check that page.",
+        "I'll open that page."
+      ]
+    },
+    "knowledge": {
+      "status": "I'm checking the knowledge base.",
+      "phrases": [
+        "I'll check the knowledge base.",
+        "I'll look in the knowledge base."
+      ]
+    },
+    "memory": {
+      "status": "I'm checking my memory.",
+      "phrases": [
+        "I'll check my memory.",
+        "Let me check my notes."
+      ]
+    },
+    "documents": {
+      "status": "I'm checking the documents.",
+      "phrases": [
+        "I'll check the documents.",
+        "Let me check the documents."
+      ]
+    },
+    "weather": {
+      "status": "I'm checking the forecast.",
+      "phrases": [
+        "I'll check the forecast.",
+        "Let me check the weather."
+      ]
+    },
+    "rates": {
+      "status": "I'm checking the exchange rate.",
+      "phrases": [
+        "I'll check the exchange rate.",
+        "Let me look up the rate."
+      ]
+    },
+    "reminders": {
+      "status": "I'm checking your reminders.",
+      "phrases": [
+        "I'll check your reminders.",
+        "I'll look through your reminders."
+      ]
+    },
+    "thinking": {
+      "status": "Let me think for a second.",
+      "phrases": [
+        "Let me think for a second.",
+        "Give me a moment.",
+        "One second."
+      ]
+    },
+    "stillWorking": {
+      "status": "I need a little more time.",
+      "phrases": [
+        "I need a little more time.",
+        "I'm still checking."
+      ]
+    },
+    "checking": {
+      "status": "Checking the results…",
+      "phrases": [
+        "Checking the results…"
+      ]
+    },
+    "unavailable": {
+      "status": "I couldn't retrieve the data.",
+      "phrases": [
+        "I couldn't retrieve the data.",
+        "The source did not respond."
+      ]
+    },
+    "failure": {
+      "status": "I couldn't get an answer.",
+      "phrases": [
+        "I couldn't get an answer."
+      ]
+    }
+  }
+}

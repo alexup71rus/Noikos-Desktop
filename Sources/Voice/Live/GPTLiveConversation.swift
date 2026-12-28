@@ -3,7 +3,7 @@ import Foundation
 enum LiveConversationEvent {
     case level(Double, playing: Bool)
     case subtitle(String, reply: Bool)
-    case lookup(Bool)
+    case lookup(VoiceCue?)
     case failure(String)
     case closed
 }
@@ -18,7 +18,7 @@ protocol LiveConversation: AnyObject {
     func stop()
 }
 
-/// A direct voice session can delegate current-information requests to OpenAI web search.
+/// Live handles the conversation. Web search and requested screen inspection run as delegated work.
 @MainActor
 final class GPTLiveConversation: LiveConversation {
     var microphoneUID = ""
@@ -69,7 +69,7 @@ final class GPTLiveConversation: LiveConversation {
                 self.receiveInput(chunk)
             }, onLevel: { [weak self, weak audio] value, playing in
                 guard let self, let audio, self.audio === audio else { return }
-                if playing, self.reply?.didSearch != true {
+                if playing, self.reply?.activity == nil {
                     self.reply?.heardAudio(at: ProcessInfo.processInfo.systemUptime)
                 }
                 if self.connected || (holding && self.held != nil) { self.onEvent?(.level(value, playing: playing)) }
@@ -130,7 +130,7 @@ final class GPTLiveConversation: LiveConversation {
         replyTask = nil
         audio?.stop()
         socket?.stop()
-        if wasLookingUp { callback?(.lookup(false)) }
+        if wasLookingUp { callback?(.lookup(nil)) }
     }
 
     private func receiveInput(_ chunk: GPTLiveCapture.Chunk) {
@@ -145,7 +145,7 @@ final class GPTLiveConversation: LiveConversation {
         switch event {
         case .audio(let data):
             if held == nil {
-                if reply?.didSearch == true, reply?.delegationStartedAt == nil {
+                if reply?.activity != nil, reply?.delegationStartedAt == nil {
                     // Count newly received speech, not a queued progress phrase still reaching the speakers.
                     var chunk = GPTLivePCMQueue()
                     chunk.append(data)
@@ -162,15 +162,15 @@ final class GPTLiveConversation: LiveConversation {
             }
         case .delegatedWorkStarted:
             reply?.beginDelegatedWork(at: ProcessInfo.processInfo.systemUptime)
-        case .webSearchStarted:
-            reply?.didSearch = true
+        case .lookupStarted(let cue):
+            reply?.activity = cue
             lookingUp = true
-            onEvent?(.lookup(true))
+            onEvent?(.lookup(cue))
         case .delegatedWorkFinished(let failed):
             reply?.finishDelegatedWork(at: ProcessInfo.processInfo.systemUptime, failed: failed)
             if lookingUp {
                 lookingUp = false
-                onEvent?(.lookup(false))
+                onEvent?(.lookup(nil))
             }
         case .failure(let message):
             complete(.failure(message))
@@ -244,7 +244,8 @@ struct GPTLiveHeldReply {
     private(set) var delegationStartedAt: TimeInterval?
     private var delegationFinishedAt: TimeInterval?
     private var delegationFailed = false
-    var didSearch = false
+    var activity: VoiceCue?
+    var didSearch: Bool { activity == .web }
     var remoteClosed = false
 
     mutating func heardAudio(at time: TimeInterval) {
@@ -285,7 +286,7 @@ struct GPTLiveHeldReply {
         // The primary socket has no output-audio-done event and can stream silence.
         guard !audiblePlayback else { return false }
         // A fast lookup may complete while the progress phrase is still arriving on the voice stream.
-        let possibleProgressTail = didSearch && delegationFinishedAt.map { lastActivity - $0 < 3 } == true
+        let possibleProgressTail = activity != nil && delegationFinishedAt.map { lastActivity - $0 < 3 } == true
         let quietPeriod: TimeInterval = possibleProgressTail ? 4 : 1.5
         return remoteClosed || (delegationStartedAt == nil && heardAudio && time - lastActivity >= quietPeriod)
     }

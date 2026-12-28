@@ -33,7 +33,7 @@ final class GPTLiveWebSearchTests: XCTestCase {
         ) else { return XCTFail("Hosted delegation did not start") }
         XCTAssertNil(try receive(#"{"type":"session.delegation.created","delegation":{"id":"two","target":"responses"}}"#))
         XCTAssertNil(try receive(#"{"type":"response.event","delegation_id":"unrelated","event":{"type":"response.web_search_call.in_progress"}}"#))
-        guard case .webSearchStarted? = try receive(
+        guard case .lookupStarted(.web)? = try receive(
             #"{"type":"response.event","delegation_id":"one","event":{"type":"response.web_search_call.in_progress"}}"#
         ) else { return XCTFail("Expected progress when the web search tool starts") }
         XCTAssertNil(try receive(#"{"type":"response.event","delegation_id":"one","event":{"type":"response.web_search_call.searching"}}"#))
@@ -48,13 +48,13 @@ final class GPTLiveWebSearchTests: XCTestCase {
         guard case .delegatedWorkStarted? = try receive(
             #"{"type":"session.delegation.created","delegation":{"id":"next","target":"responses"}}"#
         ) else { return XCTFail("Expected a new work cycle") }
-        guard case .webSearchStarted? = try receive(
+        guard case .lookupStarted(.web)? = try receive(
             #"{"type":"response.event","delegation_id":"next","event":{"type":"response.web_search_call.searching"}}"#
         ) else { return XCTFail("Expected progress for the next search") }
     }
 
     func testWebSearchCommentaryUsesLocalizedContentAndGeneralSessionContext() {
-        let body = GPTLiveSocket.webSearchCommentary(VoiceCue.web.text("ru"), eventID: "progress-id")
+        let body = GPTLiveSocket.progressCommentary(VoiceCue.web.text("ru"), eventID: "progress-id")
         XCTAssertEqual(body["type"] as? String, "session.commentary.append")
         XCTAssertEqual(body["event_id"] as? String, "progress-id")
         XCTAssertTrue(body["delegation_id"] is NSNull)
@@ -66,7 +66,7 @@ final class GPTLiveWebSearchTests: XCTestCase {
     func testHeldReplyWaitsForSearchAndSubsequentPlayback() {
         var reply = GPTLiveHeldReply(duration: 1)
         reply.beginDelegatedWork(at: 3)
-        reply.didSearch = true
+        reply.activity = .web
         reply.heardAudio(at: 4) // Provider can acknowledge aloud while searching.
         XCTAssertFalse(reply.finished(at: 30, audiblePlayback: false))
         XCTAssertNil(reply.timeoutMessage(at: 30, startedAt: 0, audiblePlayback: false))

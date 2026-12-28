@@ -79,20 +79,79 @@ final class SpriteEventPlaybackTests: XCTestCase {
         XCTAssertTrue(advance(at: 2).first?.image === idle)
     }
 
+    func testAnimationBindingsFollowCharacterAcrossSwitchesAndRelaunch() async throws {
+        let fixture = try ChatFixture()
+        defer { fixture.close() }
+        let first = try frameManifest().resolvingSymlinksInPath().path
+        let second = try frameManifest().resolvingSymlinksInPath().path
+        let store = CompanionModelStore(root: fixture.root.appending(path: "Packs"))
+        let companion = DesktopCompanion(defaults: fixture.defaults, modelStore: store)
+
+        companion.select(first)
+        XCTAssertEqual(companion.selection, first)
+        let firstModel = try companion.previewModel(first)
+        let firstRows = firstModel.animationSections.flatMap(\.rows)
+        let gesture = try XCTUnwrap(firstRows.first { $0.bindingID == "track-old" })
+        let nod = try XCTUnwrap(firstRows.first { $0.bindingID == "track-custom" })
+        var firstBindings = companion.bindings(for: first)
+        firstBindings[gesture] = [.click, .attention]
+        firstBindings[nod] = [.click]
+        try companion.setBindings(firstBindings, for: first, model: firstModel)
+
+        companion.select(second)
+        XCTAssertEqual(companion.selection, second)
+        XCTAssertTrue(companion.bindings(for: second).changes.isEmpty)
+        let secondModel = try companion.previewModel(second)
+        var secondBindings = companion.bindings(for: second)
+        secondBindings[gesture] = []
+        secondBindings[nod] = [.attention]
+        try companion.setBindings(secondBindings, for: second, model: secondModel)
+        let secondSprite = try XCTUnwrap(companion.sprite)
+        XCTAssertEqual(clickFrameWidths(secondSprite), [12])
+        XCTAssertEqual(secondSprite.reactionDuration(for: .attention), 0.2, accuracy: 0.0001)
+
+        companion.select(first)
+        XCTAssertEqual(companion.selection, first)
+        XCTAssertNil(companion.error)
+        XCTAssertEqual(companion.bindings(for: first), firstBindings)
+        XCTAssertEqual(clickFrameWidths(try XCTUnwrap(companion.sprite)), [18, 24])
+
+        let reopenedDefaults = try XCTUnwrap(UserDefaults(suiteName: fixture.identity))
+        let reopened = DesktopCompanion(defaults: reopenedDefaults, modelStore: store)
+        XCTAssertEqual(reopened.selection, first)
+        reopened.loadPreview()
+        XCTAssertEqual(reopened.bindings(for: first), firstBindings)
+        XCTAssertEqual(clickFrameWidths(try XCTUnwrap(reopened.sprite)), [18, 24])
+
+        reopened.select(second)
+        XCTAssertEqual(reopened.selection, second)
+        XCTAssertEqual(reopened.bindings(for: second), secondBindings)
+        let reopenedSecond = try XCTUnwrap(reopened.sprite)
+        XCTAssertEqual(clickFrameWidths(reopenedSecond), [12])
+        XCTAssertEqual(reopenedSecond.reactionDuration(for: .attention), 0.2, accuracy: 0.0001)
+        try reopened.setBindings(CompanionBindings(), for: second, model: .sprite(reopenedSecond))
+        XCTAssertTrue(reopened.bindings(for: second).changes.isEmpty)
+        let resetSecond = try XCTUnwrap(reopened.sprite)
+        XCTAssertEqual(resetSecond.reactionDuration(for: .click), 0.2, accuracy: 0.0001)
+        XCTAssertEqual(resetSecond.reactionDuration(for: .attention), 0)
+
+        reopened.select(first)
+        XCTAssertEqual(reopened.selection, first)
+        XCTAssertEqual(reopened.bindings(for: first), firstBindings)
+        XCTAssertEqual(clickFrameWidths(try XCTUnwrap(reopened.sprite)), [18, 24])
+    }
+
+    private func clickFrameWidths(_ sprite: CompanionSprite) -> Set<Int> {
+        let motion = SpriteMotion()
+        return Set((0..<2).compactMap { click in
+            motion.advance(sprite: sprite, time: Double(click), phase: .idle, level: 0,
+                           dragging: false, animateIdle: false, reduceMotion: true,
+                           eventRevision: UInt64(click), event: .click).last?.image.width
+        })
+    }
+
     func testFrameManifestManualTrackPlaysForBothAssignedEvents() async throws {
-        let root = try temporaryDirectory()
-        let manifest = root.appending(path: "pet.json")
-        let spec = """
-        {"petManifestVersion":2,"renderer":"frames2d","frames2d":{
-            "defaultFrameMs":200,"phases":{"idle":"rest","happy":"old"},
-            "tracks":{"rest":{},"old":{},"custom":{"loop":false,"fallback":"rest"}}}}
-        """
-        for (track, width) in [("rest", 12), ("old", 18), ("custom", 24)] {
-            let directory = root.appending(path: track, directoryHint: .isDirectory)
-            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
-            try writePNG(to: directory.appending(path: "frame.png"), width: width, height: 10)
-        }
-        try Data(spec.utf8).write(to: manifest)
+        let manifest = try frameManifest()
         var sprite = try CompanionSprite(manifest: manifest, name: "Fixture")
         sprite.configureAnimations(["track-custom": [.click, .dragging]])
         XCTAssertEqual(sprite.reactionDuration(for: .click), 0.2, accuracy: 0.0001)
@@ -110,6 +169,23 @@ final class SpriteEventPlaybackTests: XCTestCase {
         _ = width(at: 1.3, event: .dragging, immediate: false)
         XCTAssertEqual(width(at: 1.6, event: .dragging, immediate: false), 12)
         XCTAssertEqual(width(at: 2, event: .happy), 12)
+    }
+
+    private func frameManifest() throws -> URL {
+        let root = try temporaryDirectory()
+        let manifest = root.appending(path: "pet.json")
+        let spec = """
+        {"petManifestVersion":2,"renderer":"frames2d","frames2d":{
+            "defaultFrameMs":200,"phases":{"idle":"rest","happy":"old"},
+            "tracks":{"rest":{},"old":{},"custom":{"loop":false,"fallback":"rest"}}}}
+        """
+        for (track, width) in [("rest", 12), ("old", 18), ("custom", 24)] {
+            let directory = root.appending(path: track, directoryHint: .isDirectory)
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
+            try writePNG(to: directory.appending(path: "frame.png"), width: width, height: 10)
+        }
+        try Data(spec.utf8).write(to: manifest)
+        return manifest
     }
 
     private func atlas() throws -> CompanionSprite {

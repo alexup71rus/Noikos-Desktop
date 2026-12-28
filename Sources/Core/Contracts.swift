@@ -313,27 +313,40 @@ struct DecodeSample: Codable, Equatable, Sendable {
 
 struct LocalOptions: Sendable {
     var contextLimit = 4096
+    // Auxiliary requests share weights but never overwrite the conversation.
+    enum ContextUse: Sendable { case chat, decision, oneShot }
+    var contextUse: ContextUse = .chat
+    // Only the desktop conversation alternates between these two prompts.
+    // API clients and auxiliary inference do not participate in switching.
+    enum ChatMode: Sendable { case text, voice }
+    var chatMode: ChatMode?
     var temperature: Float? = nil
     var projector: URL? = nil
-    var releaseProjector = false
+    // Captured JPEGs already have a bounded profile. Ordinary attachments keep their own limit.
+    var imagePixelLimit = 1280
     var onReasoning: @Sendable (String) -> Void = { _ in }
     var onUsage: @Sendable (Int) -> Void = { _ in }
     var autoCompact = false
     var maxOutputTokens: Int? = nil
     var onPrefill: @Sendable (Int, Int) -> Void = { _, _ in }
     var onLoad: @Sendable () -> Void = {}
+    var onProjectorLoad: @Sendable () -> Void = {}
     var onContext: @Sendable (ContextUsage) -> Void = { _ in }
     var adapter: LocalAdapter? = nil
     var compute = DesktopCompute()
     var onDecode: @Sendable (DecodeSample) -> Void = { _ in }
+    // Work between requests must not reload weights released manually or on idle.
+    var residentOnly = false
 }
 
 struct ContextUsage: Sendable {
     let tokens: Int
     let limit: Int
 
-    var hardInputLimit: Int { limit - min(384, limit / 4) }
-    var softInputLimit: Int { limit * 4 / 5 }
+    static func reserve(in limit: Int) -> Int { min(HistoryDefaults.current.reservedReplyTokens, limit / 4) }
+    var hardInputLimit: Int { limit - Self.reserve(in: limit) }
+    var softInputLimit: Int { limit * HistoryDefaults.current.thresholdPercent / 100 }
+    var reachedCompactionThreshold: Bool { tokens >= softInputLimit }
 }
 
 // The welcome screen only edits the composer. These strings are never used

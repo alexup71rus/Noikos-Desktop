@@ -1,54 +1,48 @@
 import AppKit
+import Combine
 import ScreenCaptureKit
 
-// Keep a small fingerprint between checks. Compare edges, so a blinking caret or
-// a changed clock won't spend another vision request on the same view.
-struct ScreenFingerprint: Equatable, Sendable {
-    let rows: [UInt32]
-    let brightness: Int
-    let isUniform: Bool
+enum ScreenScope: String, Codable, Sendable {
+    case display, window
+}
 
-    nonisolated init?(_ image: CGImage) {
-        let width = 33, height = 24
-        guard let context = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8,
-                                      bytesPerRow: width, space: CGColorSpaceCreateDeviceGray(),
-                                      bitmapInfo: CGImageAlphaInfo.none.rawValue),
-              let data = context.data else { return nil }
-        context.interpolationQuality = .high
-        context.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
-        let pixels = data.assumingMemoryBound(to: UInt8.self)
-        isUniform = UnsafeBufferPointer(start: pixels, count: width * height).allSatisfy { $0 == pixels[0] }
-        var sum = 0
-        var edges = [UInt32]()
-        for y in 0..<height {
-            var row: UInt32 = 0
-            for x in 0..<(width - 1) {
-                let i = y * width + x
-                sum += Int(pixels[i])
-                if Int(pixels[i]) - Int(pixels[i + 1]) >= 4 { row |= 1 << x }
-            }
-            edges.append(row)
-        }
-        rows = edges
-        brightness = sum / (height * (width - 1))
+struct ScreenCaptureDefaults: Decodable, Sendable {
+    static let current = DefaultResources.load(Self.self, "ScreenCapture")
+
+    struct Profile: Decodable, Sendable {
+        let maximumPixelSize: Int
+        let jpegQuality: Double
     }
 
-    func resembles(_ previous: Self) -> Bool {
-        abs(brightness - previous.brightness) < 8 &&
-        zip(rows, previous.rows).reduce(0) { $0 + ($1.0 ^ $1.1).nonzeroBitCount } < 12
-    }
+    let liveMaximumJPEGBytes: Int
+    let localRequest: Profile
+    let request: Profile
+    let automatic: Profile
 }
 
 @MainActor
 enum ScreenSnapshot {
+    enum Purpose: Sendable {
+        case localRequest, request, automatic, live
+
+        var profile: ScreenCaptureDefaults.Profile {
+            switch self {
+            case .localRequest: ScreenCaptureDefaults.current.localRequest
+            case .request, .live: ScreenCaptureDefaults.current.request
+            case .automatic: ScreenCaptureDefaults.current.automatic
+            }
+        }
+    }
+
     enum Skip: Error {
-        case unauthorized, noWindow, contextChanged
+        case unauthorized, noWindow, noDisplay, interrupted
 
         var status: String {
             switch self {
             case .noWindow: "Нет доступного окна другого приложения"
+            case .noDisplay: "Нет доступного экрана"
             case .unauthorized: "Нет доступа к экрану"
-            case .contextChanged: "Активное окно сменилось"
+            case .interrupted: "Просмотр экрана прерван"
             }
         }
     }
@@ -59,93 +53,160 @@ enum ScreenSnapshot {
 
     struct Result {
         let jpeg: Data
-        let fingerprint: ScreenFingerprint?
-        fileprivate let target: Target
-
-        @MainActor var isCurrent: Bool {
-            !Task.isCancelled && ScreenSnapshot.authorized && ScreenSnapshot.currentTarget() == target
-        }
+        let accessValid: @MainActor () -> Bool
     }
 
-    fileprivate struct Target: Equatable {
-        let processID: pid_t
-        let windowID: CGWindowID
-        let workspaceGeneration: UInt64
+    private enum Target {
+        case window(pid_t, CGWindowID, UInt64)
+        case display(CGDirectDisplayID, UInt64)
     }
 
+    typealias Capture = @MainActor (Purpose) async throws -> Result
     static var authorized: Bool { CGPreflightScreenCaptureAccess() }
 
-    // This can show system UI. Call it only after an explicit user action.
+    // Only the explicit permission action may show a macOS prompt.
     static func requestAccess() -> Bool { authorized || CGRequestScreenCaptureAccess() }
 
-    // At key release retain only the foreground window's identity. A model may take
-    // several seconds to decide whether the user asked to look at it.
-    static func pinWindow() -> @MainActor () throws -> Void {
-        let target = authorized ? currentTarget() : nil
-        return {
+    // Remember the target, never the pixels, until the request is confirmed.
+    // Moving the pointer to another monitor must not redirect a delayed request.
+    static func prepare(_ scope: ScreenScope) -> Capture {
+        let target = !Task.isCancelled && authorized ? currentTarget(scope) : nil
+        return { purpose in
+            try Task.checkCancellation()
             guard authorized else { throw Skip.unauthorized }
-            guard let target else { throw Skip.noWindow }
-            try requireCurrent(target)
+            guard let target else { throw scope == .display ? Skip.noDisplay : Skip.noWindow }
+            return try await capture(target, purpose: purpose)
         }
     }
 
-    static func capture() async throws -> Data { try await captureCurrent().jpeg }
-
-    static func captureCurrent() async throws -> Result {
-        try Task.checkCancellation()
-        guard authorized else { throw Skip.unauthorized }
-        guard let target = currentTarget() else { throw Skip.noWindow }
-
+    private static func capture(_ target: Target, purpose: Purpose) async throws -> Result {
+        try requireAccess(target)
         do {
             let content = try await SCShareableContent.excludingDesktopWindows(true, onScreenWindowsOnly: true)
-            try requireCurrent(target)
-            guard let window = content.windows.first(where: {
-                $0.windowID == target.windowID && $0.isOnScreen && $0.owningApplication?.processID == target.processID
-            }) else { throw Skip.noWindow }
-
-            let filter = SCContentFilter(desktopIndependentWindow: window)
-            guard let size = pixelSize(points: filter.contentRect.size, scale: CGFloat(filter.pointPixelScale)) else {
-                throw Skip.noWindow
-            }
+            try requireAccess(target)
+            let filter: SCContentFilter
             let configuration = SCStreamConfiguration()
+            switch target {
+            case let .window(owner, id, _):
+                guard let window = content.windows.first(where: {
+                    $0.windowID == id && $0.isOnScreen && $0.owningApplication?.processID == owner
+                }) else { throw Skip.noWindow }
+                filter = SCContentFilter(desktopIndependentWindow: window)
+                configuration.includeChildWindows = false
+                configuration.ignoreShadowsSingleWindow = true
+            case let .display(id, _):
+                guard let display = content.displays.first(where: { $0.displayID == id }) else { throw Skip.noDisplay }
+                // Omit our floating character, captions and input panel. Keep ordinary windows,
+                // including the chat, where the user sees them.
+                let panels = NSApp.windows.filter { $0.styleMask.contains(.nonactivatingPanel) && $0.isVisible }
+                let overlays = content.windows.filter { window in
+                    window.owningApplication?.processID == ProcessInfo.processInfo.processIdentifier &&
+                        panels.contains { $0.windowNumber == Int(window.windowID) }
+                }
+                filter = SCContentFilter(display: display, excludingWindows: overlays)
+                filter.includeMenuBar = true
+                configuration.includeChildWindows = true
+            }
+            guard let size = pixelSize(points: filter.contentRect.size, scale: CGFloat(filter.pointPixelScale),
+                                       purpose: purpose) else { throw Failure.encodingFailed }
             configuration.width = size.width
             configuration.height = size.height
             configuration.showsCursor = false
-            configuration.includeChildWindows = false
-            configuration.ignoreShadowsSingleWindow = true
-            try requireCurrent(target)
-
+            try requireAccess(target)
             let image = try await SCScreenshotManager.captureImage(contentFilter: filter, configuration: configuration)
-            try requireCurrent(target)
-            let (jpeg, fingerprint) = try await encode(image)
-            try requireCurrent(target)
-            return Result(jpeg: jpeg, fingerprint: fingerprint, target: target)
+            try requireAccess(target)
+            let jpeg = try await encode(image, purpose: purpose)
+            try requireAccess(target)
+            return Result(jpeg: jpeg, accessValid: { (try? requireAccess(target)) != nil })
         } catch {
-            try requireCurrent(target)
+            try requireAccess(target)
             if (error as? SCStreamError)?.code == .userDeclined { throw Skip.unauthorized }
             throw error
         }
     }
 
-    private nonisolated static func encode(_ image: CGImage) async throws -> (Data, ScreenFingerprint?) {
+    nonisolated static func encode(_ image: CGImage, purpose: Purpose) async throws -> Data {
         try Task.checkCancellation()
-        guard let jpeg = NSBitmapImageRep(cgImage: image).representation(using: .jpeg,
-                                                                        properties: [.compressionFactor: 0.8]) else {
+
+        let points = CGSize(width: image.width, height: image.height)
+        guard var size = pixelSize(points: points, scale: 1, purpose: purpose) else {
             throw Failure.encodingFailed
         }
-        return (jpeg, ScreenFingerprint(image))
+        // Keep the requested quality. Only very detailed Live frames may need
+        // fewer pixels to leave room for base64 and the WebSocket envelope.
+        let budget = ScreenCaptureDefaults.current.liveMaximumJPEGBytes
+        while true {
+            try Task.checkCancellation()
+            let data = try jpeg(image, size: size, quality: purpose.profile.jpegQuality)
+            guard purpose == .live, data.count > budget else { return data }
+            guard budget > 0, max(size.width, size.height) > 1 else { throw Failure.encodingFailed }
+            let factor = sqrt(Double(budget) / Double(data.count)) * 0.94
+            size = (max(1, Int(Double(size.width) * factor)), max(1, Int(Double(size.height) * factor)))
+        }
     }
 
-    private static func requireCurrent(_ target: Target) throws {
+    private nonisolated static func jpeg(_ image: CGImage, size: (width: Int, height: Int), quality: Double) throws -> Data {
+        let output: CGImage
+        if size.width == image.width && size.height == image.height {
+            output = image
+        } else {
+            guard let context = CGContext(data: nil, width: size.width, height: size.height, bitsPerComponent: 8,
+                                          bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(),
+                                          bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue) else {
+                throw Failure.encodingFailed
+            }
+            context.interpolationQuality = .high
+            context.draw(image, in: CGRect(x: 0, y: 0, width: size.width, height: size.height))
+            guard let resized = context.makeImage() else { throw Failure.encodingFailed }
+            output = resized
+        }
+
+        guard let jpeg = NSBitmapImageRep(cgImage: output).representation(
+            using: .jpeg, properties: [.compressionFactor: quality]
+        ) else {
+            throw Failure.encodingFailed
+        }
+        return jpeg
+    }
+
+    private static func requireAccess(_ target: Target) throws {
         try Task.checkCancellation()
         guard authorized else { throw Skip.unauthorized }
-        guard currentTarget() == target else { throw Skip.contextChanged }
+        // A lock or sleep invalidates the authorization for this capture.
+        // Changes of app, window, tab or Space are unrelated to that authorization.
+        let generation: UInt64
+        switch target {
+        case .window(_, _, let session): generation = session
+        case .display(let id, let session):
+            guard CGDisplayIsActive(id) != 0, CGDisplayIsAsleep(id) == 0 else { throw Skip.noDisplay }
+            generation = session
+        }
+        guard sessionAvailableNow, workspaceState.generation == generation else { throw Skip.interrupted }
     }
 
-    private static func currentTarget() -> Target? {
+    private static var sessionAvailableNow: Bool {
+        workspaceState.canCapture && sessionAllowsCapture(CGSessionCopyCurrentDictionary() as? [String: Any])
+    }
+
+    // Both NSScreen.frame and NSEvent.mouseLocation are in AppKit points, including
+    // negative origins and mixed Retina scales. Do not silently use the main screen.
+    static func displayID(at point: CGPoint, screens: [(CGDirectDisplayID, CGRect)]) -> CGDirectDisplayID? {
+        screens.first { $0.1.contains(point) }?.0
+    }
+
+    private static func currentTarget(_ scope: ScreenScope) -> Target? {
+        guard sessionAvailableNow else { return nil }
+        if scope == .display {
+            let screens = NSScreen.screens.compactMap { screen -> (CGDirectDisplayID, CGRect)? in
+                guard let id = (screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber)?.uint32Value,
+                      CGDisplayIsActive(id) != 0, CGDisplayIsAsleep(id) == 0 else { return nil }
+                return (id, screen.frame)
+            }
+            guard let id = displayID(at: NSEvent.mouseLocation, screens: screens) else { return nil }
+            return .display(id, workspaceState.generation)
+        }
         let workspace = NSWorkspace.shared
-        guard workspaceState.canCapture, NSApp?.isActive != true, NSApp?.keyWindow == nil,
-              sessionAllowsCapture(CGSessionCopyCurrentDictionary() as? [String: Any]),
+        guard NSApp?.isActive != true, NSApp?.keyWindow == nil,
               let application = workspace.frontmostApplication, application.activationPolicy == .regular,
               application.processIdentifier != ProcessInfo.processInfo.processIdentifier,
               application.bundleIdentifier != "com.khodyrev.supergemdesktop" else { return nil }
@@ -159,7 +220,7 @@ enum ScreenSnapshot {
               let windows = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID)
                 as? [[String: Any]],
               let windowID = frontWindowID(windows, processID: processID, awakeDisplays: awakeDisplays) else { return nil }
-        return Target(processID: processID, windowID: windowID, workspaceGeneration: workspaceState.generation)
+        return .window(processID, windowID, workspaceState.generation)
     }
 
     static func sessionAllowsCapture(_ session: [String: Any]?) -> Bool {
@@ -188,15 +249,19 @@ enum ScreenSnapshot {
         return id
     }
 
-    static func pixelSize(points: CGSize, scale: CGFloat) -> (width: Int, height: Int)? {
+    nonisolated static func pixelSize(points: CGSize, scale: CGFloat, purpose: Purpose = .automatic)
+        -> (width: Int, height: Int)? {
         let width = points.width * scale
         let height = points.height * scale
-        guard width.isFinite, height.isFinite, width > 0, height > 0 else { return nil }
-        let ratio = min(1, 1280 / max(width, height))
+        guard scale > 0, width.isFinite, height.isFinite, width > 0, height > 0 else { return nil }
+        let ratio = min(1, CGFloat(purpose.profile.maximumPixelSize) / max(width, height))
         return (max(1, Int((width * ratio).rounded())), max(1, Int((height * ratio).rounded())))
     }
 
     private static let workspaceState = WorkspaceState()
+    static var sessionAvailable: AnyPublisher<Bool, Never> {
+        workspaceState.$canCapture.eraseToAnyPublisher()
+    }
 
     @MainActor
     private final class WorkspaceState {
@@ -207,14 +272,13 @@ enum ScreenSnapshot {
         private var screenLocked = false
         private var observers: [NSObjectProtocol] = []
 
-        var canCapture: Bool { sessionActive && !sleeping && !screensSleeping && !screenLocked }
+        @Published private(set) var canCapture = true
 
         private static let screenDidLock = Notification.Name("com.apple.screenIsLocked")
         private static let screenDidUnlock = Notification.Name("com.apple.screenIsUnlocked")
 
         init() {
             let names: [Notification.Name] = [
-                NSWorkspace.didActivateApplicationNotification, NSWorkspace.activeSpaceDidChangeNotification,
                 NSWorkspace.sessionDidResignActiveNotification, NSWorkspace.sessionDidBecomeActiveNotification,
                 NSWorkspace.willSleepNotification, NSWorkspace.didWakeNotification,
                 NSWorkspace.screensDidSleepNotification, NSWorkspace.screensDidWakeNotification
@@ -224,10 +288,6 @@ enum ScreenSnapshot {
                     MainActor.assumeIsolated { self?.workspaceChanged(name) }
                 }
             }
-            observers.append(NotificationCenter.default.addObserver(forName: NSWindow.didBecomeKeyNotification,
-                                                                    object: nil, queue: .main) { [weak self] _ in
-                MainActor.assumeIsolated { self?.workspaceChanged(NSWindow.didBecomeKeyNotification) }
-            })
             for name in [Self.screenDidLock, Self.screenDidUnlock] {
                 observers.append(DistributedNotificationCenter.default().addObserver(forName: name, object: nil,
                                                                                     queue: .main) { [weak self] _ in
@@ -247,8 +307,9 @@ enum ScreenSnapshot {
             case NSWorkspace.screensDidWakeNotification: screensSleeping = false
             case Self.screenDidLock: screenLocked = true
             case Self.screenDidUnlock: screenLocked = false
-            default: break
+            default: return
             }
+            canCapture = sessionActive && !sleeping && !screensSleeping && !screenLocked
         }
     }
 }

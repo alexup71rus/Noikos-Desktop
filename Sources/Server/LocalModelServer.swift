@@ -168,6 +168,7 @@ final class LocalModelServer: ObservableObject {
                       let selected = self.model, let capabilities = self.models.installedCapabilities(selected)
                 else { throw LocalRequest.unavailable }
                 if inference && self.workspace.chat.localGenerationActive { throw LocalRequest.busy }
+                if inference { self.workspace.historyMaintenance.interrupt() }
                 // A server request shares the weight cache, never a ChatSession, its prompt or its tools.
                 let settings = GenerationSettings.load(GenerationSettings.key(fileID: serving, remote: nil),
                                                        remote: nil, defaults: self.defaults)

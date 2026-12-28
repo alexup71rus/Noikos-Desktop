@@ -13,6 +13,7 @@ enum DesktopPalette {
 
     static let accent = color(0x5E39BB, 0xCDBBFF)
     static let action = color(0x7044D9, 0x7850DB)
+    static let sidebarText = color(0x25232D, 0xE7E4EF)
     static let selectedText = color(0x482197, 0xF1EAFF)
     static let selection = color(0xE6DDFF, 0x493770)
     static let highlight = color(0xDACCFF, 0x563F89)
@@ -26,6 +27,7 @@ enum DesktopPalette {
 extension Color {
     static let accentForeground = Color(nsColor: DesktopPalette.accent)
     static let actionFill = Color(nsColor: DesktopPalette.action)
+    static let sidebarLabel = Color(nsColor: DesktopPalette.sidebarText)
     static let selectedLabel = Color(nsColor: DesktopPalette.selectedText)
     static let selectedSurface = Color(nsColor: DesktopPalette.selection)
     static let messageSurface = Color(nsColor: DesktopPalette.bubble)

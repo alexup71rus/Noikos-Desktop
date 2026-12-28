@@ -104,6 +104,16 @@ struct LocalPrompt {
     static let joyCaptionRequest = "Write a detailed description for this image."
     static let joyCaptionMultipleImagesRequest = "Describe each image in the order it appears."
 
+    // Render through the start of the next request. Ending on an assistant
+    // instead would keep reasoning on some templates and open a second reply
+    // on others. The boundary never reaches the tokenizer, the model or the chat.
+    func historyPrefix(system: [Turn], conversation: [Turn], tools: [ToolSpec]) throws -> String {
+        let boundary = UUID().uuidString
+        let formatted = try render(system: system, conversation: conversation + [Turn(role: "user", text: boundary)], tools: tools)
+        guard let cut = formatted.range(of: boundary, options: .backwards) else { throw LocalEngineError.context }
+        return String(formatted[..<cut.lowerBound])
+    }
+
     func render(system: [Turn], conversation: [Turn], tools: [ToolSpec]) throws -> String {
         if family == .joyCaption {
             return try renderJoyCaption(system: system, conversation: conversation)

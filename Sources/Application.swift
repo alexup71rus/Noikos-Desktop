@@ -2,10 +2,25 @@ import AppKit
 import Combine
 import SwiftUI
 
+// Each open menu owns its observation, including the companion's context menu.
+@MainActor
+private final class ScreenCommentsMenuItem: NSMenuItem {
+    var statusUpdates: AnyCancellable?
+}
+
 @main
 @MainActor
 enum SuperGemDesktopApplication {
     static func main() {
+        // Packaging validates the signed resources using the same decoders as the app.
+        if CommandLine.arguments.dropFirst().elementsEqual(["--validate-defaults"]) {
+            _ = VoiceDefaults.shared
+            _ = HistoryDefaults.current
+            _ = ScreenCommentDefaults.current
+            _ = ScreenCaptureDefaults.current
+            _ = GPTLiveScreenInstructions.shared
+            return
+        }
         let application = NSApplication.shared
         let controller = ApplicationController()
         application.setActivationPolicy(.accessory)
@@ -91,6 +106,7 @@ final class ApplicationController: NSObject, NSApplicationDelegate, ObservableOb
         companion.$enabled.removeDuplicates().sink { [weak self] visible in
             self?.dialogue.screenComments.companionVisible = visible
         }.store(in: &observations)
+        dialogue.screenComments.connect(to: workspace, dialogue: dialogue)
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
@@ -112,11 +128,10 @@ final class ApplicationController: NSObject, NSApplicationDelegate, ObservableOb
         }
         if workspace.models.isRemote { modelSource = .cloud }
         else if !workspace.models.installed.isEmpty { modelSource = .local }
-        observeCompanion()
-        companion.restore()
-        voice.$listening.filter { $0 }.sink { [weak self] _ in
-            self?.dialogue.screenComments.stop()
-        }.store(in: &observations)
+        voice.$listening.combineLatest(ScreenSnapshot.sessionAvailable)
+            .map { !$0 && $1 }.removeDuplicates()
+            .sink { [weak self] in self?.dialogue.screenComments.canObserve = $0 }
+            .store(in: &observations)
         dialogue.$stage.filter { $0 == .starting }.sink { [weak self] _ in
             self?.companion.resetVoiceReply()
         }.store(in: &observations)
@@ -144,6 +159,9 @@ final class ApplicationController: NSObject, NSApplicationDelegate, ObservableOb
             self?.voicePointer.stop()
         }.store(in: &observations)
         workspace.$tab.sink { [weak self] tab in self?.watch(tab.chat) }.store(in: &observations)
+        // The initial tab emission ends any previous dialogue, including its timer.
+        observeCompanion()
+        companion.restore()
         let volumes = NSWorkspace.shared.notificationCenter
         volumes.publisher(for: NSWorkspace.didMountNotification)
             .merge(with: volumes.publisher(for: NSWorkspace.didUnmountNotification))
@@ -153,10 +171,6 @@ final class ApplicationController: NSObject, NSApplicationDelegate, ObservableOb
         volumes.publisher(for: NSWorkspace.willSleepNotification)
             .merge(with: volumes.publisher(for: NSWorkspace.sessionDidResignActiveNotification))
             .sink { [weak self] _ in self?.dialogue.end() }.store(in: &observations)
-        volumes.publisher(for: NSWorkspace.screensDidSleepNotification)
-            .merge(with: DistributedNotificationCenter.default().publisher(for: Notification.Name("com.apple.screenIsLocked")))
-            .receive(on: DispatchQueue.main)
-            .sink { [weak self] _ in self?.dialogue.screenComments.stop() }.store(in: &observations)
         localServer.launch()
         NotificationCenter.default.publisher(for: NSApplication.didChangeScreenParametersNotification)
             .sink { [weak self] _ in self?.resizePanel(); self?.companion.resize() }.store(in: &observations)
@@ -219,7 +233,7 @@ final class ApplicationController: NSObject, NSApplicationDelegate, ObservableOb
                 else if let shortcutError, stage == .off, !busy { state = ("mic.slash.fill", shortcutError) }
                 else if stage == .off && !busy && screen.active {
                     state = (screen == .checking ? "macwindow" : nil,
-                             "Комментарии к экрану · " + screen.title + " · Правая кнопка — пауза")
+                             "Комментарии к экрану · " + screen.title)
                 }
                 else {
                     state = switch stage {
@@ -299,32 +313,48 @@ final class ApplicationController: NSObject, NSApplicationDelegate, ObservableOb
             menu.addItem(clicks)
         }
         addLiveControl(to: menu)
+        if dialogue.enabled && dialogue.usesGPTLive {
+            // Always show the destination before opting in to sending a full display to OpenAI.
+            let live = dialogue.liveScreen
+            let item = action("Просмотр экрана в GPT Live…", #selector(openVoiceSettings), "")
+            item.subtitle = !live.enabled ? "Выключен" : (live.hasAccess ? "По просьбе · OpenAI" : "Нет доступа к экрану")
+            menu.addItem(item)
+            return
+        }
         let comments = dialogue.screenComments
         comments.refreshAccess()
-        let availability = ScreenCommentsAvailability(comments: comments, dialogue: dialogue, companion: companion,
-                                                      models: workspace.models, chat: workspace.chat)
-        let item = action("Комментарии к экрану", #selector(setScreenComments(_:)), "")
+        let item = ScreenCommentsMenuItem(title: "Комментарии к экрану", action: #selector(setScreenComments(_:)), keyEquivalent: "")
+        item.target = self
         item.state = comments.enabled ? .on : .off
-        item.subtitle = availability.summary
-        if comments.enabled, availability.issue == nil, !comments.isPaused, let status = comments.checkStatus {
-            item.subtitle = status
-        }
+        item.subtitle = screenCommentSubtitle()
+        item.statusUpdates = comments.objectWillChange
+            .merge(with: dialogue.$stage.dropFirst().map { _ in () })
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self, weak item] in
+                guard let self, let item else { return }
+                let subtitle = self.screenCommentSubtitle()
+                if item.subtitle != subtitle { item.subtitle = subtitle }
+            }
         menu.addItem(item)
         if comments.isPaused {
             menu.addItem(action("Возобновить комментарии", #selector(resumeScreenComments), ""))
-        } else if comments.state.active {
-            menu.addItem(action("Пауза в комментариях на 5 минут", #selector(pauseScreenComments), ""))
         }
+    }
+
+    private func screenCommentSubtitle() -> String {
+        let comments = dialogue.screenComments
+        let availability = ScreenCommentsAvailability(comments: comments, dialogue: dialogue, companion: companion,
+                                                      models: workspace.models, chat: workspace.chat)
+        if availability.issue == nil, comments.state == .waiting,
+           let last = comments.lastCheck, let next = comments.nextCheck {
+            return last + "  →  " + next.formatted(date: .omitted, time: .standard)
+        }
+        return availability.summary
     }
 
     // Apply the action the user saw. The state may change while AppKit tracks a menu.
     @objc private func setScreenComments(_ sender: NSMenuItem) {
         dialogue.screenComments.enabled = sender.state != .on
-    }
-
-    @objc private func pauseScreenComments() {
-        let comments = dialogue.screenComments
-        if comments.state.active { comments.setPause(5) }
     }
 
     @objc private func resumeScreenComments() {
@@ -544,6 +574,7 @@ final class ApplicationController: NSObject, NSApplicationDelegate, ObservableOb
     }
 
     @objc private func showSettings() { openSettings(preferences) }
+    @objc private func openVoiceSettings() { openSettings(.voice) }
 
     func openSettings(_ page: PreferencesPage, source: ModelSource? = nil) {
         hidePanel()
@@ -632,6 +663,7 @@ final class ApplicationController: NSObject, NSApplicationDelegate, ObservableOb
         workspace.modelMemory.stop()
         localServer.shutdown()
         companion.dismiss()
+        dialogue.screenComments.canObserve = false
         dialogue.end()
         VoiceDucking.shared.endAll()
         voice.stop()

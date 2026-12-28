@@ -1,0 +1,40 @@
+{
+  "defaultLanguage": "ru",
+  "enabled": true,
+  "phraseLimit": 20,
+  "characterLimit": 120,
+  "preferredSileroSpeaker": 3,
+  "chatInstruction": "Это голосовой разговор. Отвечай естественно и коротко, без разметки, если собеседник не попросил подробностей.",
+  "live": {
+    "voice": "marin",
+    "voices": [
+      "marin", "yomna", "nader", "pearl", "quartz", "ripple", "halo", "vesper", "aabha", "willow", "stone",
+      "gleam", "meridian", "bossa", "tempo", "beacon", "delta", "cinder", "calandria", "compas", "hornero",
+      "luciernaga", "destello", "senda", "lino", "nuri", "juni", "flitz", "brise", "sillage", "nira",
+      "harema", "shida", "noeul", "sandeul", "bailin", "tanyang", "yaz", "orkun"
+    ],
+    "model": "gpt-live-1.2",
+    "backendModel": "gpt-6-luna",
+    "backendReasoning": "none",
+    "events": ["web", "screen"],
+    "conversation": "Have a natural voice conversation and answer in {{language}}. Keep spoken answers concise.\nDelegate requests for web lookup or current information, such as a weather forecast, to the backend with web search. Ask for the location if needed. Wait for the result before giving current facts, and say if the lookup could not verify them.\nFor web search, skip any unprompted progress announcement. When the application supplies a search progress update, say it once, briefly. If the result is already available, skip the update and give the result.",
+    "preview": "This is a voice preview. Wait for the script. Read it once, then remain silent. Do not delegate or call tools.",
+    "readSample": "Speak immediately. Read this exact line aloud once, then remain silent: {{sample}}"
+  },
+  "disabledCues": ["thinking", "stillWorking"],
+  "timingSeconds": { "lookup": 0.3, "thinking": 3.5, "followUp": 12, "speechLimit": 7 },
+  "events": [
+    {"id":"thinking", "title":"Ожидание ответа"},
+    {"id":"stillWorking", "title":"Долгий поиск"},
+    {"id":"web", "title":"Поиск в интернете"},
+    {"id":"page", "title":"Чтение страницы"},
+    {"id":"knowledge", "title":"База знаний"},
+    {"id":"memory", "title":"Память"},
+    {"id":"documents", "title":"Документы"},
+    {"id":"weather", "title":"Погода"},
+    {"id":"rates", "title":"Курсы валют"},
+    {"id":"reminders", "title":"Напоминания"},
+    {"id":"screen", "title":"Просмотр экрана"},
+    {"id":"unavailable", "title":"Источник недоступен"}
+  ]
+}

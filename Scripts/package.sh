@@ -125,6 +125,7 @@ cp PurismCore/LICENSE.txt "$contents/Resources/Licenses/PurismCore.txt"
 cp Resources/Live2D/Arch/LICENSE.md "$contents/Resources/Licenses/Arch-chan.md"
 ditto Resources/Live2D "$contents/Resources/Live2D"
 ditto Resources/TinyASR "$contents/Resources/TinyASR"
+ditto Resources/Defaults "$contents/Resources/Defaults"
 mkdir "$contents/Resources/VoiceSilero"
 cp Resources/VoiceSilero/worker.py Scripts/silero-bootstrap.sh "$contents/Resources/VoiceSilero/"
 cp -p Vendor/VoiceASR/libtinyasr.dylib "$contents/Frameworks/"
@@ -146,6 +147,7 @@ iconutil -c icns "$icons" -o "$contents/Resources/AppIcon.icns"
 codesign --force --sign "${SIGN_IDENTITY:--}" --timestamp=none "$framework"
 codesign --force --sign "${SIGN_IDENTITY:--}" --timestamp=none "$stage/$name.app"
 codesign --verify --deep --strict "$stage/$name.app"
+"$exe" --validate-defaults
 if ! mkdir "$lock" 2>/dev/null; then
     echo "Could not acquire the packaging lock at $PWD/$lock." >&2
     exit 1
