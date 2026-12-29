@@ -187,7 +187,13 @@ private struct MessageRow: View {
 
     var body: some View {
         VStack(alignment: item.user ? .trailing : .leading, spacing: 9) {
-            if item.user {
+            if item.unavailable == true {
+                HStack {
+                    Label(item.user ? "Сообщение недоступно" : "Ответ недоступен", systemImage: "exclamationmark.triangle")
+                        .font(.callout).foregroundStyle(.secondary)
+                    menu
+                }
+            } else if item.user {
                 HStack(alignment: .bottom, spacing: 5) {
                     menu.padding(.bottom, 12)
                     VStack(alignment: .trailing, spacing: 7) {
@@ -196,6 +202,9 @@ private struct MessageRow: View {
                                 Image(nsImage: image).resizable().scaledToFit()
                                     .frame(maxWidth: 200, maxHeight: 140).clipShape(RoundedRectangle(cornerRadius: 14))
                                     .accessibilityLabel(file.name)
+                            } else if file.photoUnavailable == true {
+                                Label("Фото недоступно · \(file.name)", systemImage: "photo.badge.exclamationmark")
+                                    .font(.callout).lineLimit(1).foregroundStyle(.secondary)
                             } else {
                                 Label(file.name, systemImage: "doc.text").font(.callout).lineLimit(1).foregroundStyle(.secondary)
                             }
@@ -562,6 +571,9 @@ private struct ToolTrace: View {
                 Image(systemName: activity.failed ? "exclamationmark.circle" :
                     (activity.result.isEmpty ? "ellipsis.circle" : "checkmark.circle"))
                 Text(activity.name).lineLimit(1)
+                if let status = activity.statusLabel {
+                    Text(status).lineLimit(1)
+                }
             }
         }
         .font(.system(size: 12.5))

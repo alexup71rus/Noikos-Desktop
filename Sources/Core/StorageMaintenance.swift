@@ -153,9 +153,10 @@ enum StorageMaintenance {
         return total
     }
 
-    private struct StoredRow: Codable {
-        var item: ChatItem
-        var photos: [UUID]
+    struct AttachmentCleanup: Sendable {
+        var reclaimed: Int64 = 0
+        var detached = Set<UUID>()
+        var incomplete = false
     }
 
     @discardableResult
@@ -163,13 +164,10 @@ enum StorageMaintenance {
         in dataRoot: URL = DesktopPaths.root,
         olderThanDays: Int = defaultAttachmentRetentionDays,
         now: Date = Date()
-    ) -> Int64 {
+    ) -> AttachmentCleanup {
         let cutoff = now.addingTimeInterval(-TimeInterval(max(1, olderThanDays)) * 86_400)
         let files = FileManager.default
-        let decoder = PropertyListDecoder()
-        let encoder = PropertyListEncoder()
-        encoder.outputFormat = .binary
-        var reclaimed: Int64 = 0
+        var result = AttachmentCleanup()
 
         for directory in conversationStoreDirectories(in: dataRoot) {
             guard let entries = try? files.contentsOfDirectory(
@@ -186,38 +184,24 @@ enum StorageMaintenance {
             }
             guard !expiredPhotos.isEmpty else { continue }
 
-            // Detach expired photo IDs from their row plists before removing the JPEG files.
-            var stillReferenced = Set<UUID>()
-            for url in entries where url.pathExtension == "plist" && url.lastPathComponent != "Index.plist" {
-                guard let data = try? Data(contentsOf: url),
-                      var row = try? decoder.decode(StoredRow.self, from: data),
-                      !row.photos.isEmpty else { continue }
-                let kept = row.photos.filter { expiredPhotos[$0] == nil }
-                if kept.count != row.photos.count {
-                    row.photos = kept
-                    if let updated = try? encoder.encode(row) {
-                        do {
-                            try updated.write(to: url, options: .atomic)
-                        } catch {
-                            stillReferenced.formUnion(row.photos)
-                            continue
-                        }
-                    } else {
-                        stillReferenced.formUnion(row.photos)
-                        continue
-                    }
-                }
-                stillReferenced.formUnion(kept)
+            // If any row is unreadable or cannot be updated, keep all JPEGs
+            // in that directory. A later cleanup can finish the interrupted pass.
+            do {
+                let detached = try ChatStore(directory: directory).detachPhotos(Set(expiredPhotos.keys))
+                result.detached.formUnion(detached)
+            } catch {
+                result.incomplete = true
+                continue
             }
-
-            for (id, size) in expiredPhotos where !stillReferenced.contains(id) {
+            for (id, size) in expiredPhotos {
                 let target = directory.appending(path: id.uuidString + ".jpeg")
-                if (try? files.removeItem(at: target)) != nil {
-                    reclaimed += size
-                }
+                do {
+                    try files.removeItem(at: target)
+                    result.reclaimed += size
+                } catch { result.incomplete = true }
             }
         }
-        return reclaimed
+        return result
     }
 
     private static func conversationFolders(in dataRoot: URL) -> [URL] {

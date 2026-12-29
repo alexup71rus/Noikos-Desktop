@@ -1,7 +1,19 @@
 --- RemoteEngine.swift
 +++ RemoteEngine.swift
-@@ -272,11 +272,19 @@
+@@ -208,4 +208,4 @@
+     private var text = ""
+-    private(set) var finished = false
+-    private var limited = false
++    private var finishReason: String?
++    var finished: Bool { finishReason != nil }
+     private var reasoning = ""
+@@ -264,4 +264,3 @@
+         if let reason = choice["finish_reason"] as? String {
+-            finished = true
+-            limited = reason == "length" || reason == "content_filter"
++            finishReason = reason
          }
+@@ -273,9 +272,17 @@
          guard text.utf8.count + reasoning.utf8.count < 4_000_000 else { throw SuperGemError("Слишком большой ответ.") }
 -        for (offset, record) in ((delta["tool_calls"] as? [Object]) ?? []).enumerated() {
 +        guard let rawCalls = delta["tool_calls"], !(rawCalls is NSNull) else { return }
@@ -22,11 +34,14 @@
 +                    call.arguments += fragment
 +                }
              }
-             guard call.arguments.utf8.count < 300_000, index >= 0, index < 12 else { throw SuperGemError("Слишком большой запрос инструмента.") }
-@@ -295,5 +303,5 @@
-             return ToolCall(id: call.id, name: call.name, arguments: args)
+@@ -287,3 +294,4 @@
+     func reply() throws -> Reply {
+-        if limited { throw SuperGemError("Провайдер ограничил ответ.") }
++        if finishReason == "length" { throw LocalEngineError.outputLimitReached }
++        if finishReason == "content_filter" { throw SuperGemError("Провайдер ограничил ответ.") }
+         let complete = try calls.keys.sorted().map { key -> ToolCall in
+@@ -296,3 +304,3 @@
          }
 -        guard !text.isEmpty || !complete.isEmpty else { throw SuperGemError("Сервер вернул пустой ответ.") }
 +        guard !text.isEmpty || !complete.isEmpty else { throw LocalEngineError.emptyReply }
          return Reply(text: text, calls: complete, reasoning: reasoning)
-     }

@@ -23,7 +23,8 @@ struct ContextMemory: Codable, Equatable {
         let loader = replayTools ? activeCardLoader(in: items, last: end - 1, skills: activeSkills) : nil
         for i in stride(from: start, to: end - 1, by: 2) {
             let question = items[i], answer = items[i + 1]
-            guard question.user, !answer.user, !answer.isLegacyScreenEvent else { continue }
+            guard question.user, !answer.user, !answer.isLegacyScreenEvent,
+                  question.unavailable != true, answer.unavailable != true else { continue }
             // Some local templates require strict user/assistant alternation.
             // Keep the surviving side in its own role, without replaying deleted data.
             if question.removed == true {
@@ -39,32 +40,41 @@ struct ContextMemory: Codable, Equatable {
                 result.append((i + 1, Turn(role: "assistant", text: "[Ответ удалён]")))
                 continue
             }
-            let interruptedBatch = answer.interruption != nil && replayTools && !answer.toolTurns.isEmpty
-            if let interruption = answer.interruption, !interruptedBatch {
-                if i == end - 2, let notice = interruption.continuationNotice, !question.text.isEmpty {
-                    result.append((i, Turn(role: "user", text: question.text, sentAt: question.createdAt, utcOffset: question.utcOffset)))
-                    result.append((i + 1, Turn(role: "assistant", text: notice)))
+            let interrupted = answer.interruption != nil
+            let failed = interrupted || answer.problem != nil || answer.failedToolResponse
+            guard interrupted || !question.context.isEmpty || !question.attachments.isEmpty else { continue }
+            let writes = failed ? answer.completedWriteIDs : []
+            var retainedIDs: Set<String>?
+            if failed {
+                // Skip interrupted lookups and media while preserving verified write receipts.
+                var ids = writes
+                if !interrupted && !answer.hasUnconfirmedWrite, !answer.sources.isEmpty || !answer.references.isEmpty {
+                    ids.formUnion(Self.searchCallIDs(answer.toolTurns))
                 }
-                continue
+                retainedIDs = ids
             }
-            guard !question.context.isEmpty || !question.attachments.isEmpty else { continue }
-            // A generation error can occur after a search has succeeded. Replay
-            // the completed lookup, never a partial answer or the diagnostic.
-            let failed = !interruptedBatch && (answer.problem != nil || answer.failedToolResponse)
-            if failed && (!replayTools || (answer.sources.isEmpty && answer.references.isEmpty)) { continue }
             let liveID = loader == i + 1 ? answer.recentCard?.callID : nil
             let toolTurns = replayTools ? Self.completedToolTurns(answer.toolTurns, liveActivation: liveID,
                                                                    keepListing: preserveCardCatalog && liveID != nil,
-                                                                   searchesOnly: failed) : []
-            if (failed || interruptedBatch) && toolTurns.isEmpty { continue }
+                                                                   retaining: retainedIDs) : []
             // Render arguments and service results are already present in the
             // native tool turns. Preserve the text fallback for text-only turns.
             let cards = toolTurns.isEmpty ? answer.context : ""
             var text: String
-            if interruptedBatch {
-                text = ChatDefaults.current.repair.interruptedBatch
-            } else if failed {
-                text = "Результаты поиска получены. Ответ не завершён."
+            if failed {
+                var notes: [String] = []
+                if !writes.isEmpty { notes.append("Подтверждённые действия уже выполнены. Не повторяй их.") }
+                if answer.hasUnconfirmedWrite { notes.append(ToolActivity.unknownResult + " Не повторяй действие автоматически.") }
+                if writes.isEmpty && !toolTurns.isEmpty { notes.append("Результаты поиска получены. Ответ не завершён.") }
+                if let reason = answer.interruption, let notice = reason.continuationNotice,
+                   i == end - 2 || reason == .outputLimit || !notes.isEmpty {
+                    if reason == .outputLimit, !answer.text.isEmpty {
+                        notes.append(Self.responseTail(answer.text, bytes: max(512, contextLimit / 2)))
+                    }
+                    notes.append(notice)
+                }
+                guard !notes.isEmpty else { continue }
+                text = notes.joined(separator: "\n")
             } else {
                 text = [cards, answer.text].filter { !$0.isEmpty }.joined(separator: "\n")
             }
@@ -75,8 +85,13 @@ struct ContextMemory: Codable, Equatable {
             // Keep raw images only on the immediately preceding exchange so
             // follow-up clarifications can inspect them without re-encoding old
             // screenshots and wiping the KV cache on every turn in an 8K window.
-            let keepPhotos = vision && i >= end - 2
-            result.append((i, question.turn(vision: vision, omitImages: vision && !keepPhotos)))
+            if failed {
+                let request = answer.interruption == .approvalNotGranted ? "Ранее подтверждённые действия" : question.text
+                result.append((i, Turn(role: "user", text: request, sentAt: question.createdAt, utcOffset: question.utcOffset)))
+            } else {
+                let keepPhotos = vision && i >= end - 2
+                result.append((i, question.turn(vision: vision, omitImages: vision && !keepPhotos)))
+            }
             let count = toolTurns.count(where: { $0.role == "tool" })
             let briefTools = briefResults || i < (briefToolsBefore ?? 0)
             let briefSearch = briefSearchResults || i < (briefSearchBefore ?? 0)
@@ -106,7 +121,8 @@ struct ContextMemory: Codable, Equatable {
         guard last > start, let skill = items[last].recentCard?.skillID, skills.contains(skill) else { return nil }
         for index in stride(from: last, through: start + 1, by: -2) {
             let answer = items[index]
-            guard answer.interruption == nil, answer.problem == nil,
+            guard items[index - 1].unavailable != true, answer.unavailable != true,
+                  answer.interruption == nil, answer.problem == nil,
                   let card = answer.recentCard, card.skillID == skill else { break }
             if let id = card.callID {
                 if index == last { return index }
@@ -117,8 +133,7 @@ struct ContextMemory: Codable, Equatable {
     }
 
     private static func completedToolTurns(_ turns: [Turn], liveActivation: String?, keepListing: Bool,
-                                           searchesOnly: Bool) -> [Turn] {
-        let searches = searchesOnly ? searchCallIDs(turns) : nil
+                                           retaining retainedIDs: Set<String>?) -> [Turn] {
         var index = 0
         var result: [Turn] = []
         while index < turns.count {
@@ -137,7 +152,7 @@ struct ContextMemory: Codable, Equatable {
             // would change the prefix before its additional_tools declaration.
             // Discard both when the renderer expires, keeping actual results.
             let calls = turn.calls.filter {
-                responses[$0.id] != nil && (searches?.contains($0.id) ?? true) &&
+                responses[$0.id] != nil && (retainedIDs?.contains($0.id) ?? true) &&
                     ChatReplay.retains($0.name, live: $0.id == liveActivation, keepListing: keepListing)
             }
             guard !calls.isEmpty else { continue }
@@ -148,6 +163,12 @@ struct ContextMemory: Codable, Equatable {
             result += calls.compactMap { responses[$0.id] }
         }
         return result
+    }
+
+    private static func responseTail(_ text: String, bytes: Int) -> String {
+        guard text.utf8.count > bytes else { return text }
+        let suffix = text.utf8.suffix(bytes).drop(while: { $0 & 0xC0 == 0x80 })
+        return "…" + String(decoding: suffix, as: UTF8.self)
     }
 
     // Keep an explicit recap distinct from real user messages, even after several compactions.
@@ -254,10 +275,9 @@ struct ContextMemory: Codable, Equatable {
                           Turn(role: "user", text: input)]
             do {
                 recap = try await summarize(prompt).trimmingCharacters(in: .whitespacesAndNewlines)
-            } catch LocalEngineError.promptTooLong {
-                // The transcript budget is an estimate. Use the same fallback
-                // as an empty recap if the tokenizer finds it too large.
-            } catch LocalEngineError.emptyReply {}
+            } catch LocalEngineError.promptTooLong, LocalEngineError.emptyReply, LocalEngineError.outputLimitReached {
+                // Use the bounded transcript below if the prompt or recap did not fit.
+            }
         }
         try Task.checkCancellation()
         if recap.isEmpty {

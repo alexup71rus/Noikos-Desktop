@@ -1,5 +1,6 @@
 import Foundation
 import XCTest
+import os
 @testable import SuperGemDesktop
 
 final class TemplateEngineTests: XCTestCase {
@@ -65,6 +66,33 @@ final class TemplateEngineTests: XCTestCase {
         await engine.unload()
     }
 
+    func testOutputLimitKeepsPartialTextAndAcceptsEOSOnFinalToken() async throws {
+        let file = FileManager.default.temporaryDirectory.appending(path: "\(UUID()).gguf")
+        defer { try? FileManager.default.removeItem(at: file) }
+        try syntheticTemplateGGUF().write(to: file)
+        let engine = LocalEngine()
+        let messages = [Turn(role: "user", text: "a")]
+        let streamed = OSAllocatedUnfairLock(initialState: "")
+        let usage = OSAllocatedUnfairLock(initialState: [Int]())
+        var options = LocalOptions(temperature: 0, onUsage: { count in usage.withLock { $0.append(count) } },
+                                   maxOutputTokens: 1, compute: .init(mode: .cpu, threads: 1))
+        do {
+            _ = try await engine.generate(file: file, family: .template, messages: messages, tools: [],
+                                          thinking: false, options: options,
+                                          onText: { part in streamed.withLock { $0 += part } })
+            XCTFail("Expected the budget to run out before EOS")
+        } catch LocalEngineError.outputLimitReached {}
+        XCTAssertEqual(streamed.withLock { $0 }, "!")
+        let counts = usage.withLock { $0 }
+        XCTAssertEqual(counts.last, try XCTUnwrap(counts.first) + 1)
+
+        options.maxOutputTokens = 2
+        let reply = try await engine.generate(file: file, family: .template, messages: messages, tools: [],
+                                              thinking: false, options: options, onText: { _ in })
+        XCTAssertEqual(reply.text, "!")
+        await engine.unload()
+    }
+
     func testNamedTemplatesGenerateCallAndReadToolResponseOnCPU() async throws {
         let file = FileManager.default.temporaryDirectory.appending(path: "\(UUID()).gguf")
         defer { try? FileManager.default.removeItem(at: file) }
@@ -80,6 +108,13 @@ final class TemplateEngineTests: XCTestCase {
         let chat = try await engine.generate(file: file, family: metadata.family, messages: turns, tools: [], thinking: false,
                                              options: options, onText: { _ in })
         XCTAssertEqual(chat.text, "!")
+        var cutOff = options
+        cutOff.maxOutputTokens = 2
+        do {
+            _ = try await engine.generate(file: file, family: metadata.family, messages: turns, tools: tools,
+                                          thinking: false, options: cutOff, onText: { _ in XCTFail("Protocol leaked into text") })
+            XCTFail("Expected the budget to run out before the call's closing token")
+        } catch LocalEngineError.outputLimitReached {}
         let reply = try await engine.generate(file: file, family: metadata.family, messages: turns, tools: tools, thinking: false,
                                               options: options, onText: { _ in XCTFail("Protocol leaked into text") })
         let call = try XCTUnwrap(reply.calls.first)

@@ -9,6 +9,31 @@ struct ToolActivity: Identifiable, Codable {
     var search: SearchEvidence?
     var result = ""
     var failed = false
+    enum WriteState: String, Codable {
+        case awaitingApproval, executing, completed, declined, failed, unknown
+    }
+    var writeState: WriteState?
+    var callID: String?
+
+    static let unknownResult = "Результат действия неизвестен. Проверьте его перед повторной попыткой."
+
+    mutating func markUnknown() {
+        writeState = .unknown
+        failed = true
+        result = Self.unknownResult
+    }
+
+    var statusLabel: String? {
+        switch writeState {
+        case .awaitingApproval: "Ждёт подтверждения"
+        case .executing: "Выполняется"
+        case .completed: "Готово"
+        case .declined: "Отменено"
+        case .failed: "Ошибка"
+        case .unknown: "Результат неизвестен"
+        case nil: nil
+        }
+    }
 
     static func label(_ name: String) -> String {
         ChatDefaults.current.activityLabels[name] ?? name
@@ -55,6 +80,7 @@ struct ChatItem: Identifiable, Codable {
     // History and compaction address question/answer pairs. A deleted half
     // leaves only a fresh, empty slot until its counterpart is deleted too.
     var removed: Bool?
+    var unavailable: Bool?
     // Older transcripts can display these entries, but they must never be replayed.
     var screenComment: Bool?
     var isLegacyScreenEvent: Bool {
@@ -62,7 +88,7 @@ struct ChatItem: Identifiable, Codable {
     }
     var screenInspection: Bool?
     var screenCapture: ScreenCaptureInfo?
-    var canEdit: Bool { removed != true && (!text.isEmpty || user && !attachments.isEmpty) }
+    var canEdit: Bool { removed != true && unavailable != true && (!text.isEmpty || user && !attachments.isEmpty) }
     var attachments: [Attachment] = []
     var activities: [ToolActivity] = []
     var artifacts: [Artifact] = []
@@ -87,17 +113,37 @@ struct ChatItem: Identifiable, Codable {
     var generationByStep: [ChatGeneration]?
     var utcOffset: Int?
     enum Interruption: String, Codable {
-        case stopped, closed, approvalNotGranted
+        case stopped, closed, approvalNotGranted, outputLimit
 
         var continuationNotice: String? {
             switch self {
             case .stopped: "Ответ остановлен"
             case .closed: "Ответ прерван при закрытии приложения."
             case .approvalNotGranted: nil
+            case .outputLimit: LocalEngineError.outputLimitReached.localizedDescription
             }
         }
     }
     var interruption: Interruption?
+
+    var hasUnconfirmedWrite: Bool {
+        activities.contains { $0.writeState == .unknown || $0.writeState == .executing }
+    }
+
+    var completedWriteIDs: Set<String> {
+        if activities.contains(where: { $0.writeState != nil }) {
+            return Set(activities.filter { $0.writeState == .completed }.compactMap(\.callID))
+        }
+        // Legacy rows only identify writes through a known write tool and its result.
+        let names = ["fact_add", "fact_update", "fact_delete", "reminder_add", "reminder_edit", "mcp_call"]
+        let proposed = Set(toolTurns.flatMap(\.calls).filter { names.contains($0.name) }.map(\.id))
+        return Set(toolTurns.compactMap { turn in
+            guard turn.role == "tool", let id = turn.callID, proposed.contains(id), !turn.text.isEmpty else { return nil }
+            if let payload = try? JSONSerialization.jsonObject(with: Data(turn.text.utf8)) as? [String: Any],
+               payload["error"] != nil || payload["isError"] as? Bool == true { return nil }
+            return id
+        })
+    }
 
     var failedToolResponse: Bool {
         if let toolResponseFailed { return toolResponseFailed }
@@ -108,6 +154,7 @@ struct ChatItem: Identifiable, Codable {
     }
 
     var allowsCardContinuation: Bool {
+        guard unavailable != true, !hasUnconfirmedWrite else { return false }
         if let interruption { return interruption.continuationNotice != nil }
         return problem == nil && !failedToolResponse
     }
@@ -115,6 +162,24 @@ struct ChatItem: Identifiable, Codable {
     mutating func markInterrupted(_ reason: Interruption) {
         interruption = interruption ?? reason
         problem = problem ?? reason.continuationNotice
+    }
+
+    mutating func recoverInterruptedActivities() {
+        for index in activities.indices where activities[index].result.isEmpty {
+            switch activities[index].writeState {
+            case .executing:
+                activities[index].markUnknown()
+            case .awaitingApproval:
+                activities[index].writeState = .declined
+                activities[index].failed = true
+                activities[index].result = "Действие не было подтверждено."
+            case .completed: break
+            default:
+                activities[index].failed = true
+                activities[index].result = "Выполнение прервано."
+            }
+        }
+        if hasUnconfirmedWrite { problem = ToolActivity.unknownResult }
     }
 
     // One recently used card can be refined on the next turn. Store only
@@ -143,7 +208,7 @@ extension ChatItem {
     func turn(vision: Bool, omitImages: Bool = false) -> Turn {
         // A photo pinned to the QR scanner stays out of inference, including
         // historical replay after switching to a remote or vision model.
-        let files = localQR == true ? attachments.filter { $0.jpeg == nil } : attachments
+        let files = localQR == true ? attachments.filter { $0.jpeg == nil && $0.photoUnavailable != true } : attachments
         let sendImages = vision && !omitImages
         let data = files.compactMap { file -> String? in
             if file.jpeg != nil {

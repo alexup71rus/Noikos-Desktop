@@ -3,6 +3,10 @@ import Foundation
 enum MCPMessage {
     static let maximumBytes = 1_048_576
 
+    struct RPCFailure: LocalizedError {
+        let errorDescription: String?
+    }
+
     static func encode(_ message: [String: Any]) throws -> Data {
         guard JSONSerialization.isValidJSONObject(message) else {
             throw SuperGemError("Запрос MCP содержит данные, которые нельзя передать в JSON.")
@@ -30,10 +34,12 @@ enum MCPMessage {
     }
 
     static func result(_ message: [String: Any]) throws -> [String: Any] {
-        if let error = message["error"] as? [String: Any] {
-            let code = error["code"] as? Int ?? 0
-            let detail = error["message"] as? String ?? "Неизвестная ошибка"
-            throw SuperGemError("Ошибка MCP (\(code)). \(String(detail.prefix(300)))")
+        if let error = message["error"] {
+            guard message["result"] == nil, let error = error as? [String: Any],
+                  let code = error["code"] as? Int, let detail = error["message"] as? String else {
+                throw SuperGemError("Сервер MCP вернул неверную ошибку JSON-RPC.")
+            }
+            throw RPCFailure(errorDescription: "Ошибка MCP (\(code)). \(String(detail.prefix(300)))")
         }
         guard let result = message["result"] as? [String: Any] else {
             throw SuperGemError("Сервер MCP не вернул результат.")

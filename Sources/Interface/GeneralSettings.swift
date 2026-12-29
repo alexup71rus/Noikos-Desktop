@@ -115,7 +115,7 @@ struct GeneralPreferences: View {
                         .font(.callout).foregroundStyle(Color.errorText)
                 }
             }
-            StoragePreferencesSection(models: models, kiwix: kiwix)
+            StoragePreferencesSection(chat: chat, models: models, kiwix: kiwix)
             RolePreferences(roles: chat.roles, chat: chat)
         }
         .formStyle(.grouped)
@@ -148,6 +148,7 @@ struct GeneralPreferences: View {
 }
 
 private struct StoragePreferencesSection: View {
+    @ObservedObject var chat: ChatSession
     var models: ModelCatalog?
     var kiwix: KiwixStore?
     @State private var filePanel = FilePanelHost()
@@ -230,7 +231,7 @@ private struct StoragePreferencesSection: View {
                             .disabled(scanning)
                         if (summary?.oldAttachmentsBytes ?? 0) > 0 {
                             Button("Удалить старые вложения") { cleanOldAttachments() }
-                                .disabled(scanning)
+                                .disabled(scanning || chat.localGenerationActive)
                         }
                         Spacer()
                     }.controlSize(.small)
@@ -367,16 +368,24 @@ private struct StoragePreferencesSection: View {
         let modelsDir = models?.directory ?? ModelFile.directory
         let adaptersDir = models?.adapterDirectory ?? ModelStudioAdapter.directory
         Task {
-            let reclaimed = await Task.detached(priority: .utility) {
-                StorageMaintenance.cleanOldAttachments(in: root, olderThanDays: StorageMaintenance.defaultAttachmentRetentionDays)
-            }.value
+            let result: StorageMaintenance.AttachmentCleanup
+            do { result = try await chat.cleanOldAttachments(in: root) }
+            catch {
+                statusMessage = error.localizedDescription
+                scanning = false
+                return
+            }
             let updated = await Task.detached(priority: .utility) {
                 StorageMaintenance.scan(dataRoot: root, modelsDirectory: modelsDir, adapterDirectory: adaptersDir)
             }.value
             summary = updated
-            statusMessage = reclaimed > 0
-                ? "Удалены старые вложения: освобождено \(ModelFile.format(reclaimed))."
-                : "Старых вложений не найдено."
+            if result.incomplete {
+                statusMessage = "Удалось освободить \(ModelFile.format(result.reclaimed)). Часть вложений не удалось удалить."
+            } else {
+                statusMessage = result.reclaimed > 0
+                    ? "Освобождено \(ModelFile.format(result.reclaimed))."
+                    : "Старых вложений не найдено."
+            }
             scanning = false
         }
     }

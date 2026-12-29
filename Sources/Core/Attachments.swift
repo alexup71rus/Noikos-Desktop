@@ -11,6 +11,8 @@ struct Attachment: Identifiable, Codable {
     let name: String
     let text: String
     var jpeg: Data?
+    // Keep a missing image linked to its row even if the user edits its caption.
+    var photoUnavailable: Bool?
     var labels: [String] = []
     var usedOCR = false
     var omittedPDFPages = 0
@@ -19,6 +21,7 @@ struct Attachment: Identifiable, Codable {
         return text + "\nВозможное содержимое фото (предположение Vision): " + labels.joined(separator: ", ")
     }
     var summary: String {
+        if photoUnavailable == true { return "Фото недоступно" }
         if jpeg != nil {
             if !usedOCR { return "Фото" }
             return text.isEmpty ? (labels.isEmpty ? "Фото без текста" : "Фото · Объекты") : "Фото · OCR"

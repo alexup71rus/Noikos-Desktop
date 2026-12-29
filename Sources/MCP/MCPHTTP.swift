@@ -68,6 +68,11 @@ final class ToolNoRedirect: NSObject, URLSessionTaskDelegate {
 
 @MainActor
 enum MCPHTTP {
+    struct UnconfirmedResult: LocalizedError {
+        let detail: String
+        var errorDescription: String? { "Сервер MCP не подтвердил результат действия. \(detail)" }
+    }
+
     static func list(url: URL, token: String?) async throws -> String {
         try await withConnection(url: url, token: token) { connection in
             try toolJSON(["tools": try await connection.list()])
@@ -167,9 +172,9 @@ final class MCPHTTPTransport {
 
     func request(_ method: String, parameters: [String: Any]) async throws -> [String: Any] {
         let id = UUID().uuidString
+        let request = try makePost(MCPMessage.request(method, parameters: parameters, id: id))
         do {
-            guard let result = try await post(MCPMessage.request(method, parameters: parameters, id: id),
-                                              expecting: id, initializing: method == "initialize") else {
+            guard let result = try await post(request, expecting: id, initializing: method == "initialize") else {
                 throw SuperGemError("Сервер MCP не вернул ответ на запрос.")
             }
             return result
@@ -177,9 +182,15 @@ final class MCPHTTPTransport {
             if isUsable, method != "initialize",
                Task.isCancelled || (error as? URLError)?.code == .timedOut {
                 Task {
-                    _ = try? await post(MCPMessage.request("notifications/cancelled",
-                                                           parameters: ["requestId": id], id: nil))
+                    let message = MCPMessage.request("notifications/cancelled", parameters: ["requestId": id], id: nil)
+                    _ = try? await post(makePost(message))
                 }
+            }
+            // Once the tool request has been submitted, only a matching, valid
+            // RPC response can tell us whether the server handled it.
+            if method == "tools/call" {
+                if error is MCPMessage.RPCFailure { throw error }
+                throw MCPHTTP.UnconfirmedResult(detail: error.localizedDescription)
             }
             if Task.isCancelled { throw CancellationError() }
             if let urlError = error as? URLError {
@@ -192,17 +203,20 @@ final class MCPHTTPTransport {
     }
 
     func notify(_ method: String) async throws {
-        _ = try await post(MCPMessage.request(method, parameters: [:], id: nil))
+        _ = try await post(makePost(MCPMessage.request(method, parameters: [:], id: nil)))
     }
 
-    @discardableResult
-    private func post(_ message: [String: Any], expecting id: String? = nil,
-                      initializing: Bool = false) async throws -> [String: Any]? {
+    private func makePost(_ message: [String: Any]) throws -> URLRequest {
         try Task.checkCancellation()
         guard isUsable else { throw SuperGemError("Соединение MCP закрыто.") }
         var request = makeRequest("POST")
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.httpBody = try MCPMessage.encode(message)
+        return request
+    }
+
+    private func post(_ request: URLRequest, expecting id: String? = nil,
+                      initializing: Bool = false) async throws -> [String: Any]? {
         var stream = MCPStreamState()
         if let result = try await receive(request, expecting: id, initializing: initializing, stream: &stream) {
             return result
@@ -289,7 +303,7 @@ final class MCPHTTPTransport {
         if message["method"] as? String == "notifications/tools/list_changed", message["id"] == nil {
             toolsRevision += 1
         } else if let reply = MCPMessage.reply(to: message) {
-            _ = try await post(reply)
+            _ = try await post(makePost(reply))
         }
         return nil
     }

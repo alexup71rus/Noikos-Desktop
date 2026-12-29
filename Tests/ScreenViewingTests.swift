@@ -496,6 +496,20 @@ final class ScreenViewingTests: XCTestCase {
         XCTAssertEqual(f.speaker.replies.last, "Был 9, теперь 23.")
     }
 
+    func testScreenOutputLimitKeepsPartialTextOnlyAfterAccessCheck() async throws {
+        let fixture = try await ScreenFixture([], engine: OutputLimitEngine())
+        defer { fixture.close() }
+        fixture.workspace.chat.toolsEnabled = false
+        fixture.enable()
+        try await fixture.ask("Посмотри на экран")
+        XCTAssertEqual(fixture.capture.count, 1)
+        let reply = try XCTUnwrap(fixture.workspace.chat.items.last)
+        XCTAssertEqual(reply.text, "Начало ответа")
+        XCTAssertEqual(reply.interruption, .outputLimit)
+        XCTAssertEqual(reply.screenInspection, true)
+        XCTAssertTrue(reply.attachments.isEmpty)
+    }
+
     func testDirectLookAnswersOnceAndKeepsImageAndReasoningOutOfHistory() async throws {
         let name = ScreenRequestControl.look.name
         let look = ToolCall(name: name, arguments: [:])

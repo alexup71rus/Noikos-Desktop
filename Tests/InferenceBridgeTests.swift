@@ -3,18 +3,19 @@ import XCTest
 @testable import SuperGemDesktop
 
 private actor BridgeEngine: ChatInference {
-    private let fail: Bool
+    enum Ending { case completed, promptTooLong, outputLimit }
+    private let ending: Ending
     private(set) var thinkingFlags: [Bool] = []
     var requests: Int { thinkingFlags.count }
 
-    init(fail: Bool = false) { self.fail = fail }
+    init(ending: Ending = .completed) { self.ending = ending }
 
     func unload() {}
 
     func generate(file: URL, family: ModelFamily, messages: [Turn], tools: [ToolSpec], thinking: Bool,
                   forceTool: Bool, options: LocalOptions, onText: @escaping @Sendable (String) -> Void) async throws -> Reply {
         thinkingFlags.append(thinking)
-        if fail { throw LocalEngineError.promptTooLong }
+        if ending == .promptTooLong { throw LocalEngineError.promptTooLong }
         XCTAssertEqual(family, .qwen35)
         XCTAssertEqual(file.lastPathComponent, String(repeating: "a", count: 64) + ".gguf")
         XCTAssertEqual(messages.map(\.role), ["system", "user", "assistant", "tool"])
@@ -40,6 +41,7 @@ private actor BridgeEngine: ChatInference {
         onText("A")
         onText(" reply")
         options.onUsage(84)
+        if ending == .outputLimit { throw LocalEngineError.outputLimitReached }
         return Reply(text: "A reply", calls: [ToolCall(id: "call_next", name: "mobile_tool", arguments: ["text": "next"])],
                      reasoning: "Considering")
     }
@@ -193,7 +195,7 @@ final class InferenceBridgeTests: XCTestCase {
     }
 
     func testContextExceptionArrivesBeforeAnySSEFrame() async throws {
-        let bridge = bridge(BridgeEngine(fail: true))
+        let bridge = bridge(BridgeEngine(ending: .promptTooLong))
         let request = try prepare(mobileRequest(modelID: bridge.modelID, stream: true), for: bridge)
         var iterator = bridge.stream(request).makeAsyncIterator()
         do {
@@ -205,6 +207,37 @@ final class InferenceBridgeTests: XCTestCase {
             let error = try XCTUnwrap(json(failure.body)["error"] as? Object)
             XCTAssertEqual(error["code"] as? String, "context_length_exceeded")
         }
+    }
+
+    func testJSONOutputLimitReturnsPartialTextAndUsage() async throws {
+        let bridge = bridge(BridgeEngine(ending: .outputLimit))
+        let request = try prepare(mobileRequest(modelID: bridge.modelID, stream: false), for: bridge)
+        let result = try await json(bridge.complete(request))
+        let choice = try XCTUnwrap((result["choices"] as? [Object])?.first)
+        let message = try XCTUnwrap(choice["message"] as? Object)
+        XCTAssertEqual(choice["finish_reason"] as? String, "length")
+        XCTAssertEqual(message["role"] as? String, "assistant")
+        XCTAssertEqual(message["content"] as? String, "A reply")
+        XCTAssertEqual(message["reasoning_content"] as? String, "Considering")
+        XCTAssertNil(message["tool_calls"])
+        XCTAssertEqual(result["usage"] as? [String: Int], ["prompt_tokens": 75, "completion_tokens": 9, "total_tokens": 84])
+    }
+
+    func testSSEOutputLimitFinishesAfterPartialTextAndReportsUsage() async throws {
+        let bridge = bridge(BridgeEngine(ending: .outputLimit))
+        let request = try prepare(mobileRequest(modelID: bridge.modelID, stream: true), for: bridge)
+        var frames: [String] = []
+        for try await data in bridge.stream(request) { frames.append(String(decoding: data, as: UTF8.self)) }
+        XCTAssertEqual(frames.last, "data: [DONE]\n\n")
+        let events = try frames.dropLast().map { try json(Data($0.dropFirst(6).dropLast(2).utf8)) }
+        let choices = events.compactMap { ($0["choices"] as? [Object])?.first }
+        let deltas = choices.compactMap { $0["delta"] as? Object }
+        XCTAssertEqual(deltas.compactMap { $0["role"] as? String }, ["assistant"])
+        XCTAssertEqual(deltas.compactMap { $0["content"] as? String }, ["A", " reply"])
+        XCTAssertEqual(deltas.compactMap { $0["reasoning_content"] as? String }, ["Considering"])
+        XCTAssertFalse(deltas.contains { $0["tool_calls"] != nil })
+        XCTAssertEqual(choices.last?["finish_reason"] as? String, "length")
+        XCTAssertEqual(events.last?["usage"] as? [String: Int], ["prompt_tokens": 75, "completion_tokens": 9, "total_tokens": 84])
     }
 
     func testCancellingStreamCancelsInference() async throws {

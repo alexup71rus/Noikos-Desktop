@@ -227,6 +227,7 @@ enum LocalGeneration {
         var output = LocalOutput(prompt: prompt, tools: tools, latestUserText: latestUserText,
                                  onReasoning: options.onReasoning)
         var generated = 0
+        var reachedOutputLimit = false
         defer { if generated > 0 { options.onUsage(promptTokens + generated) } }
         if let prefix = prompt.forcedToolPrefix {
             try output.append(Array(prefix.utf8)) { _ in }
@@ -279,12 +280,16 @@ enum LocalGeneration {
                !piece.elementsEqual(prompt.callMarkers.0.utf8), !piece.elementsEqual(prompt.callMarkers.1.utf8),
                !piece.elementsEqual(prompt.thoughtMarkers.0.utf8), !piece.elementsEqual(prompt.thoughtMarkers.1.utf8) { break }
             try output.append(piece, emit: onText)
-            if output.stopped || offset + 1 == outputLimit { break }
+            if output.stopped { break }
+            if offset + 1 == outputLimit {
+                reachedOutputLimit = true
+                break
+            }
             try batch.evaluate([token][...], start: promptLength + offset, logits: true)
             if media == nil { state.record(token) }
         }
         try cancellation.check()
-        return .reply(try output.finish(emit: onText))
+        return .reply(try output.finish(reachedOutputLimit: reachedOutputLimit, emit: onText))
     }
 
     private static func promptTokens(

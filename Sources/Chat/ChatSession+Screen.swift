@@ -1,4 +1,5 @@
 import Foundation
+import os
 
 extension ChatSession {
     var screenTransportAllowed: Bool {
@@ -117,14 +118,24 @@ extension ChatSession {
             } else {
                 recognizedText = []
             }
+            var truncated = false
             func answer(using text: [String]) async throws -> Reply {
                 let start = min(index - 1, max(contextStart, memory.start))
                 let request = ScreenRequestPrompt(items: items[start..<(index - 1)], jpeg: jpeg, role: roles.current.instructions,
                                                   language: control.language,
                                                   question: items[index - 1].text, recognizedText: text,
                                                   windowContext: windowContext)
-                return try await ephemeralReply(messages: request.turns, limit: look.outputLimit,
-                                                imageProfile: control.imagePurpose, localTemperature: look.localTemperature)
+                // Don't expose the stream until the pinned target and its access
+                // have been rechecked, including when the output budget runs out.
+                let partial = OSAllocatedUnfairLock(initialState: "")
+                do {
+                    return try await ephemeralReply(messages: request.turns, limit: look.outputLimit,
+                                                    imageProfile: control.imagePurpose, localTemperature: look.localTemperature,
+                                                    onText: { part in partial.withLock { $0 += part } })
+                } catch LocalEngineError.outputLimitReached {
+                    truncated = true
+                    return Reply(text: partial.withLock { $0 })
+                }
             }
             let reply: Reply
             do {
@@ -136,9 +147,11 @@ extension ChatSession {
                 recognizedText = []
                 reply = try await answer(using: [])
             }
+            try Task.checkCancellation()
             guard control.isCurrent() else { throw CancellationError() }
             guard accessValid() else { throw ScreenSnapshot.Skip.interrupted }
             let text = reply.text.trimmingCharacters(in: .whitespacesAndNewlines)
+            if truncated { self[response: index].markInterrupted(.outputLimit) }
             guard reply.calls.isEmpty, !text.isEmpty, !text.contains("<think>") else {
                 self[response: index].text = messages.unreadable
                 return
@@ -170,7 +183,8 @@ extension ChatSession {
 
     private func ephemeralReply(messages: [Turn], limit: Int,
                                 decisionReady: (@Sendable () -> Void)? = nil,
-                                imageProfile: ScreenSnapshot.Purpose? = nil, localTemperature: Float? = nil) async throws -> Reply {
+                                imageProfile: ScreenSnapshot.Purpose? = nil, localTemperature: Float? = nil,
+                                onText: @escaping @Sendable (String) -> Void = { _ in }) async throws -> Reply {
         try Task.checkCancellation()
         let image = messages.contains { !$0.images.isEmpty }
         guard !image || (capabilities.vision && screenTransportAllowed) else { throw CancellationError() }
@@ -181,7 +195,7 @@ extension ChatSession {
         if var profile = selectedRemote {
             profile.reasoning = profile.briefReasoning
             decisionReady?()
-            reply = try await RemoteEngine.generate(profile: profile, messages: messages, tools: [], options: options, onText: { _ in })
+            reply = try await RemoteEngine.generate(profile: profile, messages: messages, tools: [], options: options, onText: onText)
         } else if let model = catalog.current {
             if let decisionReady { options.onContext = { _ in decisionReady() } }
             options.adapter = try adapters.activeAdapter(for: model)
@@ -192,7 +206,7 @@ extension ChatSession {
                 options.projector = projector
             }
             reply = try await engine.generate(file: model.localURL, family: model.family, messages: messages,
-                                              tools: [], thinking: false, forceTool: false, options: options, onText: { _ in })
+                                              tools: [], thinking: false, forceTool: false, options: options, onText: onText)
         } else { throw CancellationError() }
         try Task.checkCancellation()
         return reply

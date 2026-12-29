@@ -174,7 +174,7 @@ extension ToolHub {
         return PendingMCPCall(command: command, arguments: arguments, destination: destination, revision: permissionRevision)
     }
 
-    func executeApproved(_ approval: PendingMCPCall) async throws -> String {
+    func executeApproved(_ approval: PendingMCPCall) async throws -> String? {
         let command = approval.command
         try Task.checkCancellation()
         guard approval.revision == permissionRevision, valid(command) else { throw Self.unavailableMCP }
@@ -185,9 +185,14 @@ extension ToolHub {
         case .skill(let endpoint):
             result = try await callSkillMCP(endpoint, tool: command.name, arguments: approval.arguments)
         }
-        try Task.checkCancellation()
-        guard approval.revision == permissionRevision, genericMCPRoute(command.route.server) == command.route else { throw Self.unavailableMCP }
-        return try SkillToolOutput.mcp(result).text
+        let current = approval.revision == permissionRevision && genericMCPRoute(command.route.server) == command.route
+        do {
+            let receipt = try SkillToolOutput.mcp(result).text
+            return current ? receipt : nil
+        } catch {
+            guard current else { throw Self.unavailableMCP }
+            throw error
+        }
     }
 
     private static var unavailableMCP: SuperGemError {

@@ -194,6 +194,12 @@ extension ChatSession {
                 }
                 let result = try await evaluate(prompt, earlyLimit, &measurement)
                 return (result, previous, prompt, window)
+            } catch LocalEngineError.outputLimitReached {
+                try Task.checkCancellation()
+                if !betweenTurns, let partial = items.last, !partial.text.isEmpty {
+                    commitMemory(candidate)
+                }
+                throw LocalEngineError.outputLimitReached
             } catch LocalEngineError.promptTooLong {
                 try Task.checkCancellation()
                 let tooLong = request.model?.family == .joyCaption

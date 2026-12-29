@@ -24,6 +24,7 @@ extension ChatSession {
         if let pinnedSkill {
             try activate(allowTools ? loadSkill(pinnedSkill) : skills.activateTextOnly(pinnedSkill))
         } else if voice == nil, allowTools, toolsEnabled, pinnedGroup == nil, index - 2 >= contextStart,
+                  items[index - 3].unavailable != true,
                   items[index - 2].allowsCardContinuation, let recent = items[index - 2].recentCard,
                   let skill = try? loadSkill(recent.skillID), skill.id == recent.skillID,
                   skill.standaloneCard {
@@ -153,8 +154,9 @@ extension ChatSession {
                         let added = updated.map(\.name).filter { !prior.contains($0) }
                         if !added.isEmpty { introducedTools = added }
                     }
-                } catch is ToolApprovalDenied {
-                    throw ToolApprovalDenied()
+                } catch let error where error is ToolApprovalDenied || error is ActionCheckpointFailure ||
+                    error is MCPHTTP.UnconfirmedResult {
+                    throw error
                 } catch let error as ToolHub.WebUnavailable {
                     // A provider failure affects only this answer. Never silently
                     // change the source selected by the user or a pinned skill.
@@ -181,6 +183,10 @@ extension ChatSession {
                 }
                 self[response: index].toolTurns[savedStart].calls.append(call)
                 self[response: index].toolTurns.append(outcome)
+                if let activity = items[index].activities.last,
+                   activity.callID == call.id, activity.writeState == .completed {
+                    try await checkpointWrite(row: index, completed: true)
+                }
             }
             toolRound[0].reasoning = answer.reasoning
             toolRound[0].responseItems = answer.responseItems

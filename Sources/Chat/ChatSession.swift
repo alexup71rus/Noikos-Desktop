@@ -5,6 +5,14 @@ struct ToolApprovalDenied: LocalizedError {
     var errorDescription: String? { "Действие отменено." }
 }
 
+struct ActionCheckpointFailure: LocalizedError {
+    let completed: Bool
+    var errorDescription: String? {
+        completed ? "Действие выполнено, но сохранить его результат не удалось. Проверьте его перед повторной попыткой."
+                  : "Не удалось сохранить состояние чата. Действие не выполнялось."
+    }
+}
+
 @MainActor
 final class ChatSession: ObservableObject {
     @Published private(set) var items: [ChatItem] = []
@@ -139,6 +147,7 @@ final class ChatSession: ObservableObject {
                 currentScope = restored.currentScope
                 memory = restored.memory
                 usage = restored.usage
+                self.error = restored.recoveryNotice
             }
         } catch {
             hasUnavailableHistory = true
@@ -292,7 +301,12 @@ final class ChatSession: ObservableObject {
         let change = Task { [self, updated] in
             if let store {
                 do {
-                    try await store.saveChange(updated, pair: pair, previousCount: items.count)
+                    let removed = text == nil ? Set(original.attachments.map(\.id)) : []
+                    let mirrored = try await store.saveChange(updated, pair: pair, previousCount: items.count,
+                                                              removedAttachments: removed)
+                    if !mirrored {
+                        self.error = "Изменения сохранены. Не удалось обновить резервный индекс."
+                    }
                 } catch {
                     throw SuperGemError("Не удалось сохранить изменения. Проверьте доступ к папке чатов.")
                 }
@@ -308,6 +322,28 @@ final class ChatSession: ObservableObject {
         }
         historyChange = change
         try await change.value
+    }
+
+    func cleanOldAttachments(in root: URL) async throws -> StorageMaintenance.AttachmentCleanup {
+        guard historyChange == nil else { throw SuperGemError("Дождитесь сохранения чата.") }
+        try await pauseHistory(discarding: false)
+        defer { resumeHistory() }
+        let result = await Task.detached(priority: .utility) {
+            StorageMaintenance.cleanOldAttachments(in: root)
+        }.value
+        // A later edit rewrites both halves of a pair. It must not recreate
+        // an expired JPEG from an already open question.
+        if !result.detached.isEmpty {
+            var updated = items
+            for i in updated.indices {
+                for j in updated[i].attachments.indices where result.detached.contains(updated[i].attachments[j].id) {
+                    updated[i].attachments[j].jpeg = nil
+                    updated[i].attachments[j].photoUnavailable = nil
+                }
+            }
+            items = updated
+        }
+        return result
     }
 
     func saveForBackground() async {
@@ -339,6 +375,17 @@ final class ChatSession: ObservableObject {
             }
             completion?()
         }
+    }
+
+    // Serialize the transition with periodic saves. A tool must never start while
+    // the durable state still says it is waiting for permission.
+    func checkpointWrite(row: Int, completed: Bool) async throws {
+        guard let store else { return }
+        do {
+            try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+                store.save(historySnapshot, changedFrom: row) { continuation.resume(with: $0) }
+            }
+        } catch { throw ActionCheckpointFailure(completed: completed) }
     }
 
     // Keep insertion, removal and history indexing private to the session. A running
@@ -611,8 +658,15 @@ final class ChatSession: ObservableObject {
                 items[items.count - 1].text = denied.localizedDescription
             } catch {
                 let row = items.count - 1
-                if Task.isCancelled || error is CancellationError {
+                if items[row].hasUnconfirmedWrite {
+                    items[row].problem = ToolActivity.unknownResult
+                    if Task.isCancelled || error is CancellationError { items[row].markInterrupted(.stopped) }
+                } else if let failure = error as? ActionCheckpointFailure {
+                    items[row].problem = failure.localizedDescription
+                } else if Task.isCancelled || error is CancellationError {
                     items[row].markInterrupted(.stopped)
+                } else if case LocalEngineError.outputLimitReached = error {
+                    items[row].markInterrupted(.outputLimit)
                 } else {
                     items[row].problem = error.localizedDescription
                 }

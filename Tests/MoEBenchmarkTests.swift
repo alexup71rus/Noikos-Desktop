@@ -9,6 +9,7 @@ final class MoEBenchmarkTests: XCTestCase {
         // Written synchronously on the engine actor, read only after generate returns.
         var first: Double?
         var sample: DecodeSample?
+        var text = ""
     }
 
     func testLocalExperts() async throws {
@@ -40,12 +41,17 @@ final class MoEBenchmarkTests: XCTestCase {
             let start = ProcessInfo.processInfo.systemUptime
             let options = LocalOptions(contextLimit: 4096, temperature: 0, maxOutputTokens: 96,
                                        compute: .init(mode: mode, threads: 8), onDecode: { measurement.sample = $0 })
-            let answer = try await engine.generate(file: url, family: metadata.family,
-                messages: messages,
-                tools: [], thinking: false, options: options) { _ in
+            let answer: String
+            do {
+                answer = try await engine.generate(file: url, family: metadata.family, messages: messages,
+                                                   tools: [], thinking: false, options: options) { part in
                     if measurement.first == nil { measurement.first = ProcessInfo.processInfo.systemUptime - start }
-                }
-            messages.append(.init(role: "assistant", text: answer.text))
+                    measurement.text += part
+                }.text
+            } catch LocalEngineError.outputLimitReached {
+                answer = measurement.text
+            }
+            messages.append(.init(role: "assistant", text: answer))
             #if DEBUG
             let load = await engine.lastLoadSeconds
             let prefill = await engine.lastPrefillSeconds
@@ -58,7 +64,7 @@ final class MoEBenchmarkTests: XCTestCase {
             let first = try XCTUnwrap(measurement.first)
             let speed = try XCTUnwrap(sample.rate)
             let allocated = Int(device.currentAllocatedSize) - Int(baseline)
-            XCTAssertFalse(answer.text.isEmpty)
+            XCTAssertFalse(answer.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             XCTAssertGreaterThan(speed, 0)
             if mode.usesGPU { XCTAssertGreaterThan(allocated, 0) }
             print("BENCH mode=\(mode.rawValue) prompt=\(index) intervals=\(sample.tokens) seconds=\(sample.seconds) tps=\(speed) first=\(first) metal=\(allocated)")

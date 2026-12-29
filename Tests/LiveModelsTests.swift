@@ -3,6 +3,7 @@ import ImageIO
 import Metal
 import UniformTypeIdentifiers
 import XCTest
+import os
 @testable import SuperGemDesktop
 
 /// Only explicitly provided local weights. No model downloads or saved conversations.
@@ -12,6 +13,17 @@ final class LiveModelsTests: XCTestCase {
             throw SuperGemError("Set SUPERGEM_TEST_MODELS to an isolated directory of test weights.")
         }
         return URL(filePath: path, directoryHint: .isDirectory)
+    }
+
+    private func boundedText(_ generate: (@escaping @Sendable (String) -> Void) async throws -> Reply) async throws -> String {
+        let streamed = OSAllocatedUnfairLock(initialState: "")
+        do {
+            return try await generate { part in streamed.withLock { $0 += part } }.text
+        } catch LocalEngineError.outputLimitReached {
+            let text = streamed.withLock { $0 }
+            guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { throw LocalEngineError.emptyReply }
+            return text
+        }
     }
 
     @MainActor func testColdQwenHistoryReusesCompletedPairsOnTheFirstSpokenFollowUp() async throws {
@@ -48,8 +60,10 @@ final class LiveModelsTests: XCTestCase {
         turns.append(Turn(role: "user", text: "Какой номер рейса? Только число."))
         var request = options
         request.maxOutputTokens = 12
-        _ = try await engine.generate(file: file, family: model.family, messages: turns, tools: [tool],
-                                      thinking: false, options: request, onText: { _ in })
+        _ = try await boundedText { onText in
+            try await engine.generate(file: file, family: model.family, messages: turns, tools: [tool],
+                                      thinking: false, options: request, onText: onText)
+        }
         let reused = await engine.reusedTokenCount
         let loads = await engine.weightLoadCount
         XCTAssertGreaterThanOrEqual(reused, primed.tokens - 2)
@@ -71,10 +85,12 @@ final class LiveModelsTests: XCTestCase {
         var history = [Turn(role: "system", text: "Отвечай одним числом."),
                        Turn(role: "user", text: "Номер рейса 701. Назови его.")]
         func ask(_ mode: LocalOptions.ChatMode = .voice) async throws -> Int {
-            let reply = try await engine.generate(file: file, family: model.family, messages: history,
-                                                  tools: mode == .voice ? [tool] : [], thinking: false,
-                                                  options: .init(chatMode: mode, temperature: 0, maxOutputTokens: 10), onText: { _ in })
-            history.append(Turn(role: "assistant", text: reply.text))
+            let text = try await boundedText { onText in
+                try await engine.generate(file: file, family: model.family, messages: history,
+                                          tools: mode == .voice ? [tool] : [], thinking: false,
+                                          options: .init(chatMode: mode, temperature: 0, maxOutputTokens: 10), onText: onText)
+            }
+            history.append(Turn(role: "assistant", text: text))
             return await engine.reusedTokenCount
         }
         let cold = try await ask()
@@ -88,9 +104,11 @@ final class LiveModelsTests: XCTestCase {
         // Screen decisions have a separate cache. Neither decision may evict the voice conversation.
         func decide(_ question: String) async throws -> Int {
             let options = LocalOptions(contextLimit: 4096, contextUse: .decision, temperature: 0, maxOutputTokens: 8)
-            _ = try await engine.generate(file: file, family: model.family,
+            _ = try await boundedText { onText in
+                try await engine.generate(file: file, family: model.family,
                                           messages: ScreenRequestControl.verificationPrompt(question), tools: [],
-                                          thinking: false, options: options, onText: { _ in })
+                                          thinking: false, options: options, onText: onText)
+            }
             return await engine.reusedTokenCount
         }
         let first = try await decide("Какое окно открыто на экране?")
@@ -106,8 +124,10 @@ final class LiveModelsTests: XCTestCase {
         let options = LocalOptions(contextLimit: ScreenRequestDefaults.current.look.contextLimit,
                                    contextUse: .oneShot, temperature: 0, projector: model.projectorURL(in: directory),
                                    maxOutputTokens: 8)
-        _ = try await engine.generate(file: file, family: model.family, messages: request.turns, tools: [],
-                                      thinking: false, options: options, onText: { _ in })
+        _ = try await boundedText { onText in
+            try await engine.generate(file: file, family: model.family, messages: request.turns, tools: [],
+                                      thinking: false, options: options, onText: onText)
+        }
         let singleUse = await engine.reusedTokenCount
         XCTAssertEqual(singleUse, 0)
         #if DEBUG

@@ -21,7 +21,7 @@ extension FileHandle {
 }
 
 struct ModelProjector: Codable, Hashable, Sendable {
-    let file: String
+    fileprivate(set) var file: String
     let size: Int64
     let sha256: String
 }
@@ -41,6 +41,12 @@ struct ModelAsset: Sendable {
     var format: Format { file.lowercased().hasSuffix(".litertlm") ? .litertlm : .gguf }
 
     var hasValidSHA256: Bool { Self.validSHA256(sha256) }
+
+    func matches(_ candidate: ModelAsset) -> Bool {
+        repo.caseInsensitiveCompare(candidate.repo) == .orderedSame
+            && hasValidSHA256 && sha256 == candidate.sha256 && size == candidate.size
+            && format == .gguf && HuggingFace.validAssetPath(candidate.file)
+    }
 
     static func validSHA256(_ sha256: String) -> Bool {
         sha256.utf8.count == 64 && sha256.utf8.allSatisfy { (48...57).contains($0) || (97...102).contains($0) }
@@ -73,7 +79,7 @@ struct ModelAsset: Sendable {
 struct ModelFile: Identifiable, Codable, Hashable, Sendable {
     let title: String
     let repo: String
-    let file: String
+    private(set) var file: String
     let size: Int64
     let sha256: String
     var family: ModelFamily
@@ -108,6 +114,23 @@ struct ModelFile: Identifiable, Codable, Hashable, Sendable {
         projector.map { .init(repo: repo, file: $0.file, size: $0.size, sha256: $0.sha256) }
     }
     var assets: [ModelAsset] { [weight] + (projection.map { [$0] } ?? []) }
+
+    func refreshingPath(from candidate: ModelAsset) -> Self {
+        var result = self
+        if weight.matches(candidate) { result.file = candidate.file }
+        else if projection?.matches(candidate) == true { result.projector?.file = candidate.file }
+        return result
+    }
+
+    func refreshingPaths(from choice: ModelFile) -> Self {
+        guard weight.matches(choice.weight) else { return self }
+        var result = refreshingPath(from: choice.weight)
+        if let candidate = choice.projection, projection?.matches(candidate) == true {
+            result.projector?.file = candidate.file
+        }
+        return result
+    }
+
     static var directory: URL {
         DesktopPaths.root.appendingPathComponent("Models", isDirectory: true)
     }
@@ -118,7 +141,8 @@ struct ModelFile: Identifiable, Codable, Hashable, Sendable {
 
     var isLiteRT: Bool { weight.format == .litertlm }
     var displayName: String {
-        title + RecommendedModels.current.displaySuffix(for: file)
+        let catalogFile = isReferenced ? file : Self.knownModels.first { $0.id == id }?.file ?? file
+        return title + RecommendedModels.current.displaySuffix(for: catalogFile)
     }
 
     func contentDescription(vision: Bool) -> String {

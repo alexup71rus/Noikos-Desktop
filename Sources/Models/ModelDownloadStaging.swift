@@ -122,6 +122,26 @@ struct ModelDownloadStaging {
         return (try? file.read(upToCount: prefix.count)) == prefix ? Int64(size) : 0
     }
 
+    @MainActor func fetch(_ asset: ModelAsset, for model: inout ModelFile, offset: Int64,
+                          configuration: URLSessionConfiguration,
+                          update: @escaping @Sendable (Int64) -> Void) async throws {
+        let partial = partialURL(for: model, sha256: asset.sha256)
+        do {
+            try await AssetTransfer.fetch(from: asset.downloadURL, size: asset.size, to: partial, offset: offset,
+                                          configuration: configuration, update: update)
+        } catch let error as TransferError where error.isMissingFile {
+            let relocated = try? await HuggingFace.relocatedAsset(asset, configuration: configuration)
+            try Task.checkCancellation()
+            guard let relocated else { throw error }
+            let refreshed = model.refreshingPath(from: relocated)
+            try prepare(refreshed)
+            model = refreshed
+            let saved = savedBytes(for: relocated, in: refreshed)
+            try await AssetTransfer.fetch(from: relocated.downloadURL, size: relocated.size, to: partial, offset: saved,
+                                          configuration: configuration, update: update)
+        }
+    }
+
     private func directory(for model: ModelFile) -> URL {
         root.appendingPathComponent(model.id, isDirectory: true)
     }

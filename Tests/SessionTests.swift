@@ -39,18 +39,34 @@ final class SessionTests: XCTestCase {
         let data = try ChatFixture()
         defer { data.close() }
         let directory = data.root.appending(path: "chat")
-        let snapshot = ChatSnapshot(items: [ChatItem(user: true, text: "Вопрос"), ChatItem(user: false, text: "Начало")],
+        let completed = ToolCall(id: "completed", name: "fact_add", arguments: ["text": "First"])
+        var partial = ChatItem(user: false, text: "Начало")
+        partial.activities = [
+            .init(name: "Запомнить факт", detail: "", privateRead: false, result: "First", writeState: .completed, callID: completed.id),
+            .init(name: "Вызов MCP", detail: "", privateRead: true, writeState: .executing, callID: "dispatched")
+        ]
+        partial.toolTurns = [Turn(role: "assistant", text: "", calls: [completed]),
+                             Turn(role: "tool", text: "First", callID: completed.id)]
+        let snapshot = ChatSnapshot(items: [ChatItem(user: true, text: "Вопрос", context: "Вопрос"), partial],
                                     contextStart: 0, currentScope: "local", memory: ContextMemory(), usage: 5, generating: true)
         try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
             ChatStore(directory: directory).save(snapshot, changedFrom: 0) { continuation.resume(with: $0) }
         }
         let session = data.session(ScriptedEngine([]))
         XCTAssertEqual(session.items.last?.interruption, .closed)
+        XCTAssertEqual(session.items.last?.activities.compactMap(\.writeState), [.completed, .unknown])
+        XCTAssertEqual(session.items.last?.problem, ToolActivity.unknownResult)
         try await session.pauseHistory(discarding: false)
         let manifest = try Data(contentsOf: directory.appending(path: "Index.plist"))
         let state = try PropertyListSerialization.propertyList(from: manifest, format: nil) as? [String: Any]
         XCTAssertEqual(state?["generating"] as? Bool, false)
-        XCTAssertEqual(try ChatStore(directory: directory).load()?.items.last?.interruption, .closed)
+        let restored = try XCTUnwrap(ChatStore(directory: directory).load())
+        XCTAssertEqual(restored.items.last?.interruption, .closed)
+        XCTAssertEqual(restored.items.last?.activities.compactMap(\.writeState), [.completed, .unknown])
+        let history = restored.memory.historicalTurns(restored.items, vision: false, includingLatest: true).map(\.1)
+        XCTAssertEqual(history.flatMap(\.calls).map(\.id), [completed.id])
+        XCTAssertEqual(history.compactMap(\.callID), [completed.id])
+        XCTAssertTrue(history.last?.text.contains(ToolActivity.unknownResult) == true)
     }
 
     @MainActor func testClearAllKeepsModelsAndMemoryAndCannotRestoreAnOldChat() async throws {
@@ -264,6 +280,7 @@ final class SessionTests: XCTestCase {
         let saved = try XCTUnwrap(snapshot.items.last)
         XCTAssertEqual(saved.toolTurns.flatMap(\.calls).map(\.id), ["a"])
         XCTAssertEqual(saved.toolTurns.compactMap(\.callID), ["a"])
+        XCTAssertEqual(saved.activities.compactMap(\.writeState), [.completed, .declined])
         XCTAssertNil(snapshot.approval)
         chat.answer(false)
         try await data.wait { !chat.busy }
@@ -272,6 +289,67 @@ final class SessionTests: XCTestCase {
         try await data.wait { !chat.busy }
         XCTAssertEqual(chat.items.last?.text, "Blue")
         XCTAssertEqual(data.hub.facts.map(\.text), ["Blue"])
+    }
+
+    @MainActor func testCheckpointFailurePreventsApprovedWrite() async throws {
+        let data = try ChatFixture()
+        defer { data.close() }
+        try await data.withModel()
+        let engine = ScriptedEngine([{ _, _ in
+            Reply(text: "", calls: [.init(name: "fact_add", arguments: ["text": "Uncommitted"])])
+        }])
+        let chat = data.session(engine)
+        chat.draft = "Store a fact"
+        chat.send()
+        try await data.wait { chat.approval != nil || !chat.busy }
+        _ = try XCTUnwrap(chat.approval)
+        await chat.saveForBackground()
+        let directory = data.root.appending(path: "chat")
+        try FileManager.default.moveItem(at: directory, to: data.root.appending(path: "unwritable-chat"))
+        try Data([1]).write(to: directory)
+        chat.answer(true)
+        try await data.wait { !chat.busy }
+        XCTAssertTrue(data.hub.facts.isEmpty)
+        XCTAssertEqual(chat.items.last?.activities.last?.writeState, .failed)
+        XCTAssertTrue(chat.items.last?.toolTurns.isEmpty == true)
+        XCTAssertTrue(chat.items.last?.problem?.contains("Действие не выполнялось") == true)
+        await chat.saveForBackground()
+    }
+
+    @MainActor func testStoppingAfterWriteKeepsOnlyConfirmedReceiptInHistory() async throws {
+        let data = try ChatFixture()
+        defer { data.close() }
+        try await data.withModel()
+        let call = ToolCall(id: "first", name: "fact_add", arguments: ["text": "Confirmed"])
+        let pending = ToolCall(id: "pending", name: "fact_add", arguments: ["text": "Pending"])
+        let engine = ScriptedEngine([
+            { _, _ in Reply(text: "", calls: [call, pending]) },
+            { messages, _ in
+                XCTAssertEqual(messages.flatMap(\.calls).map(\.id), [call.id])
+                XCTAssertEqual(messages.compactMap(\.callID), [call.id])
+                XCTAssertFalse(messages.contains { $0.text.contains("Store both entries") })
+                return Reply(text: "Confirmed")
+            }
+        ])
+        let chat = data.session(engine)
+        chat.draft = "Store both entries"
+        chat.send()
+        try await data.wait { chat.approval != nil || !chat.busy }
+        let first = try XCTUnwrap(chat.approval)
+        chat.answer(true)
+        try await data.wait { chat.approval.map { $0.id != first.id } == true || !chat.busy }
+        XCTAssertNotNil(chat.approval)
+        chat.stop()
+        try await data.wait { !chat.busy }
+        await chat.saveForBackground()
+        let reopened = data.session(engine)
+        XCTAssertEqual(reopened.items.last?.activities.compactMap(\.writeState), [.completed, .declined])
+        XCTAssertEqual(reopened.items.last?.toolTurns.compactMap(\.callID), [call.id])
+        reopened.draft = "Which entry was stored?"
+        reopened.send()
+        try await data.wait { !reopened.busy }
+        XCTAssertEqual(reopened.items.last?.text, "Confirmed")
+        XCTAssertEqual(data.hub.facts.map(\.text), ["Confirmed"])
     }
 
     @MainActor func testApprovalRequiredForFactAndRestoredHistoryNeverExecutes() async throws {

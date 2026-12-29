@@ -124,12 +124,15 @@ final class MCPTransportTests: XCTestCase {
         try require(Date().timeIntervalSince(cancelledAt) < 1, "Initialize cancellation must be prompt")
         _ = try await manager.discover(server: "Synthetic")
         let delayedCall = Task { try await manager.call(server: "Synthetic", tool: "delay", arguments: [:]) }
-        try await Task.sleep(for: .milliseconds(150))
+        for _ in 0..<50 {
+            if try await observations(base)["/mcp tools/call"] == 7 { break }
+            try await Task.sleep(for: .milliseconds(20))
+        }
         cancelledAt = Date()
         delayedCall.cancel()
         switch await delayedCall.result {
-        case .failure(let error) where error is CancellationError: break
-        default: throw AssertionFailure("Cancelling a call must cancel the caller")
+        case .failure(let error) where error is MCPHTTP.UnconfirmedResult: break
+        default: throw AssertionFailure("Cancelling a dispatched call must leave the outcome unknown")
         }
         try require(Date().timeIntervalSince(cancelledAt) < 1, "Call cancellation must be prompt")
         try await Task.sleep(for: .milliseconds(150))
@@ -155,6 +158,47 @@ final class MCPTransportTests: XCTestCase {
 
         manager.shutdown()
         try await rejects("выключен") { try await manager.list(server: "Synthetic") }
+    }
+
+    @MainActor func testChatStopsAfterUnconfirmedMCPCall() async throws {
+        try await withServer { base in
+            let data = try ChatFixture()
+            defer { data.close() }
+            try await data.withModel()
+            let manager = data.hub.mcp
+            try manager.update(id: nil, name: "Warehouse", address: base.appending(path: "inventory").absoluteString, token: nil)
+            manager.setEnabled(true, id: manager.servers[0].id)
+            let engine = ScriptedEngine([
+                { _, tools in
+                    let tool = try XCTUnwrap(tools.first { $0.name.hasSuffix("check_stock") })
+                    return Reply(text: "", calls: [.init(name: tool.name, arguments: ["sku": "UNCERTAIN"])])
+                },
+                { messages, _ in
+                    XCTAssertTrue(messages.compactMap(\.callID).isEmpty)
+                    XCTAssertTrue(messages.flatMap(\.calls).isEmpty)
+                    XCTAssertTrue(messages.contains { $0.text.contains(ToolActivity.unknownResult) })
+                    return Reply(text: "Unknown")
+                }
+            ])
+            let chat = data.session(engine)
+            chat.draft = "Проверь через MCP Warehouse"
+            chat.send()
+            try await data.wait { chat.approval != nil || !chat.busy }
+            XCTAssertNotNil(chat.approval)
+            chat.answer(true)
+            try await data.wait { !chat.busy }
+            await chat.saveForBackground()
+            let reopened = data.session(engine)
+            XCTAssertEqual(reopened.items.last?.activities.last?.writeState, .unknown)
+            XCTAssertEqual(reopened.items.last?.problem, ToolActivity.unknownResult)
+            XCTAssertTrue(reopened.items.last?.toolTurns.isEmpty == true)
+            reopened.draft = "Что получилось?"
+            reopened.send()
+            try await data.wait { !reopened.busy }
+            XCTAssertEqual(reopened.items.last?.text, "Unknown")
+            let seen = try await self.observations(base)
+            XCTAssertEqual(seen["/inventory tools/call"], 1)
+        }
     }
 
     @MainActor

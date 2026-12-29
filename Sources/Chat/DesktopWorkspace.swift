@@ -104,9 +104,13 @@ final class DesktopWorkspace: ObservableObject {
               (try? directory.resourceValues(forKeys: [.isHiddenKey]).isHidden) != true else { return nil }
         if let data = try? Data(contentsOf: directory.appending(path: "Title.plist")),
            let heading = try? PropertyListDecoder().decode(Conversation.self, from: data), heading.id == id { return heading }
-        let index = directory.appending(path: "Index.plist")
-        guard let modified = try? index.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate else { return nil }
-        return Conversation(id: id, title: "Сохранённый чат", modified: modified)
+        for file in ["Index.plist", "Index.backup.plist"] {
+            let index = directory.appending(path: file)
+            if let modified = try? index.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate {
+                return Conversation(id: id, title: "Сохранённый чат", modified: modified)
+            }
+        }
+        return nil
     }
 
     private func persist(_ row: Conversation) {
@@ -150,7 +154,8 @@ final class DesktopWorkspace: ObservableObject {
     }
 
     private var automaticTitle: String {
-        let first = chat.items.first { $0.user && $0.removed != true } ?? chat.items.first { $0.removed != true }
+        let first = chat.items.first { $0.user && $0.removed != true && $0.unavailable != true }
+            ?? chat.items.first { $0.removed != true && $0.unavailable != true }
         let title = first?.text.split(whereSeparator: \.isWhitespace).joined(separator: " ") ?? ""
         return title.isEmpty ? "Вложение" : String(title.prefix(86))
     }

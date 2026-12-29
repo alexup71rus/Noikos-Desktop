@@ -68,8 +68,10 @@ struct LocalOutput {
         try drain(emit: emit)
     }
 
-    mutating func finish(emit: (String) -> Void) throws -> Reply {
+    mutating func finish(reachedOutputLimit: Bool = false, emit: (String) -> Void) throws -> Reply {
         try append([], emit: emit)
+        // A cut-off reply keeps streamed text and discards buffered protocol data and calls.
+        if reachedOutputLimit { throw LocalEngineError.outputLimitReached }
         if state == .call { throw LocalEngineError.invalidToolCall }
         if leadingToolJSON != nil {
             if Self.isToolJSON(bufferedText, tools: tools, allowUnknownNames: family == .gigachat) {

@@ -186,12 +186,14 @@ final class PortableStorageTests: XCTestCase {
         XCTAssertEqual(fresh.double(forKey: "companion.opacity"), 0.75, accuracy: 0.0001)
     }
 
-    func testCleanOldAttachmentsRemovesExpiredJPEGsAndKeepsHistoryReadable() async throws {
+    @MainActor func testCleanOldAttachmentsRemovesExpiredJPEGsAndKeepsHistoryReadable() async throws {
         let files = FileManager.default
-        let root = files.temporaryDirectory.appending(path: "SuperGemAttach-\(UUID().uuidString)", directoryHint: .isDirectory)
-        let convDir = root.appending(path: "Conversations/\(UUID().uuidString)", directoryHint: .isDirectory)
+        let fixture = try ChatFixture()
+        defer { fixture.close() }
+        let root = fixture.root
+        let folder = "Conversations/\(UUID().uuidString)"
+        let convDir = root.appending(path: folder, directoryHint: .isDirectory)
         try files.createDirectory(at: convDir, withIntermediateDirectories: true)
-        defer { try? files.removeItem(at: root) }
 
         let oldAttachment = Attachment(name: "old.png", text: "Old OCR", jpeg: Data(repeating: 0xAA, count: 400))
         let newAttachment = Attachment(name: "new.png", text: "New OCR", jpeg: Data(repeating: 0xBB, count: 300))
@@ -218,12 +220,18 @@ final class PortableStorageTests: XCTestCase {
         let measured = StorageMaintenance.oldAttachmentsSize(in: root, olderThanDays: 30)
         XCTAssertEqual(measured, 400)
 
-        let reclaimed = StorageMaintenance.cleanOldAttachments(in: root, olderThanDays: 30)
-        XCTAssertEqual(reclaimed, 400)
+        let session = fixture.session(ScriptedEngine([]), history: folder)
+        XCTAssertNotNil(session.items.first?.attachments.first?.jpeg)
+        let cleanup = try await session.cleanOldAttachments(in: root)
+        XCTAssertEqual(cleanup.reclaimed, 400)
+        XCTAssertFalse(cleanup.incomplete)
+        XCTAssertNil(session.items.first?.attachments.first?.jpeg)
+        try await session.changeMessage(try XCTUnwrap(session.items.last), to: "Edited")
         XCTAssertFalse(files.fileExists(atPath: oldJPEG.path))
         XCTAssertEqual(StorageMaintenance.oldAttachmentsSize(in: root, olderThanDays: 30), 0)
 
         let reloaded = try XCTUnwrap(try store.load())
+        XCTAssertEqual(reloaded.items.last?.text, "Edited")
         let reloadedAttachments = reloaded.items[0].attachments
         XCTAssertEqual(reloadedAttachments.count, 2)
         XCTAssertNil(reloadedAttachments[0].jpeg)

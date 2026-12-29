@@ -84,7 +84,10 @@ extension ChatSession {
         self[response: row].status = nil
         let readsPersonalData = mcpCall != nil || binding?.destination != nil ||
             (binding?.privateRead ?? (call.name.hasPrefix("library_") || ["fact_search", "kiwix_search"].contains(call.name)))
-        self[response: row].activities.append(.init(name: title, detail: detail, privateRead: readsPersonalData))
+        let mutates = mcpCall != nil || binding?.destination != nil ||
+            (binding?.mutates ?? ["fact_add", "fact_delete", "fact_update", "mcp_call"].contains(call.name))
+        self[response: row].activities.append(.init(name: title, detail: detail, privateRead: readsPersonalData,
+                                                   writeState: mutates ? .awaitingApproval : nil, callID: call.id))
         var announced = false
         func beganReading() {
             guard voice != nil, let source = VoiceCue(tool: call.name) else { return }
@@ -97,7 +100,6 @@ extension ChatSession {
             }
         }
         do {
-            let mutates = binding?.mutates ?? ["fact_add", "fact_delete", "fact_update", "mcp_call"].contains(call.name)
             let privateRead = remote && readsPersonalData
             let outbound = binding?.network ?? ToolGroup.web.toolNames.contains(call.name)
             let searchProvider = hub.webSearchProvider
@@ -106,8 +108,7 @@ extension ChatSession {
             let voiceRead = voice.map { sources in
                 binding.map { sources.permits($0, runtime: runtime) } ?? sources.permitsRead(call.name)
             } ?? false
-            if mcpCall != nil || binding?.destination != nil || mutates ||
-                ((privateRead || outbound) && !weather && !voiceRead) {
+            if mutates || ((privateRead || outbound) && !weather && !voiceRead) {
                 // No invisible approval prompt while the user is talking. Refuse any
                 // newly introduced action outside the spoken read-only menu.
                 guard voice == nil else { throw SuperGemError("Это действие доступно только в чате.") }
@@ -126,35 +127,46 @@ extension ChatSession {
                 saveChat(changedFrom: row)
                 let approved = await requestApproval(title: title, detail: explanation + detail)
                 try Task.checkCancellation()
+                let keepLookups = items[row].completedWriteIDs.isEmpty && items[row].toolTurns.contains { turn in
+                    turn.calls.contains { ChatReplay.retains($0.name, live: false) }
+                }
+                if approved || keepLookups { self[response: row].interruption = nil }
                 guard approved else { throw ToolApprovalDenied() }
-                self[response: row].interruption = nil
                 if call.name == "web_search", searchProvider != hub.webSearchProvider {
                     throw SuperGemError("Поисковая система изменилась. Подтвердите новый запрос.")
                 }
+            }
+            if mutates {
+                self[response: row].activities[idx].writeState = .executing
+                try await checkpointWrite(row: row, completed: false)
             }
             try Task.checkCancellation()
             let result: String
             guard toolsEnabled else { throw SuperGemError("Инструменты выключены.") }
             if let mcpCall {
-                result = try await hub.executeApproved(mcpCall)
-                try Task.checkCancellation()
-                guard toolsEnabled else { throw SuperGemError("Инструменты выключены.") }
+                let receipt = try await hub.executeApproved(mcpCall)
+                result = toolsEnabled ? receipt ?? Self.hiddenReceipt : Self.hiddenReceipt
             } else if let binding {
                 guard (binding.destination == nil || permission == hub.permissionRevision), runtime.isCurrent(binding) else { throw SuperGemError("Инструмент навыка отключён.") }
                 beganReading()
                 let output = try await binding.invoke(call, hub: hub)
-                try Task.checkCancellation()
-                guard toolsEnabled, (binding.destination == nil || permission == hub.permissionRevision), runtime.isCurrent(binding) else { throw SuperGemError("Инструмент навыка отключён.") }
-                let response = runtime.present(output, via: binding)
-                if let card = response.card {
-                    self[response: row].artifacts.append(card)
-                    self[response: row].recordCard(output.text)
+                // A returned receipt survives cancellation. Re-check permission before presenting it.
+                if !mutates { try Task.checkCancellation() }
+                if toolsEnabled, (binding.destination == nil || permission == hub.permissionRevision), runtime.isCurrent(binding) {
+                    let response = runtime.present(output, via: binding)
+                    if let card = response.card {
+                        self[response: row].artifacts.append(card)
+                        self[response: row].recordCard(output.text)
+                    }
+                    if let source = output.source, !items[row].sources.contains(where: { $0.url == source }) {
+                        self[response: row].sources.append(SearchPage(title: binding.title, url: source))
+                    }
+                    self[response: row].activities[idx].resolvedPlace = output.detail
+                    result = response.text
+                } else {
+                    guard mutates else { throw SuperGemError("Инструмент навыка отключён.") }
+                    result = Self.hiddenReceipt
                 }
-                if let source = output.source, !items[row].sources.contains(where: { $0.url == source }) {
-                    self[response: row].sources.append(SearchPage(title: binding.title, url: source))
-                }
-                self[response: row].activities[idx].resolvedPlace = output.detail
-                result = response.text
             } else if call.name == SkillDraft.creationTool.name {
                 stageSkillDraft(try SkillDraft.proposal(call))
                 result = "Черновик готов. Только пользователь может сохранить его в редакторе."
@@ -205,7 +217,7 @@ extension ChatSession {
                 }
                 let response = try await hub.execute(call, question: items[row - 1].text, allowedReadURLs: allowedReadURLs,
                                                      contextLimit: limit, onRead: beganReading)
-                try Task.checkCancellation()
+                if !mutates { try Task.checkCancellation() }
                 if call.name == "kiwix_search" {
                     let match = try JSONDecoder().decode(KiwixResults.self, from: Data(response.utf8))
                     let evidence = SearchEvidence(provider: "Kiwix", articles: match.results, unavailable: match.unavailable)
@@ -225,11 +237,22 @@ extension ChatSession {
                 }
             }
             self[response: row].activities[idx].result = result
+            if mutates { self[response: row].activities[idx].writeState = .completed }
             return result
         } catch {
+            if mutates {
+                if error is MCPHTTP.UnconfirmedResult {
+                    self[response: row].activities[idx].markUnknown()
+                    throw error
+                }
+                self[response: row].activities[idx].writeState =
+                    error is ToolApprovalDenied || error is CancellationError ? .declined : .failed
+            }
             self[response: row].activities[idx].failed = true
             self[response: row].activities[idx].result = error.localizedDescription
             throw error
         }
     }
+
+    private static var hiddenReceipt: String { "Действие выполнено. Инструмент отключён, подробности скрыты." }
 }

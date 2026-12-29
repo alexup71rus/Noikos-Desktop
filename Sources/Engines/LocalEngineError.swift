@@ -2,7 +2,7 @@ import Foundation
 
 enum LocalEngineError: LocalizedError {
     case load, unsupported, chatTemplate, tokenizer, context, promptTooLong, generation, invalidToolCall, emptyReply, missingProjector, invalidProjector, invalidImage
-    case metalUnavailable, invalidToolArguments(String)
+    case metalUnavailable, invalidToolArguments(String), outputLimitReached
 
     static func unavailableTool(_ name: String, tools: [ToolSpec]) -> Self {
         // Only echo an identifier, never arbitrary generated text in a system message.
@@ -25,6 +25,7 @@ enum LocalEngineError: LocalizedError {
         case .context: "Не удалось выделить память для локального контекста."
         case .promptTooLong: "Последнее сообщение и инструкции не помещаются в контекст модели."
         case .generation: "Локальная модель прервала генерацию из-за ошибки."
+        case .outputLimitReached: "Достигнут лимит длины ответа."
         case .invalidToolCall: "Модель отправила некорректный запрос к инструменту."
         case .invalidToolArguments(let reason): reason
         case .emptyReply: "Модель не вернула текст ответа."

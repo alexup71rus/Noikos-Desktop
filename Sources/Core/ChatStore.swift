@@ -7,6 +7,7 @@ struct ChatSnapshot {
     var memory: ContextMemory
     var usage: Int
     var generating: Bool
+    var recoveryNotice: String?
 
     mutating func changeMessage(_ original: ChatItem, to text: String?) throws -> Range<Int> {
         guard !generating, let row = items.firstIndex(where: { $0.id == original.id }),
@@ -62,10 +63,7 @@ struct ChatSnapshot {
         items[index].status = nil
         items[index].isReasoning = false
         items[index].markInterrupted(.closed)
-        for activity in items[index].activities.indices where items[index].activities[activity].result.isEmpty {
-            items[index].activities[activity].failed = true
-            items[index].activities[activity].result = "Выполнение прервано."
-        }
+        items[index].recoverInterruptedActivities()
         generating = false
     }
 }
@@ -73,17 +71,25 @@ struct ChatSnapshot {
 final class ChatStore: @unchecked Sendable {
     private struct Row: Codable {
         var item: ChatItem
-        let photos: [UUID]
+        var photos: [UUID]
     }
 
     private struct Manifest: Codable {
         var version = 1
         var rows: [UUID]
+        var messageIDs: [UUID]?
         var contextStart: Int
         var currentScope: String
         var memory: ContextMemory
         var usage: Int
         var generating: Bool
+
+        var valid: Bool {
+            !rows.isEmpty && rows.count.isMultiple(of: 2) && Set(rows).count == rows.count &&
+                (messageIDs.map { $0.count == rows.count && Set($0).count == rows.count } ?? true) &&
+                (0...rows.count).contains(contextStart) && contextStart.isMultiple(of: 2) &&
+                (contextStart...rows.count).contains(memory.start) && memory.start.isMultiple(of: 2)
+        }
     }
 
     private let directory: URL
@@ -92,6 +98,9 @@ final class ChatStore: @unchecked Sendable {
     private var manifest: Manifest?
     private var firstUncommittedRow: Int?
     private var loadFailed = false
+    // Keep references to unreadable rows while their neighbours are edited. The
+    // original files may become readable again and must not be overwritten.
+    private var damagedRows: [UUID: UUID] = [:]
 
     init(directory: URL = DesktopPaths.root.appending(path: "ChatHistory", directoryHint: .isDirectory)) {
         self.directory = directory
@@ -100,53 +109,8 @@ final class ChatStore: @unchecked Sendable {
     func load() throws -> ChatSnapshot? {
         try queue.sync {
             do {
-                let decoder = PropertyListDecoder()
-                let data: Data
-                do {
-                    data = try Data(contentsOf: indexURL)
-                } catch let error as CocoaError where error.code == .fileReadNoSuchFile {
-                    pruneOrphans(rows: [], photos: [])
-                    return nil
-                }
-                let index = try decoder.decode(Manifest.self, from: data)
-                guard index.version == 1, index.rows.count.isMultiple(of: 2),
-                      index.contextStart >= 0, index.contextStart <= index.rows.count,
-                      index.contextStart.isMultiple(of: 2),
-                      (index.contextStart...index.rows.count).contains(index.memory.start),
-                      index.memory.start.isMultiple(of: 2) else {
-                    throw SuperGemError("История чата сохранена в неподдерживаемом формате.")
-                }
-                var retainedPhotos = Set<UUID>()
-                let rows = try index.rows.enumerated().map { position, row in
-                    let data = try Data(contentsOf: rowURL(row), options: .mappedIfSafe)
-                    var stored = try decoder.decode(Row.self, from: data)
-                    guard stored.item.user == position.isMultiple(of: 2) else {
-                        throw SuperGemError("Повреждена запись истории чата.")
-                    }
-                    let photos = Set(stored.photos)
-                    for attachmentIndex in stored.item.attachments.indices {
-                        let id = stored.item.attachments[attachmentIndex].id
-                        if photos.contains(id) {
-                            let url = photoURL(id)
-                            if FileManager.default.fileExists(atPath: url.path) {
-                                stored.item.attachments[attachmentIndex].jpeg = try Data(contentsOf: url,
-                                                                                         options: .alwaysMapped)
-                            }
-                        }
-                    }
-                    retainedPhotos.formUnion(photos)
-                    return stored.item
-                }
-                manifest = index
-                pruneOrphans(rows: Set(index.rows), photos: retainedPhotos)
-                var result = ChatSnapshot(items: rows, contextStart: index.contextStart,
-                                          currentScope: index.currentScope, memory: index.memory,
-                                          usage: index.usage, generating: index.generating)
-                result.markInterrupted()
-                if index.generating, !result.generating, let last = rows.indices.last {
-                    firstUncommittedRow = min(last, firstUncommittedRow ?? last)
-                }
-                return result
+                loadFailed = false
+                return try restore()
             } catch {
                 loadFailed = true
                 throw error
@@ -154,15 +118,143 @@ final class ChatStore: @unchecked Sendable {
         }
     }
 
+    // Only absence is recoverable here. An I/O error must never cause a
+    // temporarily unreadable file to be replaced or classified as an orphan.
+    private func read(_ url: URL, options: Data.ReadingOptions = .mappedIfSafe) throws -> Data? {
+        do { return try Data(contentsOf: url, options: options) }
+        catch let error as CocoaError where error.code == .fileReadNoSuchFile { return nil }
+    }
+
+    private func decodeIndex(_ data: Data?) throws -> Manifest? {
+        guard let data else { return nil }
+        struct Header: Decodable { let version: Int }
+        let decoder = PropertyListDecoder()
+        if let header = try? decoder.decode(Header.self, from: data), header.version != 1 {
+            throw SuperGemError("История чата сохранена в неподдерживаемом формате.")
+        }
+        guard let index = try? decoder.decode(Manifest.self, from: data), index.valid else { return nil }
+        return index
+    }
+
+    // When only the order survived, display the transcript without sending
+    // anything from an unknown provider scope into a new request.
+    private func isolatedIndex(_ data: Data?) -> Manifest? {
+        struct Order: Decodable {
+            let version: Int
+            let rows: [UUID]
+            let messageIDs: [UUID]?
+            let generating: Bool?
+        }
+        guard let data, let order = try? PropertyListDecoder().decode(Order.self, from: data),
+              order.version == 1 else { return nil }
+        let end = order.rows.count
+        let index = Manifest(rows: order.rows, messageIDs: order.messageIDs, contextStart: end, currentScope: "",
+                             memory: ContextMemory(start: end), usage: 0, generating: order.generating ?? true)
+        return index.valid ? index : nil
+    }
+
+    private func restore() throws -> ChatSnapshot? {
+        let primary = try read(indexURL)
+        let latest = try decodeIndex(primary)
+        let backup = latest == nil ? try read(backupURL) : try? read(backupURL)
+        let validated = try latest ?? decodeIndex(backup)
+        guard let index = validated ?? isolatedIndex(primary) ?? isolatedIndex(backup) else {
+            if primary == nil, backup == nil {
+                do {
+                    let files = try FileManager.default.contentsOfDirectory(atPath: directory.path)
+                    if files.allSatisfy({ $0 == "Title.plist" }) { return nil }
+                } catch let error as CocoaError where error.code == .fileReadNoSuchFile { return nil }
+            }
+            throw SuperGemError("Не удалось прочитать индекс переписки.")
+        }
+
+        let decoder = PropertyListDecoder()
+        var seen = Set<UUID>()
+        var photos = Set<UUID>()
+        var missingPhoto = false
+        var damaged: [UUID: UUID] = [:]
+        let items = try index.rows.enumerated().map { position, id -> ChatItem in
+            let user = position.isMultiple(of: 2)
+            let expected = index.messageIDs?[position]
+            guard let data = try read(rowURL(id)), var row = try? decoder.decode(Row.self, from: data),
+                  row.item.user == user, expected == nil || row.item.id == expected,
+                  seen.insert(row.item.id).inserted else {
+                // Leaving the slot in place prevents pairing unrelated questions and replies.
+                let message = expected ?? UUID()
+                damaged[message] = id
+                return ChatItem(id: message, user: user, unavailable: true)
+            }
+            let ids = Set(row.photos)
+            photos.formUnion(ids)
+            for i in row.item.attachments.indices {
+                let photo = row.item.attachments[i].id
+                guard ids.contains(photo) else { continue }
+                row.item.attachments[i].jpeg = try? read(photoURL(photo), options: .alwaysMapped)
+                if row.item.attachments[i].jpeg == nil {
+                    row.item.attachments[i].photoUnavailable = true
+                    missingPhoto = true
+                }
+            }
+            return row.item
+        }
+        guard damaged.count < items.count else { throw SuperGemError("Не удалось прочитать сообщения чата.") }
+        manifest = index
+        damagedRows = damaged
+        var result = ChatSnapshot(items: items, contextStart: index.contextStart, currentScope: index.currentScope,
+                                  memory: index.memory, usage: index.usage, generating: index.generating)
+        var notices: [String] = []
+        if validated == nil {
+            notices.append("Сообщения восстановлены. Модель начнёт с нового контекста.")
+        } else if latest == nil {
+            notices.append("Чат восстановлен из резервной копии. Проверьте последние действия перед повтором.")
+        }
+        if !damaged.isEmpty {
+            notices.append("Часть сообщений недоступна.")
+            result.memory = ContextMemory(start: index.contextStart)
+            result.usage = 0
+        }
+        if missingPhoto { notices.append("Некоторые фотографии недоступны.") }
+        result.markInterrupted()
+        if index.generating, let last = items.indices.last {
+            firstUncommittedRow = min(last, firstUncommittedRow ?? last)
+        }
+        if latest == nil {
+            do {
+                // Restore only the index. Keep even damaged row files intact.
+                let data = try encodeIndex(index)
+                try data.write(to: indexURL, options: .atomic)
+                if backup != data { try data.write(to: backupURL, options: .atomic) }
+            } catch { notices.append("Не удалось сохранить восстановленный индекс.") }
+        } else if let primary, backup != primary {
+            do { try primary.write(to: backupURL, options: .atomic) }
+            catch { notices.append("Не удалось сохранить резервный индекс.") }
+        }
+        if notices.isEmpty {
+            pruneOrphans(rows: Set(index.rows), photos: photos)
+        } else {
+            result.recoveryNotice = notices.joined(separator: " ")
+        }
+        return result
+    }
+
+    private func encodeIndex(_ index: Manifest) throws -> Data {
+        guard index.valid else { throw SuperGemError("Нарушена структура истории чата.") }
+        let encoder = PropertyListEncoder()
+        encoder.outputFormat = .binary
+        return try encoder.encode(index)
+    }
+
     func save(_ snapshot: ChatSnapshot, changedFrom row: Int,
               completion: @escaping @Sendable (Result<Void, Error>) -> Void) {
         queue.async { completion(Result { try self.commit(snapshot, changedFrom: row) }) }
     }
 
-    func saveChange(_ snapshot: ChatSnapshot, pair: Range<Int>, previousCount: Int) async throws {
-        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+    // A committed edit must stay visible even when only the mirror failed.
+    func saveChange(_ snapshot: ChatSnapshot, pair: Range<Int>, previousCount: Int,
+                    removedAttachments: Set<UUID>) async throws -> Bool {
+        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Bool, Error>) in
             if snapshot.items.isEmpty {
-                clear { continuation.resume(with: $0) }
+                clear { continuation.resume(with: $0.map { true }) }
                 return
             }
             queue.async {
@@ -174,10 +266,20 @@ final class ChatStore: @unchecked Sendable {
                     let tail = clean ? previousCount - pair.upperBound : 0
                     let first = min(pair.lowerBound, self.firstUncommittedRow ?? pair.lowerBound,
                                     self.manifest?.rows.count ?? 0)
-                    try self.write(snapshot, from: first, keepingLast: tail)
-                    self.firstUncommittedRow = nil
-                    let photos = snapshot.items.flatMap(\.attachments).compactMap { $0.jpeg == nil ? nil : $0.id }
-                    self.pruneOrphans(rows: Set(self.manifest?.rows ?? []), photos: Set(photos))
+                    let mirrored = try self.write(snapshot, from: first, keepingLast: tail, editing: true)
+                    self.firstUncommittedRow = mirrored ? nil : snapshot.items.count
+                    // Only remove files belonging to the deleted message. A
+                    // different unreadable row may still own other attachments.
+                    if !removedAttachments.isEmpty {
+                        let retained = snapshot.items.flatMap(\.attachments).map(\.id)
+                        for id in removedAttachments.subtracting(retained) {
+                            let url = self.photoURL(id)
+                            if (try? url.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true {
+                                try? FileManager.default.removeItem(at: url)
+                            }
+                        }
+                    }
+                    return mirrored
                 })
             }
         }
@@ -185,9 +287,10 @@ final class ChatStore: @unchecked Sendable {
 
     private func commit(_ snapshot: ChatSnapshot, changedFrom row: Int) throws {
         guard !loadFailed else { throw SuperGemError("Историю чата не удалось открыть.") }
+        guard (0...snapshot.items.count).contains(row) else { throw SuperGemError("Нарушена последовательность сообщений.") }
         let first = min(row, firstUncommittedRow ?? row, manifest?.rows.count ?? 0)
         firstUncommittedRow = first
-        try write(snapshot, from: first)
+        guard try write(snapshot, from: first) else { throw SuperGemError("Не удалось сохранить резервный индекс.") }
         firstUncommittedRow = nil
     }
 
@@ -213,6 +316,7 @@ final class ChatStore: @unchecked Sendable {
                     // Clearing a new chat needs no disk write.
                 }
                 self.manifest = nil
+                self.damagedRows.removeAll()
                 self.firstUncommittedRow = nil
                 self.loadFailed = false
             }
@@ -221,6 +325,7 @@ final class ChatStore: @unchecked Sendable {
     }
 
     private var indexURL: URL { directory.appending(path: "Index.plist") }
+    private var backupURL: URL { directory.appending(path: "Index.backup.plist") }
 
     private func rowURL(_ id: UUID) -> URL {
         directory.appending(path: id.uuidString + ".plist")
@@ -230,17 +335,50 @@ final class ChatStore: @unchecked Sendable {
         directory.appending(path: id.uuidString + ".jpeg")
     }
 
+    // The active session drains pending writes and pauses editing before the
+    // maintenance pass. Inactive histories have no writer.
+    func detachPhotos(_ expired: Set<UUID>) throws -> Set<UUID> {
+        guard let index = try decodeIndex(read(indexURL)) else {
+            throw SuperGemError("Не удалось прочитать индекс переписки.")
+        }
+        let decoder = PropertyListDecoder()
+        let encoder = PropertyListEncoder()
+        encoder.outputFormat = .binary
+        var detached = Set<UUID>()
+        var changes = [(URL, Data)]()
+        for (position, id) in index.rows.enumerated() {
+            let url = rowURL(id)
+            let data = try Data(contentsOf: url)
+            var row = try decoder.decode(Row.self, from: data)
+            guard row.item.user == position.isMultiple(of: 2),
+                  index.messageIDs == nil || index.messageIDs?[position] == row.item.id else {
+                throw SuperGemError("Повреждена запись истории чата.")
+            }
+            let removing = expired.intersection(row.photos)
+            guard !removing.isEmpty else { continue }
+            row.photos.removeAll { removing.contains($0) }
+            changes.append((url, try encoder.encode(row)))
+            detached.formUnion(removing)
+        }
+        // Validate the entire transcript before modifying any row. If a
+        // write fails, the caller leaves every original JPEG on disk.
+        for (url, data) in changes { try data.write(to: url, options: .atomic) }
+        return detached
+    }
+
     private func pruneOrphans(rows: Set<UUID>, photos: Set<UUID>) {
-        let files = (try? FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)) ?? []
+        let files = (try? FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: [.isRegularFileKey])) ?? []
         for file in files {
-            guard let id = UUID(uuidString: file.deletingPathExtension().lastPathComponent) else { continue }
+            guard let id = UUID(uuidString: file.deletingPathExtension().lastPathComponent),
+                  (try? file.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true else { continue }
             if (file.pathExtension == "plist" && !rows.contains(id)) || (file.pathExtension == "jpeg" && !photos.contains(id)) {
                 try? FileManager.default.removeItem(at: file)
             }
         }
     }
 
-    private func write(_ snapshot: ChatSnapshot, from changedRow: Int, keepingLast tail: Int = 0) throws {
+    private func write(_ snapshot: ChatSnapshot, from changedRow: Int, keepingLast tail: Int = 0,
+                       editing: Bool = false) throws -> Bool {
         if !FileManager.default.fileExists(atPath: directory.path) {
             try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         }
@@ -255,12 +393,22 @@ final class ChatStore: @unchecked Sendable {
         let oldRows = manifest?.rows ?? []
         var rows = Array(oldRows.prefix(changedRow))
         var staged: [UUID] = []
+        let data: Data
         do {
             for var item in snapshot.items.dropLast(tail).dropFirst(changedRow) {
+                if item.unavailable == true, let id = damagedRows[item.id] {
+                    rows.append(id)
+                    continue
+                }
                 var photos: [UUID] = []
                 for attachmentIndex in item.attachments.indices {
-                    guard let jpeg = item.attachments[attachmentIndex].jpeg else { continue }
                     let id = item.attachments[attachmentIndex].id
+                    if item.attachments[attachmentIndex].photoUnavailable == true {
+                        photos.append(id)
+                        item.attachments[attachmentIndex].photoUnavailable = nil
+                        continue
+                    }
+                    guard let jpeg = item.attachments[attachmentIndex].jpeg else { continue }
                     let url = photoURL(id)
                     if !FileManager.default.fileExists(atPath: url.path) {
                         try jpeg.write(to: url, options: options)
@@ -274,14 +422,33 @@ final class ChatStore: @unchecked Sendable {
                 rows.append(id)
             }
             rows.append(contentsOf: oldRows.suffix(tail))
-            let index = Manifest(rows: rows, contextStart: snapshot.contextStart, currentScope: snapshot.currentScope,
+            let index = Manifest(rows: rows, messageIDs: snapshot.items.map(\.id),
+                                 contextStart: snapshot.contextStart, currentScope: snapshot.currentScope,
                                  memory: snapshot.memory, usage: snapshot.usage, generating: snapshot.generating)
-            try encoder.encode(index).write(to: indexURL, options: options)
+            data = try encodeIndex(index)
+            if editing, try read(backupURL) != nil {
+                // Never fall back to a revision that still contains edited/deleted
+                // messages. Only retire the mirror while a usable primary exists.
+                guard try decodeIndex(read(indexURL)) != nil else {
+                    throw SuperGemError("Не удалось проверить сохранённую историю чата.")
+                }
+                try FileManager.default.removeItem(at: backupURL)
+            }
+            try data.write(to: indexURL, options: options)
             manifest = index
         } catch {
             for id in staged { try? FileManager.default.removeItem(at: rowURL(id)) }
             throw error
         }
-        for id in oldRows.dropLast(tail).dropFirst(changedRow) { try? FileManager.default.removeItem(at: rowURL(id)) }
+        // A regular checkpoint can still have an older readable mirror. Keep its
+        // rows until both copies point to the same committed revision.
+        let mirrored = (try? data.write(to: backupURL, options: options)) != nil
+        guard mirrored || editing else { return false }
+        let retained = Set(rows)
+        for id in oldRows.dropLast(tail).dropFirst(changedRow) where !retained.contains(id) {
+            try? FileManager.default.removeItem(at: rowURL(id))
+        }
+        if !damagedRows.isEmpty { damagedRows = damagedRows.filter { retained.contains($0.value) } }
+        return mirrored
     }
 }

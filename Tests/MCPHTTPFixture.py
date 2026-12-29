@@ -133,7 +133,9 @@ class Handler(BaseHTTPRequestHandler):
             }]}))
         elif method == "tools/call" and self.path == "/inventory":
             params = message["params"]
-            if params.get("name") != "check_stock" or params.get("arguments") != {"sku": "SG42"}:
+            if params.get("arguments") == {"sku": "UNCERTAIN"}:
+                self.send(200, b"unconfirmed")
+            elif params.get("name") != "check_stock" or params.get("arguments") != {"sku": "SG42"}:
                 self.send_json(response({"isError": True, "content": [{"type": "text", "text": "Unknown item."}]}))
             else:
                 self.send_json(response({"content": [{"type": "text", "text": "SG42: 37 шт."}]}))

@@ -49,6 +49,7 @@ final class ModelCatalog: ObservableObject {
     }
     private let defaultDirectory: URL
     private var staging: ModelDownloadStaging
+    private let downloadConfiguration: URLSessionConfiguration
     var usingDefaultModels: Bool { directory.path == defaultDirectory.path }
     var usingDefaultAdapters: Bool { adapterDirectory.path == ModelStudioAdapter.directory.path }
     var changingFoldersAllowed: Bool { downloading == nil && importingFilename == nil && !importingAdapter }
@@ -84,9 +85,10 @@ final class ModelCatalog: ObservableObject {
     }
 
     init(defaults: UserDefaults = .standard, directory: URL = ModelFile.directory,
-         credential: ProviderCredential = .keychain) {
+         credential: ProviderCredential = .keychain, downloadConfiguration: URLSessionConfiguration = .ephemeral) {
         self.defaults = defaults
         defaultDirectory = directory
+        self.downloadConfiguration = downloadConfiguration
         let active = ModelFolders.saved(.models, in: defaults) ?? directory
         self.directory = active
         adapterDirectory = ModelFolders.saved(.adapters, in: defaults) ?? ModelStudioAdapter.directory
@@ -285,7 +287,7 @@ final class ModelCatalog: ObservableObject {
     func missingProjector(for model: ModelFile) -> ModelFile? {
         guard let installed = downloaded.first(where: { $0.id == model.id }),
               downloading?.id != model.id, !paused.contains(where: { $0.id == model.id }) else { return nil }
-        let bundle = installed.projector == nil ? model : installed
+        let bundle = installed.projector == nil ? model : installed.refreshingPaths(from: model)
         return bundle.projector != nil && bundle.projectorURL(in: directory) == nil ? bundle : nil
     }
 
@@ -427,13 +429,14 @@ final class ModelCatalog: ObservableObject {
         }
         let incumbent = downloaded.first { $0.id == choice.id }
         let bundle = incumbent?.projector == nil && choice.projector != nil ? choice : incumbent ?? choice
-        let model = paused.first(where: { $0.id == choice.id })?.model
+        let base = paused.first(where: { $0.id == choice.id })?.model
             ?? ModelFile.knownModels.first { $0.id == choice.id }
             ?? bundle
-        let missing = model.assets.filter { !$0.isInstalled(in: directory) }
+        let original = base.refreshingPaths(from: choice)
+        let missing = original.assets.filter { !$0.isInstalled(in: directory) }
         guard !missing.isEmpty else {
-            if incumbent != model { finishInstallation(model) }
-            updatePaused(model)
+            if incumbent != original { finishInstallation(original) }
+            updatePaused(original)
             return
         }
         guard missing.allSatisfy({ !FileManager.default.fileExists(atPath: $0.localURL(in: directory).path) }) else {
@@ -442,10 +445,11 @@ final class ModelCatalog: ObservableObject {
         }
         let id = UUID()
         transferID = id
-        downloading = model
+        downloading = original
         progress = 0
         error = nil
         transfer = Task { [self] in
+            var model = original
             var verified: [(ModelAsset, URL)] = []
             var committing = false
             defer {
@@ -481,8 +485,8 @@ final class ModelCatalog: ObservableObject {
                     let part = transferPart
                     let partial = staging.partialURL(for: model, sha256: asset.sha256)
                     progress = Double(alreadySaved + offsets[index]) / Double(size)
-                    try await AssetTransfer.fetch(from: asset.downloadURL, size: asset.size, to: partial,
-                                                  offset: offsets[index]) { [weak self] bytes in
+                    try await staging.fetch(asset, for: &model, offset: offsets[index],
+                                            configuration: downloadConfiguration) { [weak self] bytes in
                         let fraction = Double(alreadySaved + bytes) / Double(size)
                         Task { @MainActor in
                             guard let self, self.transferID == id, self.transferPart == part, !self.isVerifying else { return }

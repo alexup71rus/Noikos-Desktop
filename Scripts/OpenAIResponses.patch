@@ -1,0 +1,7 @@
+--- OpenAIResponses.swift
++++ OpenAIResponses.swift
+@@ -235,3 +235,3 @@
+             let reason = (response["incomplete_details"] as? Object)?["reason"] as? String
+-            if reason == "max_output_tokens" { throw SuperGemError("OpenAI достиг лимита токенов ответа.") }
++            if reason == "max_output_tokens" { throw LocalEngineError.outputLimitReached }
+             throw SuperGemError("OpenAI вернул неполный ответ.")

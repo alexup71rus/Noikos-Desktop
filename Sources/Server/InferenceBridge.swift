@@ -1,5 +1,6 @@
 import CoreFoundation
 import Foundation
+import os
 
 /// Adapts the selected local model to Chat Completions. Tool definitions go
 /// to the model as prompt data, and generated calls go back to the client.
@@ -125,12 +126,16 @@ struct InferenceBridge {
     func complete(_ request: ChatRequest) async throws -> Data {
         let response = Completion(modelID: modelID)
         let usage = Usage()
-        let reply = try await generate(request, usage: usage, onText: { _ in }, onReasoning: { _ in })
+        let partial = OSAllocatedUnfairLock(initialState: (text: "", reasoning: ""))
+        let generation = try await generate(request, usage: usage,
+                                            onText: { part in partial.withLock { $0.text += part } },
+                                            onReasoning: { part in partial.withLock { $0.reasoning += part } })
+        let reply = generation.reply ?? partial.withLock { Reply(text: $0.text, reasoning: $0.reasoning) }
         let calls = try Self.calls(reply.calls)
         var message: Object = ["role": "assistant", "content": reply.text.isEmpty ? NSNull() as Any : reply.text]
         if !reply.reasoning.isEmpty { message["reasoning_content"] = reply.reasoning }
         if !calls.isEmpty { message["tool_calls"] = calls }
-        let choice: Object = ["index": 0, "message": message, "finish_reason": calls.isEmpty ? "stop" : "tool_calls"]
+        let choice: Object = ["index": 0, "message": message, "finish_reason": generation.finishReason]
         var result = response.envelope(object: "chat.completion", choices: [choice])
         if let counts = usage.counts { result["usage"] = counts }
         return try Self.encode(result)
@@ -143,15 +148,16 @@ struct InferenceBridge {
             let usage = Usage()
             let task = Task {
                 do {
-                    let reply = try await generate(request, usage: usage,
-                                                   onText: { output.emit($0, key: "content") },
-                                                   onReasoning: { output.emit($0, key: "reasoning_content") })
-                    let calls = try Self.calls(reply.calls).enumerated().map { index, call in
+                    let generation = try await generate(request, usage: usage,
+                                                        onText: { output.emit($0, key: "content") },
+                                                        onReasoning: { output.emit($0, key: "reasoning_content") })
+                    let calls = try Self.calls(generation.reply?.calls ?? []).enumerated().map { index, call in
                         var delta = call
                         delta["index"] = index
                         return delta
                     }
-                    try output.finish(reply: reply, calls: calls, counts: request.includeUsage ? usage.counts : nil)
+                    try output.finish(reply: generation.reply, calls: calls, reason: generation.finishReason,
+                                      counts: request.includeUsage ? usage.counts : nil)
                     continuation.finish()
                 } catch {
                     continuation.finish(throwing: error)
@@ -161,8 +167,24 @@ struct InferenceBridge {
         }
     }
 
+    private enum GenerationResult {
+        case completed(Reply), outputLimit
+
+        var reply: Reply? {
+            if case .completed(let reply) = self { return reply }
+            return nil
+        }
+
+        var finishReason: String {
+            switch self {
+            case .completed(let reply): reply.calls.isEmpty ? "stop" : "tool_calls"
+            case .outputLimit: "length"
+            }
+        }
+    }
+
     private func generate(_ request: ChatRequest, usage: Usage, onText: @escaping @Sendable (String) -> Void,
-                          onReasoning: @escaping @Sendable (String) -> Void) async throws -> Reply {
+                          onReasoning: @escaping @Sendable (String) -> Void) async throws -> GenerationResult {
         // Construct fresh callbacks. The server produces data for the caller
         // without forwarding any events to a chat or restoring conversation state.
         let runtime = LocalOptions(contextLimit: contextLimit, temperature: request.temperature ?? options.temperature,
@@ -171,11 +193,14 @@ struct InferenceBridge {
                                    adapter: options.adapter, compute: options.compute)
         do {
             try Task.checkCancellation()
-            return try await engine.generate(file: model.localURL, family: model.family, messages: request.messages,
-                                             tools: request.tools, thinking: request.thinking, forceTool: request.forceTool,
-                                             options: runtime, onText: onText)
+            let reply = try await engine.generate(file: model.localURL, family: model.family, messages: request.messages,
+                                                  tools: request.tools, thinking: request.thinking, forceTool: request.forceTool,
+                                                  options: runtime, onText: onText)
+            return .completed(reply)
         } catch is CancellationError {
             throw CancellationError()
+        } catch LocalEngineError.outputLimitReached {
+            return .outputLimit
         } catch LocalEngineError.promptTooLong {
             throw Failure.context
         } catch LocalEngineError.invalidImage {
@@ -394,16 +419,18 @@ private final class StreamOutput: @unchecked Sendable {
         } catch { continuation.finish(throwing: error) }
     }
 
-    func finish(reply: Reply, calls: [InferenceBridge.Object], counts: [String: Int]?) throws {
+    func finish(reply: Reply?, calls: [InferenceBridge.Object], reason: String, counts: [String: Int]?) throws {
         try lock.withLock {
-            if !streamedFields.contains("reasoning_content"), !reply.reasoning.isEmpty {
-                try delta(["reasoning_content": reply.reasoning])
-            }
-            if !streamedFields.contains("content"), !reply.text.isEmpty {
-                try delta(["content": reply.text])
+            if let reply {
+                if !streamedFields.contains("reasoning_content"), !reply.reasoning.isEmpty {
+                    try delta(["reasoning_content": reply.reasoning])
+                }
+                if !streamedFields.contains("content"), !reply.text.isEmpty {
+                    try delta(["content": reply.text])
+                }
             }
             if !calls.isEmpty { try delta(["tool_calls": calls]) }
-            try delta([:], reason: calls.isEmpty ? "stop" : "tool_calls")
+            try delta([:], reason: reason)
             if let counts {
                 var chunk = response.envelope(object: "chat.completion.chunk", choices: [])
                 chunk["usage"] = counts

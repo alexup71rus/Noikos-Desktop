@@ -35,6 +35,23 @@ enum HuggingFace {
         let siblings: [Entry]
     }
 
+    static func relocatedAsset(_ asset: ModelAsset, configuration: URLSessionConfiguration) async throws -> ModelAsset? {
+        let url = URL(string: "https://huggingface.co/api/models")!.appending(path: asset.repo)
+            .appending(path: "revision/main").appending(queryItems: [.init(name: "blobs", value: "true")])
+        let session = URLSession(configuration: configuration)
+        defer { session.invalidateAndCancel() }
+        let metadata = try await fetch(Metadata.self, from: url, session: session)
+        return matchingAsset(for: asset, among: metadata.siblings, repository: asset.repo, excluding: asset.file)
+    }
+
+    private static func matchingAsset(for asset: ModelAsset, among entries: [Metadata.Entry], repository: String,
+                                      excluding path: String? = nil) -> ModelAsset? {
+        entries.lazy.filter { $0.rfilename != path }.compactMap { entry -> ModelAsset? in
+            guard let lfs = entry.lfs, lfs.isValid else { return nil }
+            return ModelAsset(repo: repository, file: entry.rfilename, size: lfs.size, sha256: lfs.sha256.lowercased())
+        }.first(where: asset.matches)
+    }
+
     static func search(_ query: String, session: URLSession = .shared) async throws -> [String] {
         let url = URL(string: "https://huggingface.co/api/models")!.appending(queryItems: [
             .init(name: "search", value: query), .init(name: "filter", value: "gguf"),
@@ -72,8 +89,16 @@ enum HuggingFace {
         return candidates.compactMap { entry -> ModelFile? in
             let name = entry.rfilename.lowercased()
             guard !name.contains("mmproj"), let lfs = entry.lfs, seen.insert(lfs.sha256.lowercased()).inserted else { return nil }
-            if let known = ModelFile.knownModels.first(where: { $0.sha256 == lfs.sha256.lowercased() }) {
-                return known.isLiteRT ? nil : known
+            if var known = ModelFile.knownModels.first(where: { $0.sha256 == lfs.sha256.lowercased() }) {
+                guard !known.isLiteRT else { return nil }
+                if let weight = matchingAsset(for: known.weight, among: candidates, repository: repository) {
+                    known = known.refreshingPath(from: weight)
+                    if let projector = known.projection,
+                       let moved = matchingAsset(for: projector, among: metadata.siblings, repository: repository) {
+                        known = known.refreshingPath(from: moved)
+                    }
+                }
+                return known
             }
             let title = String((entry.rfilename as NSString).lastPathComponent.dropLast(5))
             let family = RecommendedModels.current.suggestedFamily(for: repository + "/" + name)
@@ -105,11 +130,16 @@ enum HuggingFace {
     }
 }
 
-private enum TransferError: LocalizedError {
+enum TransferError: LocalizedError {
     case http(Int)
     case badRange
     case incomplete
     case rangeIgnored
+
+    var isMissingFile: Bool {
+        if case .http(let code) = self { return code == 404 || code == 410 }
+        return false
+    }
 
     var canRetry: Bool {
         switch self {

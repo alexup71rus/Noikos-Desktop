@@ -26,7 +26,52 @@ private actor LateChatEngine: ChatInference {
     }
 }
 
+actor OutputLimitEngine: ChatInference {
+    func unload() {}
+
+    func generate(file: URL, family: ModelFamily, messages: [Turn], tools: [ToolSpec], thinking: Bool,
+                  forceTool: Bool, options: LocalOptions, onText: @escaping @Sendable (String) -> Void) async throws -> Reply {
+        if options.contextUse == .decision { return Reply(text: "LOOK") }
+        onText("Начало ")
+        onText("ответа")
+        throw LocalEngineError.outputLimitReached
+    }
+}
+
 final class ChatRegressionTests: XCTestCase {
+    @MainActor func testCutOffReplyIsSavedAndAvailableForFollowUpWithoutAnotherGeneration() async throws {
+        let fixture = try ChatFixture()
+        defer { fixture.close() }
+        try await fixture.withModel()
+        let engine = OutputLimitEngine()
+        let session = fixture.session(engine)
+        session.draft = "Расскажи историю"
+        session.send()
+        try await fixture.wait { !session.busy }
+        XCTAssertEqual(session.items.last?.text, "Начало ответа")
+        XCTAssertEqual(session.items.last?.problem, LocalEngineError.outputLimitReached.localizedDescription)
+        await session.saveForBackground()
+
+        let reopened = fixture.session(engine)
+        XCTAssertEqual(reopened.items.last?.interruption, .outputLimit)
+        let turns = reopened.memory.historicalTurns(reopened.items, vision: false, includingLatest: true)
+        XCTAssertEqual(turns.map { $0.1.role }, ["user", "assistant"])
+        XCTAssertTrue(turns.last?.1.text.contains("Начало ответа") == true)
+        XCTAssertTrue(turns.flatMap { $0.1.calls }.isEmpty)
+    }
+
+    func testTruncatedRecapFallsBackToTheBoundedTranscript() async throws {
+        let memory = ContextMemory()
+        let history = [(0, Turn(role: "user", text: "Remember the blue notebook")),
+                       (1, Turn(role: "assistant", text: "OK"))]
+        let fallback = try await memory.compressed(history: history, limit: 8192)
+        let result = try await memory.compressed(history: history, limit: 8192) { _ in
+            throw LocalEngineError.outputLimitReached
+        }
+        XCTAssertFalse(result.summary.isEmpty)
+        XCTAssertEqual(result, fallback)
+    }
+
     @MainActor func testSwitchPreservesToolSelectionBeforeTypingAndDropsAnUnavailableSource() async throws {
         let fixture = try ChatFixture()
         defer { fixture.close() }
