@@ -88,6 +88,9 @@ final class ApplicationController: NSObject, NSApplicationDelegate, ObservableOb
             try FileManager.default.createDirectory(at: DesktopPaths.root, withIntermediateDirectories: true,
                                                     attributes: [.posixPermissions: 0o700])
         } catch { NSApp.presentError(error) }
+        Task.detached(priority: .background) {
+            _ = StorageMaintenance.cleanOrphanedTemporaryFiles()
+        }
         NSApp.mainMenu = makeMenu()
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
         if let button = statusItem.button {
@@ -532,6 +535,7 @@ final class ApplicationController: NSObject, NSApplicationDelegate, ObservableOb
             await workspace.engine.shutdown()
             await voices.stopSynthesis()
             await workspace.chat.saveForBackground()
+            _ = try? PortableSettings.export(from: .standard, to: DesktopPaths.root)
             sender.reply(toApplicationShouldTerminate: true)
         }
         return .terminateLater

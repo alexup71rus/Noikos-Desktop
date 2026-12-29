@@ -52,7 +52,8 @@ struct DesktopPreferences: View {
                 }
                 Group {
                     switch app.preferences {
-                    case .general: GeneralPreferences(settings: app.generalSettings, chat: workspace.chat)
+                    case .general: GeneralPreferences(settings: app.generalSettings, chat: workspace.chat,
+                                                      models: workspace.models, kiwix: workspace.hub.kiwix)
                     case .models:
                         DesktopModelsSettings(catalog: workspace.models, source: $app.modelSource,
                             selection: ChatModelSelection(chat: workspace.chat, pending: $modelChange) {

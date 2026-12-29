@@ -1,14 +1,77 @@
 import Foundation
 
 enum DesktopPaths {
-    static let root: URL = {
+    static let configuredRootKey = "storage.dataDirectory"
+    static let environmentKey = "SUPERGEM_DATA_DIR"
+    static let portableFolderName = "SuperGemData"
+
+    static var defaultRoot: URL {
         #if DEBUG
         let name = "SuperGem Desktop Debug"
         #else
         let name = "SuperGem Desktop"
         #endif
         return URL.applicationSupportDirectory.appendingPathComponent(name, isDirectory: true)
-    }()
+    }
+
+    static let root: URL = resolveRoot(
+        environment: ProcessInfo.processInfo.environment,
+        bundleURL: Bundle.main.bundleURL,
+        defaults: .standard,
+        defaultRoot: defaultRoot
+    )
+
+    static var sileroRoot: URL {
+        root.appending(path: "Silero", directoryHint: .isDirectory)
+    }
+
+    static var isPortableOverride: Bool {
+        portableOverrideRoot(environment: ProcessInfo.processInfo.environment, bundleURL: Bundle.main.bundleURL) != nil
+    }
+
+    static var isCustomRoot: Bool {
+        root.standardizedFileURL.path != defaultRoot.standardizedFileURL.path
+    }
+
+    static func configuredRoot(defaults: UserDefaults = .standard) -> URL? {
+        guard let path = defaults.string(forKey: configuredRootKey), path.hasPrefix("/"), path != "/" else { return nil }
+        return URL(fileURLWithPath: path, isDirectory: true)
+    }
+
+    static func setConfiguredRoot(_ url: URL?, defaults: UserDefaults = .standard) throws {
+        guard let url else {
+            defaults.removeObject(forKey: configuredRootKey)
+            return
+        }
+        let validated = try ModelFolders.validate(url)
+        defaults.set(validated.path, forKey: configuredRootKey)
+    }
+
+    static func portableOverrideRoot(environment: [String: String], bundleURL: URL) -> URL? {
+        if let raw = environment[environmentKey]?.trimmingCharacters(in: .whitespacesAndNewlines),
+           raw.hasPrefix("/"), raw != "/", !raw.contains("\0") {
+            return URL(fileURLWithPath: raw, isDirectory: true).standardizedFileURL
+        }
+        if bundleURL.pathExtension == "app" {
+            let adjacent = bundleURL.deletingLastPathComponent()
+                .appendingPathComponent(portableFolderName, isDirectory: true)
+            if ModelDownloadStaging.isDirectory(adjacent) {
+                return adjacent.resolvingSymlinksInPath().standardizedFileURL
+            }
+        }
+        return nil
+    }
+
+    static func resolveRoot(environment: [String: String], bundleURL: URL,
+                            defaults: UserDefaults, defaultRoot: URL) -> URL {
+        if let portable = portableOverrideRoot(environment: environment, bundleURL: bundleURL) {
+            return portable
+        }
+        if let saved = configuredRoot(defaults: defaults), ModelFolders.accessible(saved) {
+            return saved.resolvingSymlinksInPath().standardizedFileURL
+        }
+        return defaultRoot
+    }
 }
 
 struct DesktopCompute: Sendable {

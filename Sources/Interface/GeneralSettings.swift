@@ -95,6 +95,8 @@ final class GeneralSettings: ObservableObject {
 struct GeneralPreferences: View {
     @ObservedObject var settings: GeneralSettings
     @ObservedObject var chat: ChatSession
+    var models: ModelCatalog? = nil
+    var kiwix: KiwixStore? = nil
 
     var body: some View {
         Form {
@@ -113,6 +115,7 @@ struct GeneralPreferences: View {
                         .font(.callout).foregroundStyle(Color.errorText)
                 }
             }
+            StoragePreferencesSection(models: models, kiwix: kiwix)
             RolePreferences(roles: chat.roles, chat: chat)
         }
         .formStyle(.grouped)
@@ -140,6 +143,195 @@ struct GeneralPreferences: View {
                 .accessibilityIdentifier("LaunchAtLogin")
         case .some:
             LabeledContent("Запускать при входе", value: "Недоступно")
+        }
+    }
+}
+
+private struct StoragePreferencesSection: View {
+    var models: ModelCatalog?
+    var kiwix: KiwixStore?
+    @State private var filePanel = FilePanelHost()
+    @State private var editing = false
+    @State private var path = ""
+    @State private var problem: String?
+    @State private var configured = DesktopPaths.configuredRoot()
+    @State private var needsRestart = false
+    @State private var storageExpanded = false
+    @State private var summary: StorageMaintenance.Summary?
+    @State private var scanning = false
+    @State private var statusMessage: String?
+
+    private var activeRoot: URL { DesktopPaths.root }
+    private var displayedRoot: URL { DesktopPaths.isPortableOverride ? activeRoot : (configured ?? DesktopPaths.defaultRoot) }
+
+    var body: some View {
+        Section {
+            HStack {
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(DesktopPaths.isPortableOverride ? "Папка данных (портативный режим)" : "Папка данных")
+                    Text(displayedRoot.path)
+                        .lineLimit(1).truncationMode(.middle)
+                        .font(.caption).foregroundStyle(.secondary)
+                        .textSelection(.enabled).help(displayedRoot.path)
+                    if needsRestart {
+                        Text("Новый путь начнёт действовать после перезапуска SuperGem.")
+                            .font(.caption).foregroundStyle(Color.warningText)
+                    }
+                }
+                Spacer(minLength: 4)
+                Button { NSWorkspace.shared.open(activeRoot) } label: { Image(systemName: "folder") }
+                    .help("Открыть в Finder").accessibilityLabel("Открыть папку данных в Finder")
+                if !DesktopPaths.isPortableOverride {
+                    Button("Изменить…") {
+                        path = displayedRoot.path
+                        problem = nil
+                        editing = true
+                    }
+                }
+            }
+            DisclosureGroup(isExpanded: $storageExpanded) {
+                VStack(alignment: .leading, spacing: 8) {
+                    if let summary {
+                        ForEach(summary.categories.filter { $0.bytes > 0 }) { item in
+                            HStack {
+                                Text(item.title)
+                                Spacer()
+                                Text(ModelFile.format(item.bytes)).monospacedDigit().foregroundStyle(.secondary)
+                            }.font(.callout)
+                        }
+                        HStack {
+                            Text("Временные и незавершённые")
+                            Spacer()
+                            Text(ModelFile.format(summary.temporaryBytes)).monospacedDigit().foregroundStyle(.secondary)
+                        }.font(.callout)
+                        Divider()
+                        HStack {
+                            Text("Всего").fontWeight(.medium)
+                            Spacer()
+                            Text(ModelFile.format(summary.totalBytes)).monospacedDigit().fontWeight(.medium)
+                        }.font(.callout)
+                    } else if scanning {
+                        HStack(spacing: 8) {
+                            ProgressView().controlSize(.small)
+                            Text("Подсчёт размера…").font(.callout).foregroundStyle(.secondary)
+                        }
+                    }
+                    HStack(spacing: 8) {
+                        Button("Обновить") { refreshUsage() }
+                            .disabled(scanning)
+                        Button("Очистить временные") { cleanTemporary() }
+                            .disabled(scanning)
+                        Spacer()
+                        Button("Сохранить настройки в папку") { exportSettings() }
+                    }.controlSize(.small)
+                    if let statusMessage {
+                        Text(statusMessage).font(.caption).foregroundStyle(.secondary)
+                    }
+                }.padding(.vertical, 6)
+            } label: {
+                Text("Занятое место и очистка")
+            }
+            .onChange(of: storageExpanded) { _, expanded in
+                if expanded && summary == nil { refreshUsage() }
+            }
+        } header: {
+            Text("Данные и переносимость")
+        } footer: {
+            Text("Все чаты, базы Kiwix, голоса, персонажи и переносимый Settings.json хранятся в папке данных. Для портативного запуска с внешнего диска создайте рядом с приложением папку SuperGemData или задайте SUPERGEM_DATA_DIR.")
+        }
+        .sheet(isPresented: $editing) {
+            VStack(alignment: .leading, spacing: 14) {
+                Text("Папка данных SuperGem").font(.headline)
+                Text("Выберите папку для хранения чатов, баз Kiwix, голосов, персонажей и настроек. Существующие файлы автоматически не перемещаются; перенесите их вручную перед перезапуском.")
+                    .fixedSize(horizontal: false, vertical: true)
+                HStack {
+                    TextField("Полный путь к папке", text: $path)
+                        .textFieldStyle(.roundedBorder)
+                        .onChange(of: path) { _, _ in problem = nil }
+                    Button("Обзор…") { browse() }
+                }
+                if let problem { Text(problem).foregroundStyle(Color.errorText).fixedSize(horizontal: false, vertical: true) }
+                HStack {
+                    Button("По умолчанию") { apply(nil) }
+                    Spacer()
+                    Button("Отмена") { editing = false }.keyboardShortcut(.cancelAction)
+                    Button("Применить") {
+                        do { apply(try ModelFolders.parse(path)) }
+                        catch { problem = error.localizedDescription }
+                    }.keyboardShortcut(.defaultAction)
+                }
+            }.padding(20).frame(width: 530)
+            .background(filePanel)
+        }
+    }
+
+    private func browse() {
+        let panel = NSOpenPanel()
+        panel.canChooseDirectories = true
+        panel.canChooseFiles = false
+        panel.canCreateDirectories = true
+        panel.showsHiddenFiles = true
+        panel.prompt = "Выбрать"
+        if let url = try? ModelFolders.parse(path), ModelFolders.accessible(url) { panel.directoryURL = url }
+        filePanel.present(panel) { path = $0.path }
+    }
+
+    private func apply(_ url: URL?) {
+        do {
+            try DesktopPaths.setConfiguredRoot(url)
+            configured = DesktopPaths.configuredRoot()
+            needsRestart = displayedRoot.standardizedFileURL.path != activeRoot.standardizedFileURL.path
+            editing = false
+        } catch { problem = error.localizedDescription }
+    }
+
+    private func refreshUsage() {
+        scanning = true
+        let root = activeRoot
+        let modelsDir = models?.directory ?? ModelFile.directory
+        let adaptersDir = models?.adapterDirectory ?? ModelStudioAdapter.directory
+        Task {
+            let result = await Task.detached(priority: .utility) {
+                StorageMaintenance.scan(dataRoot: root, modelsDirectory: modelsDir, adapterDirectory: adaptersDir)
+            }.value
+            summary = result
+            scanning = false
+        }
+    }
+
+    private func cleanTemporary() {
+        scanning = true
+        let root = activeRoot
+        let modelsDir = models?.directory ?? ModelFile.directory
+        let adaptersDir = models?.adapterDirectory ?? ModelStudioAdapter.directory
+        let canCleanStaging = models?.downloading == nil && models?.paused.isEmpty != false
+        let canCleanKiwix = kiwix?.busy != true
+        Task {
+            let reclaimed = await Task.detached(priority: .utility) {
+                StorageMaintenance.cleanTemporaryData(
+                    dataRoot: root,
+                    modelsDirectory: modelsDir,
+                    cleanModelStaging: canCleanStaging,
+                    cleanKiwixPartial: canCleanKiwix
+                )
+            }.value
+            let updated = await Task.detached(priority: .utility) {
+                StorageMaintenance.scan(dataRoot: root, modelsDirectory: modelsDir, adapterDirectory: adaptersDir)
+            }.value
+            summary = updated
+            statusMessage = reclaimed > 0
+                ? "Освобождено \(ModelFile.format(reclaimed))."
+                : "Лишних временных файлов не найдено."
+            scanning = false
+        }
+    }
+
+    private func exportSettings() {
+        do {
+            let file = try PortableSettings.export(from: .standard, to: activeRoot)
+            statusMessage = "Настройки сохранены в \(file.lastPathComponent)."
+        } catch {
+            statusMessage = "Не удалось сохранить настройки: \(error.localizedDescription)"
         }
     }
 }

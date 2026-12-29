@@ -50,8 +50,7 @@ actor SileroSynthesis {
         }
 
         static var current: Self {
-            let directory = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-                .appending(path: "SuperGem Desktop/Silero/runtime-v1", directoryHint: .isDirectory)
+            let directory = DesktopPaths.sileroRoot.appending(path: "runtime-v1", directoryHint: .isDirectory)
             var script = Bundle.main.url(forResource: "worker", withExtension: "py", subdirectory: "VoiceSilero")
             #if DEBUG
             if Bundle.main.bundleURL.pathExtension != "app" {

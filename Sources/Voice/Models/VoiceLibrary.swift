@@ -165,6 +165,9 @@ final class VoiceLibrary: ObservableObject {
         let process = Process()
         process.executableURL = URL(fileURLWithPath: "/bin/bash")
         process.arguments = [engineDirectory.deletingLastPathComponent().appending(path: "VoiceSilero/silero-bootstrap.sh").path]
+        var env = ProcessInfo.processInfo.environment
+        env["SUPERGEM_SILERO_DIR"] = DesktopPaths.sileroRoot.path
+        process.environment = env
         process.standardInput = FileHandle.nullDevice
         process.standardOutput = FileHandle.nullDevice
         process.standardError = FileHandle.nullDevice
