@@ -89,6 +89,10 @@ final class ModelMemoryLiveTests: XCTestCase {
                                    maxOutputTokens: 8)
         _ = try await engine.generate(file: file, family: model.family, messages: request.turns, tools: [],
                                       thinking: false, options: options, onText: { _ in })
+        #if DEBUG
+        let projectorHeld = await engine.hasVisionProjector
+        XCTAssertTrue(projectorHeld)
+        #endif
         history.append(Turn(role: "user", text: "Напомни номер рейса."))
         let after = try await ask()
         XCTAssertGreaterThan(after, before)

@@ -502,6 +502,16 @@ final class ScreenViewingTests: XCTestCase {
         XCTAssertTrue(items.allSatisfy { $0.attachments.isEmpty && $0.screenComment != true })
         let saved = String(decoding: try JSONEncoder().encode(items), as: UTF8.self)
         XCTAssertFalse(saved.contains(f.capture.payload.base64EncodedString()) || saved.contains("Private reasoning"))
+
+        await f.workspace.chat.saveForBackground()
+        let folder = f.data.root.appending(path: "conversations").appending(path: f.workspace.tab.id.uuidString)
+        let reopened = try XCTUnwrap(ChatStore(directory: folder).load())
+        XCTAssertEqual(reopened.items.last?.screenCapture?.scope, .display)
+        XCTAssertTrue(reopened.items.allSatisfy { $0.attachments.isEmpty && $0.toolTurns.allSatisfy { $0.images.isEmpty } })
+        for file in try FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil) {
+            XCTAssertNotEqual(file.pathExtension, "jpeg")
+            XCTAssertNil(try Data(contentsOf: file).range(of: f.capture.payload))
+        }
     }
 
     func testNativeLookToolRunsVerificationOnlyForAProposedLook() async throws {

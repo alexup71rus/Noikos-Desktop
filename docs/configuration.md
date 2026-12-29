@@ -27,6 +27,9 @@ make test
 
 ```sh
 swift test --filter PortableStorageTests
+
+# Голосовой просмотр экрана с заданными ответами и тестовыми снимками
+swift test --filter ScreenViewingTests
 ```
 
 Опциональные интеграционные тесты на реальных локальных весах:
@@ -37,9 +40,6 @@ SUPERGEM_TEST_MODELS="$HOME/Library/Application Support/SuperGem Desktop/Models"
 
 # Сравнение нативного вызова инструментов
 SUPERGEM_TEST_TOOL_MODEL="/path/to/model.gguf" swift test --filter ToolInterfaceExperimentTests
-
-# Проверка голосового просмотра экрана на локальной VLM
-SUPERGEM_TEST_SCREEN_MODEL="/path/to/catalog-sha256.gguf" swift test --filter ScreenVoiceModelTests
 
 # Бенчмарк MoE (CPU / GPU / CPU + GPU)
 SUPERGEM_TEST_MOE="/path/to/moe.gguf" SUPERGEM_TEST_MODE="CPU + GPU" swift test --filter MoEBenchmarkTests
