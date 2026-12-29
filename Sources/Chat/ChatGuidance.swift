@@ -25,29 +25,12 @@ struct ChatGuidance: Codable, Equatable, Sendable {
     var hasSkill = false
     var atLimit = false
 
-    // Describe only the actual menu for this step, never saved preferences
-    // or a previous turn. Keep external descriptions out of system instructions.
+    // Keep system guidance minimal and non-redundant: tool schemas themselves
+    // describe available functions. Only add non-obvious routing constraints.
     func instruction(tools: [ToolSpec], prefix: [String] = [Self.base], search: SearchProvider? = nil) -> String {
         let rules = ChatDefaults.current.guidance
         var instructions = prefix
         let names = Set(tools.map(\.name))
-        if !hasSkill && !atLimit {
-            var actions = [String]()
-            for tool in tools {
-                if tool.name == ChatToolCatalog.toolName,
-                   let properties = tool.schema["properties"] as? [String: Any],
-                   let category = properties[ChatToolCatalog.categoryArgument] as? [String: Any],
-                   let categories = category["enum"] as? [String] {
-                    actions += categories.filter { ChatToolCatalog.Category(rawValue: $0) != nil }
-                } else if let title = ChatDefaults.current.activityLabels[tool.name] {
-                    actions.append(tool.name == "web_search" && search == .wikipedia ? SearchProvider.wikipedia.rawValue : title)
-                }
-            }
-            if !actions.isEmpty {
-                instructions.append(DefaultResources.render(rules.capabilities, ["actions": actions.joined(separator: ", ")]))
-            }
-            if names.contains(ChatToolCatalog.toolName) { instructions.append(rules.moreTools) }
-        }
         if let group {
             if tools.count == 1, [.kiwix, .web].contains(group) {
                 instructions.append(DefaultResources.render(rules.forceLookup, ["group": group.rawValue, "tool": tools[0].name]))
@@ -58,10 +41,8 @@ struct ChatGuidance: Codable, Equatable, Sendable {
             let web = names.contains("web_search")
             let offline = tools.contains(where: ToolGroup.kiwix.includes)
             if web {
-                instructions.append(search == .wikipedia ? rules.wikipedia : rules.webSearch)
-                if offline {
-                    instructions.append(rules.offlineOnly)
-                }
+                if search == .wikipedia { instructions.append(rules.wikipedia) }
+                if offline { instructions.append(rules.offlineOnly) }
             } else if offline {
                 instructions.append(rules.noWeb)
             }

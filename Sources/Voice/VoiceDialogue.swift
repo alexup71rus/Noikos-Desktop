@@ -432,8 +432,9 @@ final class VoiceDialogue: ObservableObject {
             // Live has no release event. Bind the display when a phrase is finalized.
             if automatic, let workspace { screenComments.pinForRequest(in: workspace) }
             let control = workspace.flatMap { screenComments.prepareTurn(in: $0, dialogue: self) }
+            let context = screenComments.enabled ? screenComments.context(for: session, spoken: true) : nil
             session.send(spokenText: text, fastVoice: fastReplies, voiceSources: sources, screenControl: control,
-                         screenContext: screenComments.context(for: session, spoken: true))
+                         screenContext: context)
             guard session.busy else {
                 if let error = session.error { fail(error) } else { end() }
                 return

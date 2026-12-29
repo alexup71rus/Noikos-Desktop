@@ -326,7 +326,7 @@ final class DesktopWorkspace: ObservableObject {
 
     func submit() {
         guard !blocked, !chat.busy else { return }
-        chat.send(screenContext: screenComments?.context(for: chat, spoken: false))
+        chat.send()
         focus += 1
     }
 

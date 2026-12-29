@@ -62,30 +62,30 @@ struct ChatToolCatalog {
 
 enum CoreToolSpecs {
     static let webRead = ToolSpec.object("web_read",
-        "Прочитать текст страницы по точной HTTPS-ссылке из текущего сообщения пользователя. Для пересказа, перевода и вопросов по статье.", ["url"])
+        "Прочитать текст страницы по HTTPS-ссылке из сообщения или результатов web_search.", ["url"])
 
     static func webSearch(hasSearchProvider: Bool) -> ToolSpec {
-        let scope = hasSearchProvider ? "Поиск по интернету" : "Поиск по статьям Википедии"
-        return .object("web_search", "\(scope), ссылки и выдержки. Запрос на языке пользователя, названия в оригинале. Если данных мало, уточни запрос.", ["query"])
+        let scope = hasSearchProvider ? "Поиск по интернету" : "Поиск по Википедии"
+        return .object("web_search", "\(scope): ссылки и выдержки по ключевым словам.", ["query"])
     }
 
     static let facts: [ToolSpec] = [
-        .object("fact_search", "Найти личные факты. Пустой запрос покажет все.", optional: ["query"]),
-        .object("fact_add", "Сохранить личный факт.", ["text"]),
-        .object("fact_update", "Изменить факт по ID из поиска.", ["id", "text"]),
-        .object("fact_delete", "Удалить факт по ID из поиска.", ["id"])
+        .object("fact_search", "Найти личные факты в памяти (пустой запрос — все).", optional: ["query"]),
+        .object("fact_add", "Сохранить личный факт по просьбе пользователя.", ["text"]),
+        .object("fact_update", "Обновить факт по ID.", ["id", "text"]),
+        .object("fact_delete", "Удалить факт по ID.", ["id"])
     ]
 
     static let kiwix = ToolSpec.object("kiwix_search",
-        "Офлайн-энциклопедия Kiwix. query — название одной статьи на языке вопроса, section — тема или раздел.",
+        "Поиск в офлайн-энциклопедии Kiwix по названию статьи.",
         ["query"], optional: ["section"])
 
     static let files: [ToolSpec] = [
-        .object("library_list", "Список источников или содержимое папки. Используй path из результата.",
+        .object("library_list", "Список документов или папок.",
                 optional: ["path", "offset"], typed: ["offset": "integer"]),
-        .object("library_read", "Читать документ по path из поиска или списка. Продолжение с next_offset.",
+        .object("library_read", "Прочитать документ по path.",
                 ["path"], optional: ["offset"], typed: ["offset": "integer"]),
-        .object("library_search", "Искать по имени и тексту во всех моих документах или по path. Продолжение с next_cursor.",
+        .object("library_search", "Поиск по имени и тексту документов.",
                 ["query"], optional: ["path", "cursor"])
     ]
 
@@ -241,7 +241,8 @@ final class ToolHub: ObservableObject {
         return tools
     }
 
-    func execute(_ call: ToolCall, question: String? = nil, contextLimit: Int = ContextWindow.fallback,
+    func execute(_ call: ToolCall, question: String? = nil, allowedReadURLs: Set<URL> = [],
+                 contextLimit: Int = ContextWindow.fallback,
                  onRead: () -> Void = {}) async throws -> String {
         guard specs().contains(where: { $0.name == call.name }) else {
             throw SuperGemError("Инструмент недоступен.")
@@ -252,7 +253,19 @@ final class ToolHub: ObservableObject {
         }
         switch call.name {
         case "web_read":
-            let url = try ArticleLinks(question ?? "").resolve(required("url"))
+            let raw = try required("url")
+            let links = ArticleLinks(question ?? "")
+            guard !links.forbidsReading else {
+                throw SuperGemError("Чтение ссылок запрещено в этом сообщении.")
+            }
+            let url: URL
+            if let fromQuestion = try? links.resolve(raw) {
+                url = fromQuestion
+            } else if let parsed = URL(string: raw), allowedReadURLs.contains(parsed) {
+                url = parsed
+            } else {
+                throw SuperGemError("Можно прочитать только ссылку из сообщения или результатов поиска.")
+            }
             _ = try WebArticle.publicHost(url)
             onRead()
             let page = try await webRead(url)

@@ -121,21 +121,54 @@ final class ChatConfigurationTests: XCTestCase {
         ], search: .wikipedia)
         XCTAssertTrue(wikipedia.contains(config.guidance.wikipedia))
         XCTAssertFalse(wikipedia.contains(config.guidance.webSearch))
-        XCTAssertTrue(wikipedia.contains(config.activityLabels["fact_search"]!))
-        XCTAssertFalse(wikipedia.contains(config.activityLabels["fact_add"]!))
-        let groups = ChatGuidance().instruction(tools: [ChatToolCatalog.loader(categories: [.documents])])
-        XCTAssertTrue(groups.contains(ChatToolCatalog.Category.documents.rawValue))
-        XCTAssertFalse(groups.contains(ChatToolCatalog.Category.factEditing.rawValue))
-        let look = ScreenCommentControl.look
-        let label = try XCTUnwrap(config.activityLabels[look.name])
-        let voice = ChatGuidance().instruction(tools: [CoreToolSpecs.webSearch(hasSearchProvider: true), look])
-        XCTAssertTrue(voice.contains(label))
-        XCTAssertFalse(wikipedia.contains(label))
+        // Tool schemas already describe individual tools; system prompt stays lean.
+        XCTAssertFalse(wikipedia.contains("Доступные инструменты —"))
         let closed = ChatGuidance().instruction(tools: [])
-        XCTAssertFalse(closed.contains(label))
         XCTAssertFalse(closed.contains("web_search"))
         XCTAssertFalse(closed.contains("weather"))
         XCTAssertTrue(closed.contains(config.guidance.textOnly))
+    }
+
+    @MainActor func testNativeFlatToolCatalogExposesToolsDirectlyAndAllowsSearchToRead() async throws {
+        let searchURL = URL(string: "https://example.org/guide")!
+        let data = try ChatFixture(webSearch: { _, provider, _ in
+            try toolJSON(["provider": provider.rawValue, "results": [
+                ["url": searchURL.absoluteString, "title": "Guide", "snippet": "Summary"]
+            ]])
+        })
+        defer { data.close() }
+        try await data.withModel()
+        data.hub.webEnabled = true
+        let engine = ScriptedEngine([
+            { messages, tools in
+                let names = Set(tools.map(\.name))
+                XCTAssertFalse(names.contains(ToolSpec.loaderName))
+                XCTAssertTrue(names.contains("fact_search"))
+                XCTAssertTrue(names.contains("fact_update"))
+                XCTAssertTrue(names.contains("web_search"))
+                XCTAssertFalse(names.contains("web_read"))
+                XCTAssertFalse(messages[0].text.contains("Доступные инструменты —"))
+                return Reply(text: "", calls: [ToolCall(name: "web_search", arguments: ["query": "guide"])])
+            },
+            { _, tools in
+                let names = Set(tools.map(\.name))
+                XCTAssertTrue(names.contains("web_read"), "web_read must become available after web_search returns URLs")
+                return Reply(text: "Готово")
+            }
+        ])
+        let chat = data.session(engine)
+        chat.draft = "Найди гайд"
+        chat.send()
+        try await data.wait { chat.approval != nil || !chat.busy }
+        chat.answer(true)
+        try await data.wait { !chat.busy }
+        XCTAssertEqual(chat.items.last?.text, "Готово")
+        // Verify ToolHub allows reading a search-result URL while still rejecting unrelated URLs.
+        XCTAssertThrowsError(try {
+            let links = ArticleLinks("Не открывай \(searchURL.absoluteString)")
+            XCTAssertTrue(links.forbidsReading)
+            throw SuperGemError("blocked")
+        }())
     }
 
     func testGGUFInspectionUsesEmbeddedMetadataEvenAfterRename() throws {

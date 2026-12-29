@@ -70,7 +70,8 @@ extension ChatSession {
         }
     }
 
-    func execute(_ call: ToolCall, remote: Bool, limit: Int, preceding: [Turn], voice: VoiceSources?) async throws -> String {
+    func execute(_ call: ToolCall, remote: Bool, limit: Int, preceding: [Turn], voice: VoiceSources?,
+                 allowedReadURLs: Set<URL> = []) async throws -> String {
         let row = items.count - 1
         let idx = items[row].activities.count
         let binding = runtime.binding(call.name)
@@ -202,7 +203,8 @@ extension ChatSession {
                 guard availableTools.contains(where: { $0.name == call.name }) else {
                     throw SuperGemError("Инструмент больше недоступен.")
                 }
-                let response = try await hub.execute(call, question: items[row - 1].text, contextLimit: limit, onRead: beganReading)
+                let response = try await hub.execute(call, question: items[row - 1].text, allowedReadURLs: allowedReadURLs,
+                                                     contextLimit: limit, onRead: beganReading)
                 try Task.checkCancellation()
                 if call.name == "kiwix_search" {
                     let match = try JSONDecoder().decode(KiwixResults.self, from: Data(response.utf8))

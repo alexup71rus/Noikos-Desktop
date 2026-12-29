@@ -47,7 +47,7 @@ extension ChatSession {
         let offersLook = spoken && screen?.offersInspection(in: self) == true
         if enabled && offersLook { tools.append(ScreenCommentControl.look) }
         let (system, _, _) = responseInstructions(plan: plan, tools: tools, role: roles.current.instructions,
-            screenContext: screen?.context(for: self, spoken: spoken), offersLook: offersLook,
+            screenContext: spoken && screen?.enabled == true ? screen?.context(for: self, spoken: true) : nil, offersLook: offersLook,
             usesJoyCaption: model.family == .joyCaption,
             runtime: Self.runtimeDescription(profile: nil, localID: model.id, limit: contextLimit, vision: capabilities.vision))
         return (system, tools)

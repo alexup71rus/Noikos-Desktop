@@ -58,7 +58,6 @@ extension ChatSession {
                                               limit: request.limit, vision: request.capabilities.vision)
         var previousCalls = Set<String>()
         let links = ArticleLinks(items[index - 1].text)
-        var pageRead = false
         var repairs = 0
         var toolNamesByStep: [[String]] = []
         var guidanceByStep = [ChatGuidance]()
@@ -70,13 +69,11 @@ extension ChatSession {
         for round in 0...ToolSpec.maximumRounds {
             try Task.checkCancellation()
             let atLimit = round == ToolSpec.maximumRounds || previousCalls.count >= ToolSpec.maximumCallsPerRequest
-            var tools = atLimit || pageRead ? [] : try toolCatalog(plan)
-            if links.urls.isEmpty || links.forbidsReading {
+            var tools = atLimit ? [] : try toolCatalog(plan)
+            if links.forbidsReading || (links.urls.isEmpty && items[index].sources.isEmpty) {
                 tools.removeAll { $0.name == "web_read" }
             }
-            let directPage = round == 0 && pinnedSkill == nil && items[index - 1].attachments.isEmpty &&
-                tools.contains(where: { $0.name == "web_read" }) ? links.direct : nil
-            if let screenControl, round == 0, allowTools, toolsEnabled, directPage == nil {
+            if let screenControl, round == 0, allowTools, toolsEnabled {
                 tools += screenControl.tools
             }
             let (system, guidance, initialGeneration) = responseInstructions(
@@ -87,24 +84,12 @@ extension ChatSession {
             )
             var generation = initialGeneration
             let usedIDs = Set(messages.compactMap(\.callID))
-            let answer: Reply
-            let generatedWith: [String]?
-            if let url = directPage {
-                // Preserve the exact URL, including its query. This still follows the
-                // ordinary approval, activity, context and Studio recording path.
-                answer = Reply(text: "", calls: [ToolCall(name: "web_read", arguments: ["url": url.absoluteString])])
-                generatedWith = tools.map(\.name)
-                generation.source = .automatic
-                generation.recordMenu(tools)
-            } else {
-                (answer, generatedWith) = try await nextReply(
-                    request, system: system, messages: &messages, tools: tools,
-                    requireMemory: pinnedGroup == .facts && round == 0,
-                    allowEmpty: !items[index].artifacts.isEmpty, completed: previousCalls,
-                    usedIDs: usedIDs, repairs: &repairs, pendingMemory: &pendingMemory, generation: &generation,
-                    screenControl: screenControl
-                )
-            }
+            let (answer, generatedWith) = try await nextReply(
+                request, system: system, messages: &messages, tools: tools,
+                allowEmpty: !items[index].artifacts.isEmpty, completed: previousCalls,
+                usedIDs: usedIDs, repairs: &repairs, pendingMemory: &pendingMemory, generation: &generation,
+                screenControl: screenControl
+            )
             try Task.checkCancellation()
             if generatedWith == nil { generation = ChatGeneration(.automatic) }
             let names = generatedWith ?? []
@@ -153,29 +138,16 @@ extension ChatSession {
                     guard available.contains(where: { $0.name == call.name }) else {
                         throw SuperGemError("Инструмент больше недоступен.")
                     }
-                    if call.name == ChatToolCatalog.toolName {
-                        guard let name = call.arguments[ChatToolCatalog.categoryArgument] as? String,
-                              let category = ChatToolCatalog.Category(rawValue: name),
-                              let loader = available.first(where: { $0.name == call.name }) else {
-                            throw SuperGemError("Категория инструментов недоступна.")
-                        }
-                        // A group can be disabled between generation and execution.
-                        try SkillSchema.validate(call.arguments, against: loader.schema, path: call.name)
-                        if !plan.loadedCategories.contains(category) { plan.loadedCategories.append(category) }
-                        result = "Инструменты группы «" + name + "» доступны до конца ответа."
-                        self[response: index].activities.append(.init(name: ToolActivity.label(call.name), detail: Self.json(call.arguments),
-                                                             privateRead: false, result: result))
-                    } else {
-                        result = try await execute(call, remote: request.remote != nil, limit: request.limit,
-                                                   preceding: messages + toolRound, voice: voice)
-                    }
+                    result = try await execute(call, remote: request.remote != nil, limit: request.limit,
+                                               preceding: messages + toolRound, voice: voice,
+                                               allowedReadURLs: Set(items[index].sources.map(\.url)))
                     if call.name == SkillLibrary.activationName {
                         plan.renderedInstantSkills.formUnion(active.values.filter(\.instant).map(\.id))
                     } else if let skill = active.values.first(where: { $0.instant && $0.tool?.name == call.name }) {
                         plan.renderedInstantSkills.insert(skill.id)
                     }
                     if deferTools,
-                       call.name == SkillLibrary.activationName || call.name == ChatToolCatalog.toolName || call.name == "mcp_list",
+                       call.name == SkillLibrary.activationName || call.name == "mcp_list",
                        let updated = try? toolCatalog(plan) {
                         let prior = Set(available.map(\.name))
                         let added = updated.map(\.name).filter { !prior.contains($0) }
@@ -200,8 +172,6 @@ extension ChatSession {
                     try Task.checkCancellation()
                     result = Self.json(["error": error.localizedDescription])
                 }
-                // Finish with a text-only answer. Untrusted page text cannot trigger further actions.
-                if call.name == "web_read" { pageRead = true }
                 let outcome = Turn(role: "tool", text: result, callID: call.id, introducedTools: introducedTools)
                 toolRound.append(outcome)
                 // A later call can be declined or interrupted. Checkpoint only
@@ -223,7 +193,7 @@ extension ChatSession {
 
     // Validate the full batch before the first action. Completed calls remain paired with their results during repair.
     private func nextReply(_ request: GenerationRequest, system: String, messages: inout [Turn],
-                           tools: [ToolSpec], requireMemory: Bool, allowEmpty: Bool, completed: Set<String>,
+                           tools: [ToolSpec], allowEmpty: Bool, completed: Set<String>,
                            usedIDs: Set<String>, repairs: inout Int, pendingMemory: inout ContextMemory,
                            generation: inout ChatGeneration, screenControl: ScreenCommentControl?) async throws -> (Reply, [String]?) {
         let row = items.count - 1
@@ -245,7 +215,7 @@ extension ChatSession {
                     instruction += "\n" + ScreenCommentControl.unavailableInstruction
                 }
                 let answer = try await respond(request, system: instruction + feedback, current: &messages,
-                                               tools: menu, streamText: !requireMemory,
+                                               tools: menu, streamText: true,
                                                candidate: &pendingMemory, generation: &generation)
                 do {
                     try Self.validateCalls(answer.calls, tools: menu, completed: completed, usedIDs: usedIDs)
@@ -260,13 +230,7 @@ extension ChatSession {
                         throw LocalEngineError.invalidToolArguments(ScreenCommentDefaults.current.context.unconfirmed)
                     }
                 }
-                if requireMemory, answer.calls.isEmpty,
-                   !answer.text.trimmingCharacters(in: .whitespacesAndNewlines).hasSuffix("?") {
-                    issue = repair.missingMemory
-                } else {
-                    if requireMemory, answer.calls.isEmpty { self[response: row].text = previousText + answer.text }
-                    return (answer, menu.map(\.name))
-                }
+                return (answer, menu.map(\.name))
             } catch LocalEngineError.invalidToolCall {
                 issue = LocalEngineError.invalidToolCall.localizedDescription
             } catch LocalEngineError.invalidToolArguments(let reason) {
@@ -292,14 +256,7 @@ extension ChatSession {
             // The feedback and rejected call are transient. A later successful
             // repair is context for subsequent rounds, not an unassisted choice.
             generation = ChatGeneration(.repair)
-            let nextStep: String
-            if requireMemory {
-                nextStep = repair.memory
-            } else if repairs == 1 {
-                nextStep = repair.first
-            } else {
-                nextStep = repair.next
-            }
+            let nextStep = repairs == 1 ? repair.first : repair.next
             let correction = issue + repair.retry + nextStep
             if let rejected, let call = rejected.calls.first, !messages.contains(where: { $0.callID == call.id }) {
                 // Preserve the model's own proposal next to the validation error.
