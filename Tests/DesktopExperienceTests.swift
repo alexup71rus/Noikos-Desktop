@@ -28,21 +28,18 @@ final class DesktopExperienceTests: XCTestCase {
         XCTAssertEqual(Set(representations).count, 7)
     }
 
-    @MainActor func testExplicitMemorySearchRejectsUnsupportedAnswerAndUsesRoleForReply() async throws {
+    @MainActor func testExplicitMemorySearchKeepsRoleAndRunsNativeFactLookup() async throws {
         let fixture = try ChatFixture()
         defer { fixture.close() }
         try await fixture.withModel()
         try fixture.hub.saveFact(id: nil, text: "Номер билета 716")
-        let engine = ScriptedEngine([{ turns, _ in
-            XCTAssertFalse(turns.first?.text.contains(AssistantRole.assistant.instructions) == true)
-            return Reply(text: "102")
-        }, { turns, _ in
-            XCTAssertTrue(turns.first?.text.contains("fact_search") == true)
+        let engine = ScriptedEngine([{ turns, tools in
+            XCTAssertTrue(turns.first?.text.contains(AssistantRole.assistant.instructions) == true)
+            XCTAssertTrue(tools.contains { $0.name == "fact_search" })
             return Reply(text: "", calls: [.init(name: "fact_search", arguments: ["query": "билета"])])
         }, { turns, _ in
             XCTAssertEqual(turns.last?.role, "tool")
             XCTAssertTrue(turns.last?.text.contains("716") == true)
-            XCTAssertFalse(turns.contains { $0.text == "102" })
             XCTAssertTrue(turns.first?.text.contains(AssistantRole.assistant.instructions) == true)
             return Reply(text: "Нашла билет 716.")
         }])

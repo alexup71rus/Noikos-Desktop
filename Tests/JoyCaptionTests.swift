@@ -66,7 +66,8 @@ final class JoyCaptionTests: XCTestCase {
             { messages, tools in
                 XCTAssertTrue(tools.isEmpty)
                 XCTAssertTrue(messages[0].text.hasPrefix(LocalPrompt.joyCaptionChatSystem))
-                XCTAssertEqual(messages.flatMap(\.images), [first, second, third])
+                // Older photo turn is pruned to preserve 8K budget; the immediately preceding photos stay available for follow-up.
+                XCTAssertEqual(messages.flatMap(\.images), [second, third])
                 XCTAssertEqual(messages.last?.text, "What about the last photo?")
                 XCTAssertEqual(messages.last?.images, [])
                 return Reply(text: "Another detail.")

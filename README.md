@@ -46,4 +46,3 @@
 - [Голос, просмотр экрана и персонаж](docs/voice-and-screen.md)
 - [Модели, переносимость и очистка хранилища](docs/models-and-storage.md)
 - [Настройки сборки (`Resources/Defaults`), тесты и лицензии](docs/configuration.md)
-- [Инженерные правила для агентов](AGENTS.md)
