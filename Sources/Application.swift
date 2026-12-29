@@ -211,7 +211,9 @@ final class ApplicationController: NSObject, NSApplicationDelegate, ObservableOb
                 button.toolTip = state.1 + (stage == .off ? "" : " · Правая кнопка — меню разговора")
                 self.resizePanel()
             }.store(in: &panelObservers)
-        chat.$items.map(\.isEmpty).removeDuplicates().receive(on: DispatchQueue.main)
+        chat.$items.map(\.isEmpty).combineLatest(chat.$historyPreview.map { $0?.isEmpty == false })
+            .map { !$0 || $1 }
+            .removeDuplicates().receive(on: DispatchQueue.main)
             .sink { [weak self] _ in self?.resizePanel() }.store(in: &panelObservers)
         chat.$skillDraft.compactMap { $0?.id }.receive(on: DispatchQueue.main)
             .sink { [weak self] _ in self?.showMain() }.store(in: &panelObservers)
@@ -331,7 +333,7 @@ final class ApplicationController: NSObject, NSApplicationDelegate, ObservableOb
         let chat = workspace.chat
         let available = button?.window?.screen?.visibleFrame.size ?? .init(width: 640, height: 720)
         let size = QuickPanelLayout.size(available: available, controls: quickControlsHeight,
-                                         transcript: chat.items.isEmpty || (dialogue.active && dialogue.usesGPTLive) ? nil : transcriptHeight)
+                                         transcript: !chat.hasTranscript || (dialogue.active && dialogue.usesGPTLive) ? nil : transcriptHeight)
         if panel.frame.size != size { panel.setContentSize(size) }
         if let button { panel.position(below: button) }
         panel.invalidateShadow()
@@ -486,7 +488,7 @@ final class ApplicationController: NSObject, NSApplicationDelegate, ObservableOb
     }
 
     @objc func startChat() {
-        guard !workspace.blocked else { NSSound.beep(); return }
+        guard !workspace.navigationBlocked else { NSSound.beep(); return }
         if panel?.isVisible != true { showMain() }
         voice.stop()
         dialogue.end()

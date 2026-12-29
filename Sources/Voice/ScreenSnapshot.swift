@@ -127,26 +127,12 @@ enum ScreenSnapshot {
                 filter = SCContentFilter(display: display, excludingWindows: overlays)
                 filter.includeMenuBar = true
                 configuration.includeChildWindows = true
-                let front = NSWorkspace.shared.frontmostApplication
-                let app: String?
-                let title: String?
-                if let front, front.processIdentifier != ProcessInfo.processInfo.processIdentifier {
-                    let pid = front.processIdentifier
-                    app = front.localizedName
-                    var matchedTitle: String?
-                    for candidate in content.windows {
-                        guard candidate.isOnScreen, candidate.windowLayer == 0,
-                              candidate.owningApplication?.processID == pid,
-                              let value = candidate.title, !value.isEmpty else { continue }
-                        matchedTitle = value
-                        break
-                    }
-                    title = matchedTitle
-                } else {
-                    app = nil
-                    title = nil
-                }
-                windowContext = formatWindowContext(app: app, title: title)
+                let excluded = Set(overlays.map(\.windowID))
+                let visible = content.windows.filter { $0.isOnScreen && !excluded.contains($0.windowID) }
+                let match = displayWindowID(onScreenWindows(), display: CGDisplayBounds(id),
+                                            captureWindowIDs: Set(visible.map(\.windowID)))
+                let window = visible.first { $0.windowID == match }
+                windowContext = formatWindowContext(app: window?.owningApplication?.applicationName, title: window?.title)
             }
             guard let size = pixelSize(points: filter.contentRect.size, scale: CGFloat(filter.pointPixelScale),
                                        purpose: purpose) else { throw Failure.encodingFailed }
@@ -267,9 +253,7 @@ enum ScreenSnapshot {
             return CGDisplayBounds(id)
         }
         guard !awakeDisplays.isEmpty,
-              let windows = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID)
-                as? [[String: Any]],
-              let windowID = frontWindowID(windows, processID: processID, awakeDisplays: awakeDisplays) else { return nil }
+              let windowID = frontWindowID(onScreenWindows(), processID: processID, awakeDisplays: awakeDisplays) else { return nil }
         return .window(processID, windowID, workspaceState.generation)
     }
 
@@ -283,20 +267,39 @@ enum ScreenSnapshot {
         return locked as? Bool == false
     }
 
-    static func frontWindowID(_ windows: [[String: Any]], processID: pid_t, awakeDisplays: [CGRect]) -> CGWindowID? {
-        // Core Graphics returns on-screen windows in front-to-back order. Match that one window in ScreenCaptureKit.
-        let window = windows.first { window in
-            window[kCGWindowOwnerPID as String] as? pid_t == processID
-                && window[kCGWindowLayer as String] as? Int == Int(CGWindowLevelForKey(.normalWindow))
-                && (window[kCGWindowAlpha as String] as? Double ?? 0) > 0
-        }
-        guard let window,
-              let sharing = window[kCGWindowSharingState as String] as? UInt32, sharing != CGWindowSharingType.none.rawValue,
+    private static func onScreenWindows() -> [[String: Any]] {
+        CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? []
+    }
+
+    private static func isNormalVisibleWindow(_ window: [String: Any]) -> Bool {
+        window[kCGWindowLayer as String] as? Int == Int(CGWindowLevelForKey(.normalWindow)) &&
+            (window[kCGWindowAlpha as String] as? Double ?? 0) > 0
+    }
+
+    private static func shareableWindowID(_ window: [String: Any], on displays: [CGRect]) -> CGWindowID? {
+        guard let sharing = window[kCGWindowSharingState as String] as? UInt32, sharing != CGWindowSharingType.none.rawValue,
               let rawBounds = window[kCGWindowBounds as String] as? [String: Any],
               let bounds = CGRect(dictionaryRepresentation: rawBounds as CFDictionary), !bounds.isEmpty,
-              awakeDisplays.contains(where: { !$0.intersection(bounds).isEmpty }),
+              displays.contains(where: { !$0.intersection(bounds).isEmpty }),
               let id = window[kCGWindowNumber as String] as? CGWindowID, id != kCGNullWindowID else { return nil }
         return id
+    }
+
+    static func frontWindowID(_ windows: [[String: Any]], processID: pid_t, awakeDisplays: [CGRect]) -> CGWindowID? {
+        guard let window = windows.first(where: {
+            $0[kCGWindowOwnerPID as String] as? pid_t == processID && isNormalVisibleWindow($0)
+        }) else { return nil }
+        return shareableWindowID(window, on: awakeDisplays)
+    }
+
+    static func displayWindowID(_ windows: [[String: Any]], display: CGRect,
+                                captureWindowIDs: Set<CGWindowID>) -> CGWindowID? {
+        // Quartz orders on-screen windows front to back. Window bounds and
+        // CGDisplayBounds share global coordinates even on a secondary display.
+        for window in windows where isNormalVisibleWindow(window) {
+            if let id = shareableWindowID(window, on: [display]), captureWindowIDs.contains(id) { return id }
+        }
+        return nil
     }
 
     nonisolated static func pixelSize(points: CGSize, scale: CGFloat, purpose: Purpose)

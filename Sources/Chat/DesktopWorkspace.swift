@@ -50,7 +50,8 @@ final class DesktopWorkspace: ObservableObject {
     @Published var message: String?
     weak var screenViewing: ScreenViewing?
     var chat: ChatSession { tab.chat }
-    var blocked: Bool { switching || changingMessage || generating || reading || chat.skillDraft != nil || chat.localGenerationActive }
+    var navigationBlocked: Bool { switching || changingMessage || generating || reading || chat.skillDraft != nil || chat.localGenerationActive }
+    var blocked: Bool { navigationBlocked || chat.loadingHistory }
 
     init(models: ModelCatalog, skills: SkillLibrary, hub: ToolHub, engine: any ChatInference = LocalEngine(),
          directory: URL = DesktopPaths.root.appending(path: "Conversations"),
@@ -71,11 +72,13 @@ final class DesktopWorkspace: ObservableObject {
         conversations = saved
         hasUnlistedChats = scan?.failed.isEmpty != true || scan?.folders.count != saved.count
         let selected = defaults.string(forKey: selectionKey)
-        let id = saved.first(where: { $0.id.uuidString == selected })?.id ?? UUID()
-        roles.select(saved.first { $0.id == id }?.roleID)
+        let current = saved.first { $0.id.uuidString == selected }
+        let id = current?.id ?? UUID()
+        roles.select(current?.roleID)
         let store = ChatStore(directory: directory.appending(path: id.uuidString))
         tab = Tab(id: id, chat: ChatSession(catalog: models, skills: skills, hub: hub, engine: engine,
-                                            defaults: defaults, store: store, studioAdapterDirectory: adapters, roles: roles))
+                                            defaults: defaults, store: store, studioAdapterDirectory: adapters, roles: roles,
+                                            loadInBackground: current != nil))
         observeChat()
     }
 
@@ -126,6 +129,9 @@ final class DesktopWorkspace: ObservableObject {
     private func observeChat() {
         observations.removeAll()
         historyMaintenance.observe(self)
+        chat.$historyPreview.dropFirst().filter { $0 == nil }.sink { [weak self] _ in
+            self?.objectWillChange.send()
+        }.store(in: &observations)
         defaults.set(tab.id.uuidString, forKey: selectionKey)
         roles.$selection.dropFirst().sink { [weak self] selected in
             guard let self, var entry = self.conversations.first(where: { $0.id == self.tab.id }) else { return }
@@ -186,8 +192,8 @@ final class DesktopWorkspace: ObservableObject {
     }
 
     func newChat() async {
-        guard !blocked else { return }
-        if chat.items.isEmpty && !chat.hasUnavailableHistory && chat.draft.isEmpty && chat.attachments.isEmpty {
+        guard !navigationBlocked else { return }
+        if !chat.loadingHistory && chat.items.isEmpty && !chat.hasUnavailableHistory && chat.draft.isEmpty && chat.attachments.isEmpty {
             conversations.removeAll { $0.id == tab.id }
             roles.select(nil)
             chat.selectedSkill = nil
@@ -201,10 +207,11 @@ final class DesktopWorkspace: ObservableObject {
     func select(_ id: UUID) async {
         guard conversations.contains(where: { $0.id == id }) else { return }
         await open(id)
+        if tab.id == id { await chat.waitForHistory() }
     }
 
     private func open(_ id: UUID) async {
-        guard id != tab.id, !blocked else { return }
+        guard id != tab.id, !navigationBlocked else { return }
         switching = true
         defer { switching = false }
         let old = tab
@@ -235,7 +242,8 @@ final class DesktopWorkspace: ObservableObject {
         hub.setSkillServers([])
         let store = ChatStore(directory: directory.appending(path: id.uuidString))
         let session = ChatSession(catalog: models, skills: skills, hub: hub, engine: engine, defaults: defaults,
-                                  store: store, studioAdapterDirectory: adapters, roles: roles)
+                                  store: store, studioAdapterDirectory: adapters, roles: roles,
+                                  loadInBackground: conversations.contains { $0.id == id })
         if let draft = drafts.removeValue(forKey: id) {
             session.draft = draft.text
             session.attachments = draft.attachments
@@ -266,6 +274,9 @@ final class DesktopWorkspace: ObservableObject {
     func remove(_ id: UUID) async {
         guard conversations.contains(where: { $0.id == id }) else { return }
         await remove(ids: [id])
+        // Removing the active tab also selects its neighbour. As with select(),
+        // callers can use that conversation when this operation returns.
+        await chat.waitForHistory()
     }
 
     func removeAllChats() async {

@@ -1,7 +1,7 @@
 import Foundation
 
 /// A full turn of 16 kHz mono PCM. Runs on the same serial queue as the native engine.
-final class TinyASRUtterance {
+final class TinyASRUtterance: TinyASRDecoding {
     private let runtime: TinyASRRuntime
     private var automatic: Bool
     private var transcript = TinyASRTranscript()
@@ -19,6 +19,8 @@ final class TinyASRUtterance {
     }
 
     func enableAutomatic() { automatic = true }
+
+    func cancel() { runtime.cancel() }
 
     func append(_ incoming: [Float]) throws -> [TinyASREvent] {
         let peak = Double(incoming.lazy.map { abs($0) }.max() ?? 0)

@@ -119,6 +119,88 @@ final class KiwixTransferTests: XCTestCase {
         XCTAssertTrue(try XCTUnwrap(result.results.first).text.contains("Zircon Signal is a fictional experiment"))
     }
 
+    func testLegacyArchivesMigrateByDirectoryAndSurviveCopyToFreshDefaults() async throws {
+        let original = try Fixture()
+        defer { original.close() }
+        let other = try Fixture()
+        defer { other.close() }
+        let bytes = try Self.syntheticZIM()
+        let local = KiwixArchive(id: UUID(), book: nil, title: "Local title", size: Int64(bytes.count),
+                                 indexed: false, enabled: false)
+        let separate = KiwixArchive(id: UUID(), book: nil, title: "Other root", size: Int64(bytes.count),
+                                    indexed: false, enabled: true)
+        let truncated = KiwixArchive(id: UUID(), book: nil, title: "Truncated file", size: Int64(bytes.count),
+                                     indexed: false, enabled: true)
+        let symlink = KiwixArchive(id: UUID(), book: nil, title: "Symlink", size: Int64(bytes.count),
+                                   indexed: false, enabled: true)
+        try bytes.write(to: original.archiveURL(local.id))
+        try bytes.write(to: other.archiveURL(separate.id))
+        try bytes.prefix(12).write(to: original.archiveURL(truncated.id))
+        try FileManager.default.createSymbolicLink(at: original.archiveURL(symlink.id), withDestinationURL: other.archiveURL(separate.id))
+        original.defaults.set(try JSONEncoder().encode([local, separate, truncated, symlink]), forKey: "kiwix.archives")
+
+        let store = original.open()
+        XCTAssertNil(store.error)
+        XCTAssertEqual(store.archives.map(\.id), [local.id])
+        let otherStore = KiwixStore(directory: other.directory, defaults: original.defaults)
+        XCTAssertNil(otherStore.error)
+        XCTAssertEqual(otherStore.archives.map(\.id), [separate.id])
+
+        let copied = other.directory.appending(path: "Kiwix", directoryHint: .isDirectory)
+        try FileManager.default.copyItem(at: original.directory, to: copied)
+        let reopened = KiwixStore(directory: copied, defaults: other.defaults)
+        XCTAssertNil(other.defaults.data(forKey: "kiwix.archives"))
+        let archive = try XCTUnwrap(reopened.archives.first)
+        XCTAssertEqual(reopened.archives.count, 1)
+        XCTAssertEqual(archive.id, local.id)
+        XCTAssertEqual(archive.title, local.title)
+        XCTAssertFalse(archive.enabled)
+        reopened.setEnabled(true, for: archive.id)
+        let enabled = KiwixStore(directory: copied, defaults: other.defaults)
+        let result = try await enabled.search("zsig")
+        XCTAssertEqual(result.results.map(\.archive), [local.title])
+        enabled.remove(archive)
+        XCTAssertNil(enabled.error)
+        XCTAssertTrue(KiwixStore(directory: copied, defaults: other.defaults).archives.isEmpty)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: copied.appending(path: archive.id.uuidString + ".zim").path))
+        XCTAssertEqual(try Data(contentsOf: original.archiveURL(local.id)), bytes)
+        XCTAssertEqual(try Data(contentsOf: other.archiveURL(separate.id)), bytes)
+    }
+
+    func testVerifiedUpdatePersistsReplacementAndKeepsEnabledPreference() async throws {
+        let fixture = try Fixture()
+        defer { fixture.close() }
+        let clean = try Fixture()
+        defer { clean.close() }
+        let bytes = try Self.syntheticZIM()
+        let book = fixture.transfer(phase: "verifying").download.book
+        let oldBook = KiwixBook(title: book.title, summary: "", name: book.name, flavour: book.flavour, language: book.language,
+                                category: book.category, date: "2025-12", indexed: false, size: Int64(bytes.count),
+                                metalink: fixture.directory.appending(path: "old.zim.meta4"))
+        let old = KiwixArchive(id: UUID(), book: oldBook, title: oldBook.label, size: Int64(bytes.count), indexed: false, enabled: false)
+        try bytes.write(to: fixture.archiveURL(old.id))
+        fixture.defaults.set(try JSONEncoder().encode([old]), forKey: "kiwix.archives")
+        let file = try FileHandle(forReadingFrom: fixture.archiveURL(old.id))
+        defer { try? file.close() }
+        let transfer = PendingTransfer(download: KiwixDownload(
+            book: book, size: Int64(bytes.count), digest: try file.sha256FromStart(), mirrors: [book.metalink]
+        ), phase: "verifying")
+        try bytes.write(to: fixture.directory.appending(path: transfer.id.uuidString + ".part"))
+        try fixture.persist(transfer)
+
+        let store = fixture.open()
+        try await waitForIdle(store)
+        XCTAssertNil(store.error)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: fixture.archiveURL(old.id).path))
+        XCTAssertEqual(try Data(contentsOf: fixture.archiveURL(transfer.id)), bytes)
+        XCTAssertNil(fixture.defaults.data(forKey: "kiwix.transfer"))
+
+        let reopened = KiwixStore(directory: fixture.directory, defaults: clean.defaults)
+        XCTAssertEqual(reopened.archives.map(\.id), [transfer.id])
+        XCTAssertEqual(reopened.archives.first?.book, book)
+        XCTAssertEqual(reopened.archives.first?.enabled, false)
+    }
+
     func testAddingArchiveToAnOpenChatEnablesOfflineVoiceSearchAndRemovingItClearsSelection() async throws {
         let fixture = try ChatFixture()
         defer { fixture.close() }
@@ -183,6 +265,8 @@ final class KiwixTransferTests: XCTestCase {
         }
 
         func open() -> KiwixStore { KiwixStore(directory: directory, defaults: defaults) }
+
+        func archiveURL(_ id: UUID) -> URL { directory.appending(path: id.uuidString + ".zim") }
 
         func transfer(phase: String, mirrorCount: Int = 1) -> PendingTransfer {
             // The nonexistent file URLs keep fallback attempts local.

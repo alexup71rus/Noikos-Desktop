@@ -22,10 +22,15 @@ final class ChatFixture {
             try FileManager.default.linkItem(at: file, to: copy)
         }
         skills = SkillLibrary(directory: root.appending(path: "Skills"), bundledDirectory: bundle, defaults: defaults)
+        let kiwixDirectory = root.appending(path: "Kiwix", directoryHint: .isDirectory)
         if !kiwixArchives.isEmpty {
+            try FileManager.default.createDirectory(at: kiwixDirectory, withIntermediateDirectories: false)
+            for archive in kiwixArchives {
+                try Data(repeating: 0, count: Int(archive.size)).write(to: kiwixDirectory.appending(path: archive.id.uuidString + ".zim"))
+            }
             defaults.set(try JSONEncoder().encode(kiwixArchives), forKey: "kiwix.archives")
         }
-        let kiwix = KiwixStore(directory: root.appending(path: "Kiwix"), defaults: defaults)
+        let kiwix = KiwixStore(directory: kiwixDirectory, defaults: defaults)
         hub = ToolHub(defaults: defaults, kiwix: kiwix, mcp: mcp, documentDirectory: root.appending(path: "Library"), hasSecret: { _ in false },
                       webSearch: webSearch,
                       webRead: { _ in throw SuperGemError("No external HTTP during tests") },

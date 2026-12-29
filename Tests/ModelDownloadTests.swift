@@ -95,8 +95,13 @@ final class ModelDownloadTests: XCTestCase {
         for known in RenamedModelProtocol.builtIns {
             let results = try await HuggingFace.files(known.repo, session: session)
             let moved = try XCTUnwrap(results.first(where: { $0.id == known.id }))
-            XCTAssertEqual(moved.file, RenamedModelProtocol.weightPath)
-            XCTAssertEqual(moved.projector?.file, known.projector.map { _ in RenamedModelProtocol.projectorPath })
+            if known.file == RenamedModelProtocol.canonicalWeight {
+                XCTAssertEqual(moved.file, known.file)
+                XCTAssertEqual(moved.projector, known.projector)
+            } else {
+                XCTAssertEqual(moved.file, RenamedModelProtocol.weightPath)
+                XCTAssertEqual(moved.projector?.file, known.projector.map { _ in RenamedModelProtocol.projectorPath })
+            }
             XCTAssertEqual(moved.localURL, known.localURL)
             XCTAssertEqual(moved.displayName, known.displayName)
             XCTAssertEqual(known.refreshingPaths(from: moved), moved)
@@ -111,8 +116,9 @@ private final class RenamedModelProtocol: URLProtocol, @unchecked Sendable {
     static let weightPath = "new location/weight.gguf"
     static let projectorPath = "new location/mmproj.gguf"
     static let offset = 8
+    static let canonicalWeight = "gemma-4-E4B-it-Q8_0.gguf"
     static let builtIns = ModelFile.featured.filter {
-        ["gemma-4-E4B-it-Q8_0.gguf", "gemma-4-E2B-it-Q4_K_M.gguf"].contains($0.file)
+        [canonicalWeight, "gemma-4-E2B-it-Q4_K_M.gguf"].contains($0.file)
     }
 
     static var configuration: URLSessionConfiguration {
@@ -137,8 +143,12 @@ private final class RenamedModelProtocol: URLProtocol, @unchecked Sendable {
             client?.urlProtocol(self, didFailWithError: URLError(.badURL))
             return
         }
-        if let model = Self.builtIns.first(where: { "/api/models/" + $0.repo == url.path }) {
-            respondWithMetadata(for: model, includingMatches: true, url: url)
+        if let model = Self.builtIns.first(where: {
+            let base = "/api/models/" + $0.repo
+            return url.path == base || url.path == base + "/revision/main"
+        }) {
+            respondWithMetadata(for: model, includingMatches: true, url: url,
+                                alternateRevision: !url.path.hasSuffix("/revision/main"))
             return
         }
         let sample = Self.model("matching")
@@ -167,7 +177,8 @@ private final class RenamedModelProtocol: URLProtocol, @unchecked Sendable {
         }
     }
 
-    private func respondWithMetadata(for model: ModelFile, includingMatches: Bool, url: URL) {
+    private func respondWithMetadata(for model: ModelFile, includingMatches: Bool, url: URL,
+                                     alternateRevision: Bool = false) {
         XCTAssertEqual(url.query, "blobs=true")
         func entry(_ path: String, _ size: Int64, _ digest: String) -> [String: Any] {
             ["rfilename": path, "lfs": ["size": size, "sha256": digest]]
@@ -177,9 +188,17 @@ private final class RenamedModelProtocol: URLProtocol, @unchecked Sendable {
                        entry("wrong-format.litertlm", model.size, model.sha256),
                        entry("../unsafe.gguf", model.size, model.sha256)]
         if includingMatches {
-            entries.append(entry(Self.weightPath, model.size, model.sha256.uppercased()))
+            let weight = alternateRevision ? "other-revision/weight.gguf" : Self.weightPath
+            entries.append(entry(weight, model.size, model.sha256.uppercased()))
             if let projector = model.projector {
-                entries.append(entry(Self.projectorPath, projector.size, projector.sha256))
+                let path = alternateRevision ? "other-revision/mmproj.gguf" : Self.projectorPath
+                entries.append(entry(path, projector.size, projector.sha256))
+                if !alternateRevision && model.file == Self.canonicalWeight {
+                    entries.append(entry(projector.file, projector.size, projector.sha256))
+                }
+            }
+            if !alternateRevision && model.file == Self.canonicalWeight {
+                entries.append(entry(model.file, model.size, model.sha256))
             }
         }
         do { respond(200, to: url, data: try JSONSerialization.data(withJSONObject: ["siblings": entries])) }

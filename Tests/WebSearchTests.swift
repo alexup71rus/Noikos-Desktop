@@ -2,6 +2,46 @@ import XCTest
 @testable import SuperGemDesktop
 
 final class WebSearchTests: XCTestCase {
+    @MainActor func testSearchSurvivesOutputLimitAndReopeningWithoutRepeatingTheLookup() async throws {
+        let data = try ChatFixture(webSearch: { _, provider, _ in
+            try toolJSON(["provider": provider.rawValue, "results": [
+                ["url": "https://example.org/hours", "title": "Музей", "snippet": "Вход в 17 часов"]
+            ]])
+        })
+        defer { data.close() }
+        try await data.withModel()
+        data.hub.webEnabled = true
+        let engine = ScriptedEngine([
+            { _, _ in Reply(text: "", calls: [ToolCall(id: "hours", name: "web_search", arguments: ["query": "музей"])]) },
+            { _, _ in throw LocalEngineError.outputLimitReached },
+            { turns, _ in
+                XCTAssertEqual(turns.flatMap(\.calls).map(\.id), ["hours"])
+                XCTAssertEqual(turns.compactMap(\.callID), ["hours"])
+                XCTAssertTrue(turns.contains { $0.role == "tool" && $0.text.contains("Вход в 17 часов") })
+                return Reply(text: "В 17 часов.")
+            }
+        ])
+        let chat = data.session(engine)
+        chat.selectedGroup = .web
+        chat.draft = "Найди расписание музея"
+        chat.send()
+        try await data.wait { chat.approval != nil || !chat.busy }
+        XCTAssertNotNil(chat.approval)
+        chat.answer(true)
+        try await data.wait { !chat.busy }
+        await chat.saveForBackground()
+        let reopened = data.session(engine)
+        XCTAssertEqual(reopened.items.last?.interruption, .outputLimit)
+        var cancelled = reopened.items
+        cancelled[1].interruption = .stopped
+        XCTAssertFalse(reopened.memory.historicalTurns(cancelled, vision: false, includingLatest: true)
+            .contains { $0.1.role == "tool" })
+        reopened.draft = "Во сколько вход?"
+        reopened.send()
+        try await data.wait { !reopened.busy }
+        XCTAssertEqual(reopened.items.last?.text, "В 17 часов.")
+    }
+
     func testOrganicResultsKeepSnippetsAndUnwrapOnlySearchRedirects() throws {
         let html = """
         <div class="result result--ad"><a class="result__a" href="https://ads.example.org/">Ad</a></div>

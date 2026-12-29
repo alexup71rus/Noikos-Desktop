@@ -236,7 +236,7 @@ private final class JoyCaptionCatalogFixture: URLProtocol, @unchecked Sendable {
 
     override func startLoading() {
         guard let url = request.url, url.host == "huggingface.co", url.query == "blobs=true",
-              url.path == "/api/models/concedo/llama-joycaption-beta-one-hf-llava-mmproj-gguf" else {
+              url.path == "/api/models/concedo/llama-joycaption-beta-one-hf-llava-mmproj-gguf/revision/main" else {
             client?.urlProtocol(self, didFailWithError: URLError(.unsupportedURL))
             return
         }

@@ -8,7 +8,7 @@ extension ChatSession {
         return url.scheme == "https" || url.host == "localhost" || url.host == "127.0.0.1"
     }
 
-    enum ScreenRoute { case conversation, handled, declined }
+    enum ScreenRoute { case conversation, withoutInspection, handled, declined }
 
     func routeScreenRequest(_ control: ScreenRequestControl, index: Int, request: GenerationRequest,
                             allowTools: Bool) async throws -> ScreenRoute {
@@ -18,7 +18,7 @@ extension ChatSession {
             control.isCurrent() && items.last?.id == id && currentScope == scope &&
                 Self.historyScope(for: selectedRemote) == scope
         }
-        guard current() else { return .conversation }
+        guard current() else { return .withoutInspection }
         let question = items[index - 1].text
         // Keep the regular chat prefix stable for ordinary questions. The
         // execution guard below still rejects any proposed capture.
@@ -38,9 +38,11 @@ extension ChatSession {
         }
         let prompt = ScreenRequestControl.verificationPrompt(question, followUp: followUp)
         let response = try await screenDecision(prompt)
-        guard current() else { return .conversation }
-        guard let decision = response else { return followUp ? .declined : .conversation }
-        guard ScreenRequestControl.requestsLook(decision) else { return .conversation }
+        // This utterance already used its isolated check. A tool proposal or
+        // repair in ordinary conversation cannot reopen screen inspection.
+        guard current() else { return .withoutInspection }
+        guard let decision = response else { return followUp ? .declined : .withoutInspection }
+        guard ScreenRequestControl.requestsLook(decision) else { return .withoutInspection }
         try await answerScreenQuestion(control, index: index)
         return .handled
     }

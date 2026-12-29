@@ -1,8 +1,103 @@
 import AVFoundation
+import os
 import XCTest
 @testable import SuperGemDesktop
 
 final class TinyASRTests: XCTestCase {
+    func testWorkerCancelsQueuedAudioAndFinalizesOnlyTheNewCaptureInOrder() async {
+        let decoding = expectation(description: "old capture is decoding its first buffer")
+        let finished = expectation(description: "new capture finished")
+        let release = DispatchSemaphore(value: 0)
+        defer { release.signal() }
+        let calls = OSAllocatedUnfairLock(initialState: [String]())
+        let worker = TinyASRWorker { language, _ in
+            TestTinyASRDecoder(append: { samples in
+                calls.withLock { $0.append("\(language):\(Int(samples[0]))") }
+                if language == "ru" {
+                    if samples == [1] {
+                        decoding.fulfill()
+                        XCTAssertEqual(release.wait(timeout: .now() + 5), .success)
+                    }
+                    return [.partial("stale")]
+                }
+                return []
+            }, enableAutomatic: {
+                calls.withLock { $0.append("\(language):automatic") }
+            }, finish: {
+                calls.withLock { $0.append("\(language):finish") }
+                return "new capture"
+            }, cancel: {
+                calls.withLock { $0.append("\(language):cancel") }
+            })
+        }
+        let old = UUID(), new = UUID()
+        worker.start(id: old, language: "ru", automatic: false) { XCTFail("Stale event: \($0)") }
+        worker.append([1], id: old)
+        await fulfillment(of: [decoding], timeout: 3)
+        for _ in 0..<100 { worker.append([2], id: old) }
+        worker.finish(id: old)
+        worker.cancel(id: old)
+        worker.start(id: new, language: "en", automatic: false) { event in
+            XCTAssertEqual(event, .final("new capture"))
+            finished.fulfill()
+        }
+        worker.cancel(id: old)
+        for _ in 0..<100 { worker.append([3], id: old) }
+        worker.append([4], id: new)
+        worker.enableAutomatic(id: new)
+        worker.append([5], id: new)
+        worker.finish(id: new)
+        worker.append([6], id: new)
+        release.signal()
+        await fulfillment(of: [finished], timeout: 3)
+
+        XCTAssertEqual(calls.withLock { $0 }, ["ru:1", "ru:cancel", "en:4", "en:automatic", "en:5", "en:finish"])
+    }
+
+    func testWorkerRejectsOverloadWithoutDecodingOrFinalizingDiscardedAudio() async {
+        for sampleCount in [1024, 1] {
+            let decoding = expectation(description: "decoder holds one in-flight buffer")
+            let failed = expectation(description: "overload reports exactly one failure")
+            let release = DispatchSemaphore(value: 0)
+            defer { release.signal() }
+            let appended = OSAllocatedUnfairLock(initialState: 0)
+            let cancelled = OSAllocatedUnfairLock(initialState: 0)
+            let worker = TinyASRWorker { _, _ in
+                TestTinyASRDecoder(append: { _ in
+                    let count = appended.withLock { count in
+                        count += 1
+                        return count
+                    }
+                    if count == 1 {
+                        decoding.fulfill()
+                        XCTAssertEqual(release.wait(timeout: .now() + 5), .success)
+                    }
+                    return [.partial("discarded")]
+                }, finish: {
+                    XCTFail("An overloaded capture cannot be submitted")
+                    return ""
+                }, cancel: {
+                    cancelled.withLock { $0 += 1 }
+                })
+            }
+            let id = UUID()
+            worker.start(id: id, language: "ru", automatic: false) { event in
+                guard case .failure = event else { XCTFail("Unexpected event: \(event)"); return }
+                failed.fulfill()
+            }
+            worker.append([0], id: id)
+            await fulfillment(of: [decoding], timeout: 3)
+            for value in 0..<2000 {
+                worker.append(Array(repeating: Float(value), count: sampleCount), id: id)
+            }
+            worker.finish(id: id)
+            release.signal()
+            await fulfillment(of: [failed], timeout: 3)
+            XCTAssertEqual(appended.withLock { $0 }, 1)
+            XCTAssertEqual(cancelled.withLock { $0 }, 1)
+        }
+    }
+
     @MainActor func testBindingNotificationDoesNotEndHealthyCaptureButInterruptionDoes() async throws {
         let engine = AVAudioEngine()
         let format = try XCTUnwrap(AVAudioFormat(standardFormatWithSampleRate: 48_000, channels: 1))
@@ -167,4 +262,26 @@ final class TinyASRTests: XCTestCase {
             Array(samples[offset..<min(offset + hardwareChunk, samples.count)])
         }
     }
+}
+
+private final class TestTinyASRDecoder: TinyASRDecoding, Sendable {
+    private let onAppend: @Sendable ([Float]) throws -> [TinyASREvent]
+    private let onEnableAutomatic: @Sendable () -> Void
+    private let onFinish: @Sendable () throws -> String
+    private let onCancel: @Sendable () -> Void
+
+    init(append: @escaping @Sendable ([Float]) throws -> [TinyASREvent],
+         enableAutomatic: @escaping @Sendable () -> Void = {},
+         finish: @escaping @Sendable () throws -> String,
+         cancel: @escaping @Sendable () -> Void) {
+        onAppend = append
+        onEnableAutomatic = enableAutomatic
+        onFinish = finish
+        onCancel = cancel
+    }
+
+    func append(_ samples: [Float]) throws -> [TinyASREvent] { try onAppend(samples) }
+    func enableAutomatic() { onEnableAutomatic() }
+    func finish() throws -> String { try onFinish() }
+    func cancel() { onCancel() }
 }

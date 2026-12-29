@@ -70,8 +70,15 @@ struct LocalOutput {
 
     mutating func finish(reachedOutputLimit: Bool = false, emit: (String) -> Void) throws -> Reply {
         try append([], emit: emit)
-        // A cut-off reply keeps streamed text and discards buffered protocol data and calls.
-        if reachedOutputLimit { throw LocalEngineError.outputLimitReached }
+        if reachedOutputLimit {
+            // A complete example can be followed by prose. Incomplete JSON and
+            // tool syntax must stay private even if the stream ends mid-call.
+            if leadingToolJSON != nil, let json = Self.parseLeadingJSON(bufferedText),
+               !Self.isToolPayload(json, tools: tools, allowUnknownNames: true) {
+                releaseBufferedText(emit: emit)
+            }
+            throw LocalEngineError.outputLimitReached
+        }
         if state == .call { throw LocalEngineError.invalidToolCall }
         if leadingToolJSON != nil {
             if Self.isToolJSON(bufferedText, tools: tools, allowUnknownNames: family == .gigachat) {
@@ -261,17 +268,28 @@ struct LocalOutput {
     /// Reject a protocol-shaped answer for repair. Never convert model text to
     /// an executable call. The normal allowlist and approval checks still apply.
     static func isToolJSON(_ text: String, tools: [ToolSpec], allowUnknownNames: Bool = false) -> Bool {
-        guard (allowUnknownNames || !tools.isEmpty), let first = text.first(where: { !$0.isWhitespace }),
-              "{[`".contains(first) else { return false }
+        guard allowUnknownNames || !tools.isEmpty, let json = parseLeadingJSON(text) else { return false }
+        return isToolPayload(json, tools: tools, allowUnknownNames: allowUnknownNames)
+    }
+
+    private typealias LeadingJSON = (value: Any, fenced: Bool)
+
+    private static func parseLeadingJSON(_ text: String) -> LeadingJSON? {
+        guard let first = text.first(where: { !$0.isWhitespace }), "{[`".contains(first) else { return nil }
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         let fenced = trimmed.prefix(7).lowercased() == "```json"
         let body: Substring
         if fenced {
             let rest = trimmed.dropFirst(7)
-            guard let end = rest.range(of: "```") else { return false }
+            guard let end = rest.range(of: "```") else { return nil }
             body = rest[..<end.lowerBound]
         } else { body = trimmed[...] }
-        guard let value = try? JSONSerialization.jsonObject(with: Data(body.utf8)) else { return false }
+        guard let value = try? JSONSerialization.jsonObject(with: Data(body.utf8)) else { return nil }
+        return (value, fenced)
+    }
+
+    private static func isToolPayload(_ json: LeadingJSON, tools: [ToolSpec], allowUnknownNames: Bool) -> Bool {
+        let (value, fenced) = json
         typealias Object = [String: Any]
         func invocation(_ obj: Object) -> Bool {
             let fn: Object

@@ -4,6 +4,29 @@ import os
 @testable import SuperGemDesktop
 
 final class TemplateEngineTests: XCTestCase {
+    func testOutputLimitReleasesOnlyCompleteNonToolJSON() throws {
+        let tool = ToolSpec(name: "lookup", summary: "Find a place", schema: [
+            "properties": ["city": ["type": "string"]], "required": ["city"]
+        ])
+        for family: ModelFamily in [.gigachat, .lfm3] {
+            let prompt = LocalPrompt(family: family, thinking: false, lfmThinking: false)
+            let tools = family == .lfm3 ? [tool] : []
+            let example = "```json\n{\"title\":\"Тула\"}\n```\nДальше поясню"
+            let list = #"[{"title":"Тула"}]"#
+            let call = #"{"name":"lookup","arguments":{"city":"Тула"}}"#
+            for (raw, expected) in [(example, example), (list, list), (call, ""), (String(call.dropLast()), ""),
+                                    ("```json\n\(call)\n```", ""), ("```json\n{\"city\":\"", "")] {
+                var output = LocalOutput(prompt: prompt, tools: tools, latestUserText: "Покажи пример")
+                var visible = ""
+                for byte in raw.utf8 { try output.append([byte]) { visible += $0 } }
+                XCTAssertThrowsError(try output.finish(reachedOutputLimit: true) { visible += $0 }) {
+                    guard case LocalEngineError.outputLimitReached = $0 else { return XCTFail("Expected output limit") }
+                }
+                XCTAssertEqual(visible, expected, "\(family) \(raw)")
+            }
+        }
+    }
+
     func testEmbeddedTemplateDrivesCPUGenerationAndHistoryPrefill() async throws {
         let file = FileManager.default.temporaryDirectory.appending(path: "\(UUID()).gguf")
         defer { try? FileManager.default.removeItem(at: file) }

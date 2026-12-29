@@ -26,6 +26,10 @@ final class HistoryMaintenance {
         let chat = workspace.chat
         guard workspace.engine is any LocalHistoryPreparing else { return }
 
+        chat.$historyPreview.dropFirst().filter { $0 == nil }.sink { [weak self] _ in
+            self?.schedule(.opened)
+        }.store(in: &subscriptions)
+
         // Cache size notifications aren't a new load. Revisit the active chat
         // once on activation, and when its own weights become available.
         memory.$state.map { state -> WeightTarget? in

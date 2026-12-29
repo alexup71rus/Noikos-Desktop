@@ -106,7 +106,7 @@ struct ConversationSidebar: View {
         let active = item.id == workspace.tab.id
         return HStack(spacing: 1) {
             Button {
-                guard !workspace.blocked else { return }
+                guard !workspace.navigationBlocked else { return }
                 app.voice.stop()
                 Task { await workspace.select(item.id) }
             } label: {
@@ -116,8 +116,8 @@ struct ConversationSidebar: View {
                     .frame(maxWidth: .infinity, minHeight: 34, alignment: .leading)
                     .padding(.leading, 10).contentShape(Rectangle())
             }
-            .buttonStyle(.plain).disabled(workspace.blocked && !active)
-            .help(workspace.blocked && !active ? "Дождитесь конца ответа или остановите его" : item.title)
+            .buttonStyle(.plain).disabled(workspace.navigationBlocked && !active)
+            .help(workspace.navigationBlocked && !active ? "Дождитесь конца ответа или остановите его" : item.title)
             Menu { actions(item) } label: {
                 Image(systemName: "ellipsis").foregroundStyle(.secondary)
                     .frame(width: 25, height: 25).contentShape(Circle())

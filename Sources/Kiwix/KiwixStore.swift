@@ -35,7 +35,7 @@ final class KiwixStore: NSObject, ObservableObject {
     static let shared = KiwixStore(directory: DesktopPaths.root.appending(path: "Kiwix", directoryHint: .isDirectory),
                                   defaults: .standard, background: false)
 
-    @Published private(set) var archives: [KiwixArchive]
+    @Published private(set) var archives: [KiwixArchive] = []
     @Published private(set) var status = ""
     @Published private(set) var progress: Double?
     @Published private(set) var currentTitle = ""
@@ -81,6 +81,8 @@ final class KiwixStore: NSObject, ObservableObject {
     private let directory: URL
     private let defaults: UserDefaults
     private let background: Bool
+    private var archiveIndex: URL { directory.appending(path: "archives.json") }
+    private var archiveIndexReadable = false
     private var transfer: Transfer? {
         didSet {
             if let transfer { defaults.set(try? JSONEncoder().encode(transfer), forKey: "kiwix.transfer") }
@@ -101,15 +103,16 @@ final class KiwixStore: NSObject, ObservableObject {
         self.directory = directory
         self.defaults = defaults
         self.background = background
-        archives = defaults.data(forKey: "kiwix.archives").flatMap { try? JSONDecoder().decode([KiwixArchive].self, from: $0) } ?? []
         super.init()
+        do { try loadArchives() }
+        catch { self.error = error.localizedDescription }
         transfer = defaults.data(forKey: "kiwix.transfer")
             .flatMap { try? JSONDecoder().decode(Transfer.self, from: $0) }
             .flatMap { $0.download.size > 0 && $0.download.mirrors.indices.contains($0.mirror) ? $0 : nil }
         if let transfer, archives.contains(where: { $0.id == transfer.id }) { self.transfer = nil }
         if transfer == nil { defaults.removeObject(forKey: "kiwix.transfer") }
         cleanStagedFiles()
-        if background || transfer != nil { reconnect() }
+        if archiveIndexReadable && (background || transfer != nil) { reconnect() }
     }
 
     private func cleanStagedFiles() {
@@ -272,27 +275,87 @@ final class KiwixStore: NSObject, ObservableObject {
         }
     }
 
-    private func save() {
-        defaults.set(try? JSONEncoder().encode(archives), forKey: "kiwix.archives")
+    private func loadArchives() throws {
+        let decoder = JSONDecoder()
+        let index = archiveIndex
+        let stored: [KiwixArchive]
+        do {
+            let values = try index.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey])
+            guard values.isRegularFile == true, values.isSymbolicLink == false else {
+                throw SuperGemError("Файл индекса Kiwix недоступен.")
+            }
+            stored = try decoder.decode([KiwixArchive].self, from: Data(contentsOf: index))
+        } catch let error as CocoaError where error.code == .fileNoSuchFile || error.code == .fileReadNoSuchFile {
+            stored = []
+        }
+        archiveIndexReadable = true
+        var ids = Set<UUID>()
+        archives = stored.filter { hasLocalFile($0) && ids.insert($0.id).inserted }
+
+        let legacyKey = "kiwix.archives"
+        guard let data = defaults.data(forKey: legacyKey),
+              let legacy = try? decoder.decode([KiwixArchive].self, from: data) else { return }
+        // The old defaults may describe other data roots. Retire only records
+        // backed by files in this directory after the portable index is saved.
+        let matching = legacy.filter(hasLocalFile)
+        guard !matching.isEmpty else { return }
+        let additions = matching.filter { ids.insert($0.id).inserted }
+        if !additions.isEmpty {
+            archives += additions
+            try writeArchiveIndex(archives)
+        }
+        let migrated = Set(matching.map(\.id))
+        let remaining = legacy.filter { !migrated.contains($0.id) }
+        if remaining.isEmpty {
+            defaults.removeObject(forKey: legacyKey)
+        } else {
+            defaults.set(try JSONEncoder().encode(remaining), forKey: legacyKey)
+        }
+    }
+
+    private func hasLocalFile(_ archive: KiwixArchive) -> Bool {
+        let keys: Set<URLResourceKey> = [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey]
+        guard archive.size > 0, let values = try? location(archive.id).resourceValues(forKeys: keys)
+        else { return false }
+        return values.isRegularFile == true && values.isSymbolicLink == false
+            && values.fileSize == Int(exactly: archive.size)
+    }
+
+    private func writeArchiveIndex(_ archives: [KiwixArchive]) throws {
+        guard archiveIndexReadable else { throw SuperGemError("Файл индекса Kiwix недоступен.") }
+        try JSONEncoder().encode(archives).write(to: archiveIndex, options: .atomic)
     }
 
     func setEnabled(_ enabled: Bool, for id: UUID) {
         guard let index = archives.firstIndex(where: { $0.id == id }) else { return }
-        archives[index].enabled = enabled
-        save()
+        var updated = archives
+        updated[index].enabled = enabled
+        do {
+            try writeArchiveIndex(updated)
+            archives = updated
+        } catch { self.error = error.localizedDescription }
     }
 
     func remove(_ archive: KiwixArchive) {
+        guard archives.contains(where: { $0.id == archive.id }) else { return }
         do {
             let url = location(archive.id)
-            if FileManager.default.fileExists(atPath: url.path) { try FileManager.default.removeItem(at: url) }
-            archives.removeAll { $0.id == archive.id }
-            save()
+            do {
+                let values = try url.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey])
+                guard values.isRegularFile == true, values.isSymbolicLink == false else {
+                    throw SuperGemError("Файл архива Kiwix недоступен.")
+                }
+                try FileManager.default.removeItem(at: url)
+            } catch let error as CocoaError where error.code == .fileNoSuchFile || error.code == .fileReadNoSuchFile {}
+            let updated = archives.filter { $0.id != archive.id }
+            defer { archives = updated }
+            try writeArchiveIndex(updated)
         } catch { self.error = error.localizedDescription }
     }
 
     func download(_ book: KiwixBook) {
         guard !busy, !archives.contains(where: { $0.book?.id == book.id }) else { return }
+        guard archiveIndexReadable else { error = "Файл индекса Kiwix недоступен."; return }
         let id = UUID()
         error = nil
         job = id
@@ -384,6 +447,7 @@ final class KiwixStore: NSObject, ObservableObject {
 
     func importArchive(_ source: URL) {
         guard !busy else { return }
+        guard archiveIndexReadable else { error = "Файл индекса Kiwix недоступен."; return }
         guard source.pathExtension.lowercased() == "zim" else { error = "Выберите файл .zim."; return }
         let id = UUID()
         error = nil
@@ -468,10 +532,17 @@ final class KiwixStore: NSObject, ObservableObject {
         guard job == id else { return }
         let title = book?.label ?? (info.title.isEmpty || info.title == id.uuidString ? currentTitle : info.title)
         let old = book.flatMap { new in archives.first { $0.book?.series == new.series } }
-        if source != location(id) { try FileManager.default.moveItem(at: source, to: location(id)) }
+        let target = location(id)
+        if source != target { try FileManager.default.moveItem(at: source, to: target) }
         let archive = KiwixArchive(id: id, book: book, title: title, size: size, indexed: info.hasFullText, enabled: old?.enabled ?? true)
-        archives.insert(archive, at: 0)
-        save()
+        let updated = [archive] + archives
+        do { try writeArchiveIndex(updated) }
+        catch {
+            // The download's failure path removes its target via the transfer ID.
+            if book == nil { try FileManager.default.removeItem(at: target) }
+            throw error
+        }
+        archives = updated
         if let old { remove(old) }
         finish()
     }

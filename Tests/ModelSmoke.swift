@@ -193,10 +193,10 @@ private final class ModelCatalogueFixtures: URLProtocol, @unchecked Sendable {
         switch url.path {
         case "/api/models":
             body = #"[{"id":"test/synthetic"},{"id":"test/synthetic"},{"id":"test/.."}]"#
-        case "/api/models/test/unlisted":
+        case "/api/models/test/unlisted/revision/main":
             let sha = String(repeating: "b", count: 64)
             body = #"{"gguf":{"architecture":"llama"},"siblings":[{"rfilename":"new.gguf","lfs":{"sha256":"\#(sha)","size":128}}]}"#
-        case "/api/models/test/synthetic":
+        case "/api/models/test/synthetic/revision/main":
             let sha = String(repeating: "a", count: 64)
             let files = ["model-Q4_K_M.gguf", "model-00001-of-00002.gguf", "../unrelated.gguf", "model.litertlm"]
             let entries = files.map { #"{"rfilename":"\#($0)","lfs":{"sha256":"\#(sha)","size":128}}"# }

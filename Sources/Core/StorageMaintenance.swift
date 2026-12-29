@@ -187,8 +187,11 @@ enum StorageMaintenance {
             // If any row is unreadable or cannot be updated, keep all JPEGs
             // in that directory. A later cleanup can finish the interrupted pass.
             do {
-                let detached = try ChatStore(directory: directory).detachPhotos(Set(expiredPhotos.keys))
-                result.detached.formUnion(detached)
+                let expired = Set(expiredPhotos.keys)
+                try ChatStore(directory: directory).detachPhotos(expired)
+                // A previous attempt may already have removed a reference on
+                // disk while the open session still holds that photo in RAM.
+                result.detached.formUnion(expired)
             } catch {
                 result.incomplete = true
                 continue

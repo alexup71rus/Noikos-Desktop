@@ -44,6 +44,20 @@ final class ScreenSnapshotTests: XCTestCase {
         XCTAssertEqual(ScreenSnapshot.frontWindowID(windows, processID: app, awakeDisplays: [display, secondDisplay]), 1)
     }
 
+    func testDisplayMetadataUsesOnlyWindowsIncludedInTheCapturedDisplay() {
+        let secondDisplay = CGRect(x: -1280, y: -300, width: 1280, height: 800)
+        let secondWindow = CGRect(x: -1280, y: -250, width: 350, height: 200)
+        let seam = CGRect(x: 0, y: -200, width: 300, height: 200)
+        let windows = [window(1), window(2, bounds: seam), window(3, layer: 3, bounds: secondWindow),
+                       window(4, bounds: secondWindow, sharing: .none), window(5, bounds: secondWindow),
+                       window(6, owner: 23, bounds: secondWindow), window(7, bounds: secondWindow)]
+        let captured: Set<CGWindowID> = [1, 2, 3, 4, 6, 7]
+
+        XCTAssertEqual(ScreenSnapshot.displayWindowID(windows, display: display, captureWindowIDs: captured), 1)
+        XCTAssertEqual(ScreenSnapshot.displayWindowID(windows, display: secondDisplay, captureWindowIDs: captured), 6)
+        XCTAssertNil(ScreenSnapshot.displayWindowID(windows, display: secondDisplay, captureWindowIDs: [1, 2, 3, 4]))
+    }
+
     func testRequiresAnUnlockedLoggedInConsoleSession() {
         let session = ["kCGSSessionOnConsoleKey": true, "kCGSessionLoginDoneKey": true]
 

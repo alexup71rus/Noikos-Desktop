@@ -68,6 +68,7 @@ final class MessageChangeTests: XCTestCase {
         try await app.deleteMessage(question)
         try await app.deleteMessage(answer)
         let restored = data.workspace(engine)
+        await restored.chat.waitForHistory()
         XCTAssertEqual(restored.chat.messages.map(\.id), messages.dropFirst(2).map(\.id))
         XCTAssertEqual(restored.conversations.first?.title, "Question two")
     }
@@ -112,6 +113,7 @@ final class MessageChangeTests: XCTestCase {
         XCTAssertFalse(app.chat.busy)
 
         let reopened = data.workspace(engine)
+        await reopened.chat.waitForHistory()
         XCTAssertEqual(reopened.tab.id, app.tab.id)
         XCTAssertEqual(reopened.chat.messages.map(\.text), ["Revised question", "Revised answer"])
         XCTAssertEqual(reopened.chat.messages.map(\.editedAt), app.chat.messages.map(\.editedAt))
@@ -168,6 +170,7 @@ final class MessageChangeTests: XCTestCase {
         XCTAssertEqual(app.chat.attachments.map(\.id), [attachment.id])
 
         let reopened = data.workspace(engine)
+        await reopened.chat.waitForHistory()
         XCTAssertEqual(reopened.tab.id, app.tab.id)
         XCTAssertEqual(reopened.conversations.first?.title, "My conversation")
         XCTAssertEqual(reopened.chat.messages.map(\.text), ["Keep the first answer", "Revised second question"])
@@ -203,6 +206,7 @@ final class MessageChangeTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: storedURL), try XCTUnwrap(photo.jpeg))
 
         let app = data.workspace(engine)
+        await app.chat.waitForHistory()
         XCTAssertEqual(app.tab.id, id)
         XCTAssertEqual(app.conversations.map(\.id), [id])
         try await app.deleteMessage(try XCTUnwrap(app.chat.messages.first))
@@ -216,6 +220,7 @@ final class MessageChangeTests: XCTestCase {
         XCTAssertTrue(app.conversations.isEmpty)
         XCTAssertEqual(app.chat.draft, "Unsent draft")
         let reopened = data.workspace(engine)
+        await reopened.chat.waitForHistory()
         XCTAssertTrue(reopened.chat.messages.isEmpty)
         XCTAssertTrue(reopened.conversations.isEmpty)
         XCTAssertEqual(try Data(contentsOf: originalURL), image)

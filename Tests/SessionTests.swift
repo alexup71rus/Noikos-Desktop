@@ -205,6 +205,7 @@ final class SessionTests: XCTestCase {
         XCTAssertEqual(app.chat.draft, "In progress")
         await app.chat.saveForBackground()
         let restored = data.workspace(engine)
+        await restored.chat.waitForHistory()
         XCTAssertEqual(restored.tab.id, first)
         XCTAssertEqual(restored.conversations.count, 2)
         XCTAssertEqual(restored.conversations.first(where: { $0.id == first })?.title, "Retitled")

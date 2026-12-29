@@ -88,8 +88,11 @@ final class VoiceSourcesTests: XCTestCase {
 
         // Only the archive catalog is needed to exercise source selection.
         let archive = KiwixArchive(id: UUID(), book: nil, title: "Fixture archive", size: 1, indexed: true, enabled: true)
+        let kiwixDirectory = fixture.root.appending(path: "Kiwix", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: kiwixDirectory, withIntermediateDirectories: false)
+        try Data([0]).write(to: kiwixDirectory.appending(path: archive.id.uuidString + ".zim"))
         fixture.defaults.set(try JSONEncoder().encode([archive]), forKey: "kiwix.archives")
-        let kiwix = KiwixStore(directory: fixture.root.appending(path: "Kiwix"), defaults: fixture.defaults)
+        let kiwix = KiwixStore(directory: kiwixDirectory, defaults: fixture.defaults)
         let hub = ToolHub(defaults: fixture.defaults, kiwix: kiwix, mcp: mcp,
                           documentDirectory: fixture.root.appending(path: "Library"), hasSecret: { _ in false },
                           webSearch: { _, _, _ in throw SuperGemError("Unexpected web search") },

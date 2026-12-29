@@ -95,7 +95,7 @@ struct DesktopChat: View {
     private var newChat: some View {
         Button("Новый чат", systemImage: "square.and.pencil") { app.startChat() }
             .help("Новый чат  ⌘N")
-            .disabled(workspace.blocked)
+            .disabled(workspace.navigationBlocked)
     }
 }
 
@@ -130,10 +130,13 @@ private struct MainConversation: View {
     let direct: Bool
 
     var body: some View {
-        let empty = direct || chat.items.isEmpty
+        let empty = direct || !chat.hasTranscript && !chat.loadingHistory
         let onboarding = !models.hasSelection && empty && !talking
         VStack(spacing: 0) {
-            if empty {
+            if chat.loadingHistory && !chat.hasTranscript && !direct {
+                ProgressView("Загрузка переписки…")
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else if empty {
                 Spacer(minLength: 10)
                 if talking {
                     Prism(size: 58).shadow(color: Color.indigo.opacity(0.16), radius: 18, y: 6)
@@ -317,10 +320,10 @@ private struct QuickContent: View {
         let direct = talking && app.dialogue.usesGPTLive
         VStack(spacing: QuickPanelLayout.gap) {
             HStack(spacing: 6) {
-                if chat.items.isEmpty || talking {
+                if !chat.hasTranscript || talking {
                     RoundButton("gearshape", "Настройки") { app.openSettings(talking ? .voice : app.preferences) }
                 } else {
-                    RoundButton("square.and.pencil", "Новый чат") { app.startChat() }.disabled(workspace.blocked)
+                    RoundButton("square.and.pencil", "Новый чат") { app.startChat() }.disabled(workspace.navigationBlocked)
                 }
                 Spacer(minLength: 4)
                 HStack(spacing: 7) {
@@ -336,7 +339,7 @@ private struct QuickContent: View {
                 RoundButton("arrow.up.left.and.arrow.down.right", "Открыть полное окно") { app.showMain() }
                     .accessibilityIdentifier("OpenMain")
             }.frame(height: QuickPanelLayout.header).padding(.horizontal, 3)
-            if !direct && !chat.items.isEmpty {
+            if !direct && chat.hasTranscript {
                 Transcript(workspace: workspace, chat: chat, quick: true, talking: talking)
             }
             VStack(spacing: 8) {

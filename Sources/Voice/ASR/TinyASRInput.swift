@@ -1,6 +1,7 @@
 import AVFoundation
 import Combine
 import Foundation
+import os
 
 enum TinyASREvent: Equatable, Sendable {
     case partial(String)
@@ -96,9 +97,9 @@ final class TinyASRInput {
         listeningID = nil
         isFinishing = false
         onEvent = nil
+        if let id { worker.cancel(id: id) }
         microphone?.stop()
         microphone = nil
-        if let id { worker.cancel(id: id) }
     }
 
     private func checkActive(_ id: UUID) throws {
@@ -186,72 +187,194 @@ private final class TinyASRMicrophone {
     }
 }
 
-/// Owns the cached models, audio queue, and native session outside the UI thread.
-private final class TinyASRWorker: @unchecked Sendable {
+protocol TinyASRDecoding: AnyObject {
+    func append(_ samples: [Float]) throws -> [TinyASREvent]
+    func enableAutomatic()
+    func finish() throws -> String
+    func cancel()
+}
+
+/// Owns the cached models and native session on the decoder queue. The tap
+/// only puts PCM in the bounded inbox and never waits for a native call.
+final class TinyASRWorker: @unchecked Sendable {
+    private struct Request: Sendable {
+        let id: UUID
+        let post: @Sendable (TinyASREvent) -> Void
+    }
+
+    private enum Work: Sendable {
+        case start(language: String, automatic: Bool)
+        case append([Float])
+        case enableAutomatic, finish, overflow, cancel
+    }
+
+    private struct Inbox: Sendable {
+        var request: Request?
+        var work = [Work]()
+        var bufferedSamples = 0
+        var automatic = false
+        var acceptingAudio = false
+        var overflowed = false
+        var draining = false
+
+        mutating func discard() {
+            request = nil
+            work.removeAll()
+            bufferedSamples = 0
+            acceptingAudio = false
+            overflowed = false
+        }
+
+        mutating func next() -> (Request?, Work)? {
+            guard !work.isEmpty else { draining = false; return nil }
+            let step = work.removeFirst()
+            if case let .append(samples) = step { bufferedSamples -= samples.count }
+            return (request, step)
+        }
+    }
+
+    private static let maximumBufferedSamples = 8 * Int(TinyASRRuntime.sampleRate)
+    private static let maximumPendingSteps = 256
+    private let inbox = OSAllocatedUnfairLock(initialState: Inbox())
     private let queue = DispatchQueue(label: "SuperGem.TinyASR", qos: .userInitiated)
+    private let makeUtterance: (@Sendable (String, Bool) throws -> any TinyASRDecoding)?
     private var runtime: TinyASRRuntime?
-    private var active: (id: UUID, utterance: TinyASRUtterance, post: @Sendable (TinyASREvent) -> Void)?
+    private var active: (id: UUID, utterance: any TinyASRDecoding)?
+
+    init(makeUtterance: (@Sendable (String, Bool) throws -> any TinyASRDecoding)? = nil) {
+        self.makeUtterance = makeUtterance
+    }
 
     func start(id: UUID, language: String, automatic: Bool, post: @escaping @Sendable (TinyASREvent) -> Void) {
-        queue.async {
-            do {
-                let runtime = try self.runtime ?? Self.loadRuntime()
-                self.runtime = runtime
-                let utterance = try TinyASRUtterance(runtime: runtime, language: language, automatic: automatic)
-                self.active = (id, utterance, post)
-            } catch {
-                post(.failure(error.localizedDescription))
-            }
+        schedule { state in
+            state.discard()
+            state.request = Request(id: id, post: post)
+            state.automatic = automatic
+            state.acceptingAudio = true
+            state.work.append(.start(language: language, automatic: automatic))
         }
     }
 
     func append(_ samples: [Float], id: UUID) {
-        queue.async {
-            guard let active = self.active, active.id == id else { return }
-            do {
-                for event in try active.utterance.append(samples) {
-                    if case .final = event { self.active = nil }
-                    active.post(event)
-                }
-            } catch {
-                self.fail(error, id: id)
+        guard !samples.isEmpty else { return }
+        schedule { state in
+            guard state.request?.id == id, state.acceptingAudio else { return }
+            guard samples.count <= Self.maximumBufferedSamples - state.bufferedSamples,
+                  state.work.count < Self.maximumPendingSteps else {
+                // A missing span could change what the user said. Reject this
+                // turn and release its PCM instead of decoding discontinuous audio.
+                state.acceptingAudio = false
+                state.overflowed = true
+                state.bufferedSamples = 0
+                state.work = [.overflow]
+                return
             }
+            state.work.append(.append(samples))
+            state.bufferedSamples += samples.count
         }
     }
 
     func enableAutomatic(id: UUID) {
-        queue.async {
-            guard let active = self.active, active.id == id else { return }
-            active.utterance.enableAutomatic()
+        schedule { state in
+            guard state.request?.id == id, state.acceptingAudio, !state.automatic else { return }
+            state.automatic = true
+            state.work.append(.enableAutomatic)
         }
     }
 
     func finish(id: UUID) {
-        queue.async {
-            guard let active = self.active, active.id == id else { return }
-            do {
-                let text = try active.utterance.finish()
-                self.active = nil
-                active.post(.final(text))
-            } catch {
-                self.fail(error, id: id)
-            }
+        schedule { state in
+            guard state.request?.id == id, state.acceptingAudio else { return }
+            state.acceptingAudio = false
+            state.work.append(.finish)
         }
     }
 
     func cancel(id: UUID) {
-        queue.async {
-            guard self.active?.id == id else { return }
-            self.runtime?.cancel()
-            self.active = nil
+        schedule { state in
+            guard state.request?.id == id else { return }
+            state.discard()
+            state.work.append(.cancel)
         }
     }
 
-    private func fail(_ error: Error, id: UUID) {
-        guard let active, active.id == id else { return }
-        runtime?.cancel()
-        self.active = nil
-        active.post(.failure(error.localizedDescription))
+    private func schedule(_ update: (inout Inbox) -> Void) {
+        let launch = inbox.withLock { state in
+            update(&state)
+            guard !state.draining, !state.work.isEmpty else { return false }
+            state.draining = true
+            return true
+        }
+        if launch { queue.async { self.drain() } }
+    }
+
+    private func drain() {
+        while let (request, step) = inbox.withLock({ $0.next() }) {
+            guard let request else { cancelActive(); continue }
+            if case .overflow = step {
+                cancelActive()
+                complete(request, with: .failure("TinyASR не успевает обработать звук. Повторите фразу."), overflowed: true)
+                continue
+            }
+            guard isCurrent(request) else { continue }
+            do {
+                switch step {
+                case let .start(language, automatic):
+                    cancelActive()
+                    let utterance = try decoder(language, automatic: automatic, request: request)
+                    active = (request.id, utterance)
+                case let .append(samples):
+                    guard let active, active.id == request.id else { continue }
+                    for event in try active.utterance.append(samples) {
+                        if case .final = event {
+                            self.active = nil
+                            complete(request, with: event)
+                            break
+                        }
+                        guard isCurrent(request) else { break }
+                        request.post(event)
+                    }
+                case .enableAutomatic:
+                    if active?.id == request.id { active?.utterance.enableAutomatic() }
+                case .finish:
+                    guard let active, active.id == request.id else { continue }
+                    let text = try active.utterance.finish()
+                    self.active = nil
+                    complete(request, with: .final(text))
+                case .overflow, .cancel:
+                    break
+                }
+            } catch {
+                cancelActive()
+                complete(request, with: .failure(error.localizedDescription))
+            }
+        }
+    }
+
+    private func isCurrent(_ request: Request) -> Bool {
+        inbox.withLock { $0.request?.id == request.id && !$0.overflowed }
+    }
+
+    private func complete(_ request: Request, with event: TinyASREvent, overflowed: Bool = false) {
+        let deliver = inbox.withLock { state in
+            guard state.request?.id == request.id, state.overflowed == overflowed else { return false }
+            state.discard()
+            return true
+        }
+        if deliver { request.post(event) }
+    }
+
+    private func cancelActive() {
+        active?.utterance.cancel()
+        active = nil
+    }
+
+    private func decoder(_ language: String, automatic: Bool, request: Request) throws -> any TinyASRDecoding {
+        if let makeUtterance { return try makeUtterance(language, automatic) }
+        let runtime = try self.runtime ?? Self.loadRuntime()
+        self.runtime = runtime
+        guard isCurrent(request) else { throw CancellationError() }
+        return try TinyASRUtterance(runtime: runtime, language: language, automatic: automatic)
     }
 
     private static func loadRuntime() throws -> TinyASRRuntime {

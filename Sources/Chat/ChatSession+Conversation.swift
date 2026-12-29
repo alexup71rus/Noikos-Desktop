@@ -11,6 +11,10 @@ extension ChatSession {
             switch try await routeScreenRequest(control, index: index, request: request, allowTools: allowTools) {
             case .handled: return
             case .conversation: break
+            case .withoutInspection:
+                screenControl = nil
+                screenContext = [screenContext, ScreenRequestControl.unavailableInstruction]
+                    .compactMap { $0 }.joined(separator: "\n")
             case .declined:
                 // A failed check is final for this utterance. Do not offer the same
                 // tool to the main conversation and ask the verifier a second time.

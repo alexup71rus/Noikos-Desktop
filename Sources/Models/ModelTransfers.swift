@@ -36,20 +36,26 @@ enum HuggingFace {
     }
 
     static func relocatedAsset(_ asset: ModelAsset, configuration: URLSessionConfiguration) async throws -> ModelAsset? {
-        let url = URL(string: "https://huggingface.co/api/models")!.appending(path: asset.repo)
-            .appending(path: "revision/main").appending(queryItems: [.init(name: "blobs", value: "true")])
         let session = URLSession(configuration: configuration)
         defer { session.invalidateAndCancel() }
-        let metadata = try await fetch(Metadata.self, from: url, session: session)
+        let metadata = try await mainMetadata(asset.repo, session: session)
         return matchingAsset(for: asset, among: metadata.siblings, repository: asset.repo, excluding: asset.file)
     }
 
     private static func matchingAsset(for asset: ModelAsset, among entries: [Metadata.Entry], repository: String,
                                       excluding path: String? = nil) -> ModelAsset? {
-        entries.lazy.filter { $0.rfilename != path }.compactMap { entry -> ModelAsset? in
+        let matches = entries.lazy.filter { $0.rfilename != path }.compactMap { entry -> ModelAsset? in
             guard let lfs = entry.lfs, lfs.isValid else { return nil }
-            return ModelAsset(repo: repository, file: entry.rfilename, size: lfs.size, sha256: lfs.sha256.lowercased())
-        }.first(where: asset.matches)
+            let candidate = ModelAsset(repo: repository, file: entry.rfilename, size: lfs.size, sha256: lfs.sha256.lowercased())
+            return asset.matches(candidate) ? candidate : nil
+        }
+        return matches.first(where: { $0.file == asset.file }) ?? matches.first
+    }
+
+    private static func mainMetadata(_ repository: String, session: URLSession) async throws -> Metadata {
+        let url = URL(string: "https://huggingface.co/api/models")!.appending(path: repository)
+            .appending(path: "revision/main").appending(queryItems: [.init(name: "blobs", value: "true")])
+        return try await fetch(Metadata.self, from: url, session: session)
     }
 
     static func search(_ query: String, session: URLSession = .shared) async throws -> [String] {
@@ -72,9 +78,7 @@ enum HuggingFace {
 
     static func files(_ repository: String, session: URLSession = .shared) async throws -> [ModelFile] {
         guard validRepository(repository) else { throw SuperGemError("Укажите репозиторий в формате автор/модель.") }
-        let url = URL(string: "https://huggingface.co/api/models")!.appending(path: repository)
-            .appending(queryItems: [.init(name: "blobs", value: "true")])
-        let metadata = try await fetch(Metadata.self, from: url, session: session)
+        let metadata = try await mainMetadata(repository, session: session)
         let knownRepository = ModelFile.featured.first { $0.repo.caseInsensitiveCompare(repository) == .orderedSame }
         // A repository can mix formats. Inspect each actual GGUF before using it.
         let candidates = metadata.siblings.filter { entry in

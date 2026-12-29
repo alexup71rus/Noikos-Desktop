@@ -231,7 +231,7 @@ private struct StoragePreferencesSection: View {
                             .disabled(scanning)
                         if (summary?.oldAttachmentsBytes ?? 0) > 0 {
                             Button("Удалить старые вложения") { cleanOldAttachments() }
-                                .disabled(scanning || chat.localGenerationActive)
+                                .disabled(scanning || chat.localGenerationActive || chat.loadingHistory)
                         }
                         Spacer()
                     }.controlSize(.small)

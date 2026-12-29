@@ -143,8 +143,13 @@ private final class FakeLiveSession: LiveConversation {
 private actor DelayedVoiceEngine: ChatInference {
     var waiting = true
     let finalText: String
-    init(finalText: String = "Первая фраза. Вторая фраза.") {
+    let streamedText: String
+    let reachesOutputLimit: Bool
+    init(finalText: String = "Первая фраза. Вторая фраза.", streamedText: String = "Первая фраза. Вт",
+         reachesOutputLimit: Bool = false) {
         self.finalText = finalText
+        self.streamedText = streamedText
+        self.reachesOutputLimit = reachesOutputLimit
     }
     func releaseReply() { waiting = false }
     func unload() {}
@@ -152,8 +157,9 @@ private actor DelayedVoiceEngine: ChatInference {
                   forceTool: Bool, options: LocalOptions, onText: @escaping @Sendable (String) -> Void) async throws -> Reply {
         XCTAssertTrue(tools.isEmpty)
         XCTAssertFalse(thinking)
-        onText("Первая фраза. Вт")
+        if !streamedText.isEmpty { onText(streamedText) }
         while waiting { try await Task.sleep(for: .milliseconds(10)) }
+        if reachesOutputLimit { throw LocalEngineError.outputLimitReached }
         onText("орая фраза.")
         return Reply(text: finalText)
     }
@@ -313,6 +319,66 @@ final class VoiceDialogueTests: XCTestCase {
         speaker.hold = false
         try await fixture.wait { microphone.events.count == 2 }
         XCTAssertEqual(speaker.replies, ["Первая фраза.", final])
+    }
+
+    func testOutputLimitSpeaksAvailableTextAndContinuesLiveDialogue() async throws {
+        let partial = "Первая фраза. Продолжение"
+        let earlySentence = "  Первая фраза."
+        let fastPartial = earlySentence + " Продолжение"
+        for (fast, text) in [(true, fastPartial), (false, partial), (true, "")] {
+            let fixture = try ChatFixture()
+            defer { fixture.close() }
+            try await fixture.withModel()
+            let engine = DelayedVoiceEngine(streamedText: text, reachesOutputLimit: true)
+            let workspace = fixture.workspace(engine)
+            workspace.chat.toolsEnabled = false
+            workspace.chat.settings.thinking = false
+            let mic = TestMicrophone(), speaker = TestSpeaker()
+            let call = VoiceDialogue(input: mic, output: speaker, defaults: fixture.defaults)
+            call.fastReplies = fast
+            call.cues.enabled = false
+            defer { call.end() }
+            call.begin(in: workspace)
+            try await fixture.wait { mic.recording }
+            mic.events[0](.final("Продолжай"))
+            if fast && !text.isEmpty {
+                speaker.hold = true
+                try await fixture.wait { speaker.replies == [earlySentence] }
+            }
+            await engine.releaseReply()
+            try await fixture.wait { !workspace.chat.busy }
+            speaker.hold = false
+            try await fixture.wait { mic.recording && mic.events.count == 2 }
+
+            let expected = text.isEmpty ? [VoiceCue.failure.text(call.choice.language)] :
+                fast ? [earlySentence, "Продолжение"] : [partial]
+            XCTAssertEqual(speaker.replies, expected)
+            XCTAssertEqual(workspace.chat.items.last?.text, text)
+            XCTAssertEqual(workspace.chat.items.last?.interruption, .outputLimit)
+        }
+    }
+
+    func testStoppingChatDuringFastSpeechCancelsOutputAndMicrophoneRestart() async throws {
+        let fixture = try ChatFixture()
+        defer { fixture.close() }
+        try await fixture.withModel()
+        let workspace = fixture.workspace(DelayedVoiceEngine(reachesOutputLimit: true))
+        let mic = TestMicrophone(), speaker = TestSpeaker()
+        speaker.hold = true
+        let call = VoiceDialogue(input: mic, output: speaker, defaults: fixture.defaults)
+        call.fastReplies = true
+        defer { call.end() }
+        call.begin(in: workspace)
+        try await fixture.wait { mic.recording }
+        mic.events[0](.final("Продолжай"))
+        try await fixture.wait { speaker.replies == ["Первая фраза."] }
+        workspace.chat.stop()
+        try await fixture.wait { !workspace.chat.busy && !call.active }
+        speaker.hold = false
+        XCTAssertEqual(workspace.chat.items.last?.interruption, .stopped)
+        XCTAssertEqual(speaker.replies, ["Первая фраза."])
+        XCTAssertEqual(mic.events.count, 1)
+        XCTAssertFalse(mic.recording)
     }
 
     func testVoiceSearchSpeaksTheFinalReplyWithAndWithoutFastReplies() async throws {

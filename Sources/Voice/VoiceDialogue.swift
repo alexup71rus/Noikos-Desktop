@@ -24,7 +24,7 @@ final class VoiceDialogue: ObservableObject {
         case off, ready, starting, listening, finishing, waiting, speaking
     }
     enum Activation: Equatable { case shortcut, pointer, live }
-    private enum Speech { case preview, reply, progress, failure }
+    private enum Speech: Equatable { case preview, reply, progress, failure(resume: Bool) }
 
     struct FeedbackTiming {
         var lookup: Duration = .seconds(VoiceDefaults.shared.settings.timingSeconds.lookup)
@@ -501,12 +501,15 @@ final class VoiceDialogue: ObservableObject {
             return
         }
         guard let session, let last = session.items.last, last.id == turn, !last.user, session.skillDraft == nil,
-              last.interruption == nil else { end(); return }
+              last.interruption == nil || last.interruption == .outputLimit else { end(); return }
         turn = nil
         clearFeedback()
-        let failed = last.problem != nil || last.failedToolResponse
-        let kind: Speech = failed ? .failure : .reply
-        var reply = failed ? VoiceCue.failure.text(choice.language) : last.text
+        let truncated = last.interruption == .outputLimit
+        var reply = last.text
+        let failed = truncated ? reply.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            : last.problem != nil || last.failedToolResponse
+        let kind: Speech = failed ? .failure(resume: truncated) : .reply
+        if failed { reply = VoiceCue.failure.text(choice.language) }
         if !failed, let earlySentence, reply.hasPrefix(earlySentence) {
             reply = String(reply.dropFirst(earlySentence.count)).trimmingCharacters(in: .whitespacesAndNewlines)
         }
@@ -673,7 +676,7 @@ final class VoiceDialogue: ObservableObject {
         level = 0
         outputActivity = PlaybackSpeechActivity()
         publishSpeechLevel(nil)
-        if kind == .failure {
+        if kind == .failure(resume: false) {
             screenViewing.stop()
             fadeCaption(after: 3)
             cleanUp()

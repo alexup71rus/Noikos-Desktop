@@ -46,9 +46,11 @@ struct ContextMemory: Codable, Equatable {
             let writes = failed ? answer.completedWriteIDs : []
             var retainedIDs: Set<String>?
             if failed {
-                // Skip interrupted lookups and media while preserving verified write receipts.
+                // A length limit cuts the answer short, but completed searches
+                // remain useful. Do not replay private reads or a cancelled lookup.
                 var ids = writes
-                if !interrupted && !answer.hasUnconfirmedWrite, !answer.sources.isEmpty || !answer.references.isEmpty {
+                if !interrupted || answer.interruption == .outputLimit,
+                   !answer.hasUnconfirmedWrite, !answer.sources.isEmpty || !answer.references.isEmpty {
                     ids.formUnion(Self.searchCallIDs(answer.toolTurns))
                 }
                 retainedIDs = ids

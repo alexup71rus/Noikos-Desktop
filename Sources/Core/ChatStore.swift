@@ -107,14 +107,31 @@ final class ChatStore: @unchecked Sendable {
     }
 
     func load() throws -> ChatSnapshot? {
-        try queue.sync {
-            do {
-                loadFailed = false
-                return try restore()
-            } catch {
-                loadFailed = true
-                throw error
+        try queue.sync { try loadOnQueue() }
+    }
+
+    static let previewCount = 24
+
+    func loadInBackground(showRecent: @escaping @MainActor @Sendable ([ChatItem]) -> Void) async throws -> ChatSnapshot? {
+        try await withCheckedThrowingContinuation { continuation in
+            queue.async {
+                let result = Result {
+                    try self.loadOnQueue { recent in
+                        DispatchQueue.main.async { showRecent(recent) }
+                    }
+                }
+                continuation.resume(with: result)
             }
+        }
+    }
+
+    private func loadOnQueue(showRecent: (([ChatItem]) -> Void)? = nil) throws -> ChatSnapshot? {
+        do {
+            loadFailed = false
+            return try restore(showRecent: showRecent)
+        } catch {
+            loadFailed = true
+            throw error
         }
     }
 
@@ -153,7 +170,7 @@ final class ChatStore: @unchecked Sendable {
         return index.valid ? index : nil
     }
 
-    private func restore() throws -> ChatSnapshot? {
+    private func restore(showRecent: (([ChatItem]) -> Void)?) throws -> ChatSnapshot? {
         let primary = try read(indexURL)
         let latest = try decodeIndex(primary)
         let backup = latest == nil ? try read(backupURL) : try? read(backupURL)
@@ -173,7 +190,8 @@ final class ChatStore: @unchecked Sendable {
         var photos = Set<UUID>()
         var missingPhoto = false
         var damaged: [UUID: UUID] = [:]
-        let items = try index.rows.enumerated().map { position, id -> ChatItem in
+        func readItem(at position: Int) throws -> ChatItem {
+            let id = index.rows[position]
             let user = position.isMultiple(of: 2)
             let expected = index.messageIDs?[position]
             guard let data = try read(rowURL(id)), var row = try? decoder.decode(Row.self, from: data),
@@ -197,6 +215,16 @@ final class ChatStore: @unchecked Sendable {
             }
             return row.item
         }
+        // Decode the visible tail once. Only the complete snapshot has usable
+        // provider boundaries, compaction offsets and attachment ownership.
+        let count = index.rows.count
+        let split = showRecent != nil && count > Self.previewCount ? count - Self.previewCount : count
+        let recent = try (split..<count).map(readItem)
+        if !recent.isEmpty { showRecent?(recent) }
+        var items = [ChatItem]()
+        items.reserveCapacity(count)
+        for position in 0..<split { items.append(try readItem(at: position)) }
+        items.append(contentsOf: recent)
         guard damaged.count < items.count else { throw SuperGemError("Не удалось прочитать сообщения чата.") }
         manifest = index
         damagedRows = damaged
@@ -337,15 +365,14 @@ final class ChatStore: @unchecked Sendable {
 
     // The active session drains pending writes and pauses editing before the
     // maintenance pass. Inactive histories have no writer.
-    func detachPhotos(_ expired: Set<UUID>) throws -> Set<UUID> {
+    func detachPhotos(_ expired: Set<UUID>) throws {
         guard let index = try decodeIndex(read(indexURL)) else {
             throw SuperGemError("Не удалось прочитать индекс переписки.")
         }
         let decoder = PropertyListDecoder()
         let encoder = PropertyListEncoder()
         encoder.outputFormat = .binary
-        var detached = Set<UUID>()
-        var changes = [(URL, Data)]()
+        var changes = [(url: URL, original: Data, updated: Data)]()
         for (position, id) in index.rows.enumerated() {
             let url = rowURL(id)
             let data = try Data(contentsOf: url)
@@ -357,13 +384,21 @@ final class ChatStore: @unchecked Sendable {
             let removing = expired.intersection(row.photos)
             guard !removing.isEmpty else { continue }
             row.photos.removeAll { removing.contains($0) }
-            changes.append((url, try encoder.encode(row)))
-            detached.formUnion(removing)
+            changes.append((url, data, try encoder.encode(row)))
         }
         // Validate the entire transcript before modifying any row. If a
         // write fails, the caller leaves every original JPEG on disk.
-        for (url, data) in changes { try data.write(to: url, options: .atomic) }
-        return detached
+        for (offset, change) in changes.enumerated() {
+            do { try change.updated.write(to: change.url, options: .atomic) }
+            catch {
+                // Avoid turning a JPEG into an orphan on the next open if a
+                // later row was locked. A retry also handles partial rollback.
+                for prior in changes.prefix(offset) {
+                    try? prior.original.write(to: prior.url, options: .atomic)
+                }
+                throw error
+            }
+        }
     }
 
     private func pruneOrphans(rows: Set<UUID>, photos: Set<UUID>) {

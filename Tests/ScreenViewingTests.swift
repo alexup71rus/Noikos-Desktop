@@ -508,6 +508,7 @@ final class ScreenViewingTests: XCTestCase {
         XCTAssertEqual(reply.interruption, .outputLimit)
         XCTAssertEqual(reply.screenInspection, true)
         XCTAssertTrue(reply.attachments.isEmpty)
+        XCTAssertEqual(fixture.speaker.replies, [reply.text])
     }
 
     func testDirectLookAnswersOnceAndKeepsImageAndReasoningOutOfHistory() async throws {
@@ -679,7 +680,10 @@ final class ScreenViewingTests: XCTestCase {
 
     func testRejectedFollowUpCannotAuthorizeCaptureWithASecondDecision() async throws {
         let engine = ScriptedEngine([
-            { _, _ in Reply(text: "", calls: [.init(name: "look_at_screen", arguments: [:])]) },
+            { _, tools in
+                XCTAssertFalse(tools.contains { ScreenRequestControl.reserved($0.name) })
+                return Reply(text: "", calls: [.init(name: "look_at_screen", arguments: [:])])
+            },
             { _, tools in
                 XCTAssertFalse(tools.contains { ScreenRequestControl.reserved($0.name) })
                 return Reply(text: "Это был номер выхода.")
@@ -695,6 +699,41 @@ final class ScreenViewingTests: XCTestCase {
         XCTAssertEqual(checks.compactMap { $0.last?.text }, [question])
         XCTAssertTrue(f.capture.captures.isEmpty)
         XCTAssertEqual(f.speaker.replies.last, "Это был номер выхода.")
+    }
+
+    func testRejectedLookAfterPreviousFrameExpiresCannotBeRecheckedDuringRepair() async throws {
+        let look = ToolCall(name: ScreenRequestControl.look.name, arguments: [:])
+        let engine = ScriptedEngine([
+            { _, tools in
+                XCTAssertTrue(tools.contains { $0.name == look.name })
+                return Reply(text: "", calls: [look])
+            },
+            { _, _ in Reply(text: "Выход 9.") },
+            { _, tools in
+                XCTAssertFalse(tools.contains { $0.name == look.name })
+                return Reply(text: "", calls: [look])
+            },
+            { messages, tools in
+                XCTAssertFalse(tools.contains { $0.name == look.name })
+                XCTAssertTrue(messages.contains { $0.text == "Выход 9." })
+                XCTAssertTrue(messages.allSatisfy { $0.images.isEmpty })
+                return Reply(text: "Я назвала девятый выход.")
+            }
+        ], decisions: ["LOOK", "NONE", "LOOK"])
+        let f = try await ScreenFixture([], engine: engine)
+        defer { f.close() }
+        f.enable()
+        let first = "Какой выход на экране?", followUp = "Какой номер ты назвала?"
+        try await f.ask(first)
+        XCTAssertEqual(f.workspace.chat.items.last?.screenInspection, true)
+        f.workspace.chat.forgetScreenFrame()
+
+        try await f.ask(followUp)
+
+        let checks = await engine.decisionInputs
+        XCTAssertEqual(checks.compactMap { $0.last?.text }, [first, followUp])
+        XCTAssertEqual(f.capture.count, 1)
+        XCTAssertEqual(f.speaker.replies, ["Выход 9.", "Я назвала девятый выход."])
     }
 
 }

@@ -18,7 +18,15 @@ final class ChatSession: ObservableObject {
     @Published private(set) var items: [ChatItem] = []
     // Streaming updates usually need no copy of the full transcript.
     private var hasEmptySlots = false
-    var messages: [ChatItem] { hasEmptySlots ? items.filter { $0.removed != true } : items }
+    // The preview is display-only. Prompts and snapshots always use full pairs.
+    @Published private(set) var historyPreview: [ChatItem]?
+    private var historyLoad: Task<Void, Never>?
+    var loadingHistory: Bool { historyPreview != nil }
+    var hasTranscript: Bool { !items.isEmpty || historyPreview?.isEmpty == false }
+    var messages: [ChatItem] {
+        if let historyPreview { return historyPreview }
+        return hasEmptySlots ? items.filter { $0.removed != true } : items
+    }
     @Published private(set) var busy = false
     // Ephemeral, scoped to the assistant turn. Never put progress speech or tool arguments in history.
     let voiceLookup = PassthroughSubject<(turn: UUID, event: VoiceLookupEvent), Never>()
@@ -127,7 +135,7 @@ final class ChatSession: ObservableObject {
 
     init(catalog: ModelCatalog, skills: SkillLibrary, hub: ToolHub,
          engine: any ChatInference = LocalEngine(), defaults: UserDefaults = .standard, store: ChatStore? = nil,
-         studioAdapterDirectory: URL? = nil, roles: AssistantRoles? = nil) {
+         studioAdapterDirectory: URL? = nil, roles: AssistantRoles? = nil, loadInBackground: Bool = false) {
         self.roles = roles ?? AssistantRoles(defaults: defaults)
         self.engine = engine
         self.defaults = defaults
@@ -139,19 +147,23 @@ final class ChatSession: ObservableObject {
         self.hub = hub
         syncModel()
         catalog.selectionChanged.sink { [weak self] in self?.syncModel() }.store(in: &observers)
-        do {
-            if let restored = try store?.load() {
-                hasEmptySlots = restored.items.contains { $0.removed == true }
-                items = restored.items
-                contextStart = restored.contextStart
-                currentScope = restored.currentScope
-                memory = restored.memory
-                usage = restored.usage
-                self.error = restored.recoveryNotice
+        if let store, loadInBackground {
+            historyPaused = true
+            historyPreview = []
+            historyLoad = Task { [weak self] in
+                do {
+                    let restored = try await store.loadInBackground { [weak self] recent in
+                        guard self?.loadingHistory == true else { return }
+                        self?.historyPreview = recent.filter { $0.removed != true }
+                    }
+                    self?.restore(.success(restored))
+                } catch { self?.restore(.failure(error)) }
+                self?.historyPaused = false
+                self?.historyPreview = nil
+                self?.historyLoad = nil
             }
-        } catch {
-            hasUnavailableHistory = true
-            self.error = "Не удалось открыть сохранённую историю чата."
+        } else if let store {
+            restore(Result { try store.load() })
         }
         refreshServers()
         skills.$disabledSkillIDs.dropFirst().sink { [weak self] disabled in
@@ -189,6 +201,25 @@ final class ChatSession: ObservableObject {
         adapters.observe { [weak self] in
             guard let self else { return true }
             return self.busy || self.improvingSkill
+        }
+    }
+
+    func waitForHistory() async { await historyLoad?.value }
+
+    private func restore(_ result: Result<ChatSnapshot?, Error>) {
+        switch result {
+        case .success(let restored?):
+            hasEmptySlots = restored.items.contains { $0.removed == true }
+            items = restored.items
+            contextStart = restored.contextStart
+            currentScope = restored.currentScope
+            memory = restored.memory
+            usage = restored.usage
+            error = restored.recoveryNotice
+        case .success(nil): break
+        case .failure:
+            hasUnavailableHistory = true
+            error = "Не удалось открыть сохранённую историю чата."
         }
     }
 
@@ -275,6 +306,7 @@ final class ChatSession: ObservableObject {
 
     // A background notification can still reach the old session during a switch.
     func pauseHistory(discarding: Bool) async throws {
+        await waitForHistory()
         guard !historyPaused, !localGenerationActive, resetTask == nil, approval == nil,
               skillDraft == nil else { throw SuperGemError("Дождитесь завершения текущего действия.") }
         historyPaused = true
@@ -325,7 +357,7 @@ final class ChatSession: ObservableObject {
     }
 
     func cleanOldAttachments(in root: URL) async throws -> StorageMaintenance.AttachmentCleanup {
-        guard historyChange == nil else { throw SuperGemError("Дождитесь сохранения чата.") }
+        guard !loadingHistory, historyChange == nil else { throw SuperGemError("Дождитесь сохранения чата.") }
         try await pauseHistory(discarding: false)
         defer { resumeHistory() }
         let result = await Task.detached(priority: .utility) {
