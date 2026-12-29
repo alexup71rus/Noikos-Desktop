@@ -82,7 +82,24 @@ final class CompanionGazeTests: XCTestCase {
         XCTAssertEqual((screen.maxY - target.y) / screen.height, (next.maxY - moved.y) / next.height, accuracy: 1e-6)
     }
 
-    @MainActor func testLiveRigUsesActualEyePositionAndHoldsTheGazeThroughIdleMotion() throws {
+    func testCursorOverForeheadOfCroppedPortraitCanLiftTheEyes() {
+        let frame = CGRect(x: -390, y: -184, width: 340, height: 616)
+        let eyes = CGPoint(x: frame.midX, y: frame.maxY - 115)
+        var gaze = CompanionGaze()
+        func step(_ t: Double, dy: CGFloat) -> SIMD2<Float> {
+            gaze.live(at: t, pointer: CGPoint(x: eyes.x, y: eyes.y + dy), frame: frame,
+                      screen: screen, eyes: eyes, animateIdle: false)
+        }
+        _ = step(0, dy: 0)
+        let above = step(0.1, dy: 90)
+        XCTAssertGreaterThan(above.y, 0)
+        XCTAssertEqual(above.x, 0)
+        XCTAssertEqual(step(0.2, dy: 0), .zero)
+        XCTAssertEqual(step(0.3, dy: -90).y, -above.y, accuracy: 0.001)
+        XCTAssertEqual(step(2.4, dy: -90), .zero)
+    }
+
+    @MainActor func testLiveRigUsesActualEyePositionAndHoldsTheGaze() throws {
         let character = try LiveCharacter(url: LiveCharacter.bundledURL)
         let eye = character.scene.eyePosition(in: frame)
         XCTAssertTrue(frame.contains(eye))

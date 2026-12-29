@@ -67,6 +67,12 @@ final class ChatSession: ObservableObject {
         return result
     }
     var contextLimit: Int { settings.effectiveLimit(capabilities) }
+    var contextUsage: ContextUsage? {
+        let limit = contextLimit
+        guard usage > 0, limit > 0, (catalog.current != nil || selectedRemote != nil),
+              hasRetainedContext else { return nil }
+        return ContextUsage(tokens: usage, limit: limit)
+    }
     var supportsTemperature: Bool {
         guard var profile = selectedRemote else { return true }
         profile.reasoning = settings.effort

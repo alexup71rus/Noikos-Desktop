@@ -178,6 +178,30 @@ final class ScreenViewingTests: XCTestCase {
         XCTAssertFalse(app.handleMenuShortcut("v"))
     }
 
+    func testCompanionPanelMenuHidesVisibleCharacter() async throws {
+        let f = try await ScreenFixture([])
+        defer { f.close() }
+        let app = f.controller()
+        defer { app.companion.dismiss() }
+        app.companion.opacity = 0
+        app.companion.restore()
+        let panel = try XCTUnwrap(NSApp.windows.compactMap { $0 as? CompanionPanel }.first(where: \.isVisible))
+        let host = try XCTUnwrap(panel.contentView)
+        let event = try XCTUnwrap(NSEvent.mouseEvent(with: .rightMouseDown, location: .zero, modifierFlags: [],
+                                                    timestamp: 0, windowNumber: panel.windowNumber, context: nil,
+                                                    eventNumber: 1, clickCount: 1, pressure: 1))
+        let menu = try XCTUnwrap(host.menu(for: event))
+        menu.update()
+        for title in ["Открыть чат", "Настроить персонажа…", "Скрыть"] {
+            XCTAssertTrue(try XCTUnwrap(menu.item(withTitle: title)).isEnabled, title)
+        }
+        try select("Скрыть", in: menu)
+        XCTAssertFalse(panel.isVisible)
+        XCTAssertFalse(app.companion.enabled)
+        XCTAssertFalse(DesktopCompanion(defaults: f.data.defaults).enabled)
+        XCTAssertEqual(app.statusMenu().item(withTitle: "Показывать персонажа")?.state, .off)
+    }
+
     func testMenuSettingsAndRestoredPreferencesShareOneSwitch() async throws {
         let f = try await ScreenFixture([])
         defer { f.close() }
@@ -194,8 +218,7 @@ final class ScreenViewingTests: XCTestCase {
         let restored = ScreenViewing(defaults: f.data.defaults, environment: f.capture.environment)
         XCTAssertTrue(restored.enabled)
         XCTAssertEqual(restored.settings, f.viewing.settings)
-        let petMenu = NSMenu()
-        app.addConversationControls(to: petMenu)
+        let petMenu = app.companionMenu()
         XCTAssertEqual(petMenu.item(withTitle: screenTitle)?.state, .on)
         XCTAssertEqual(petMenu.item(withTitle: screenTitle)?.subtitle, "Только по просьбе")
         try select(screenTitle, in: petMenu)
@@ -229,8 +252,7 @@ final class ScreenViewingTests: XCTestCase {
         XCTAssertEqual(app.statusMenu().item(withTitle: title)?.state, .on)
         try select(title, in: app.statusMenu())
         XCTAssertFalse(app.companion.clickThrough)
-        let petMenu = NSMenu()
-        app.addConversationControls(to: petMenu)
+        let petMenu = app.companionMenu()
         try select(title, in: petMenu)
         XCTAssertTrue(app.companion.clickThrough)
         app.companion.clickThrough = false
@@ -312,8 +334,7 @@ final class ScreenViewingTests: XCTestCase {
         f.enable()
         try select("Начать Live", in: app.statusMenu())
         try await f.data.wait { f.mic.recording }
-        let menu = NSMenu()
-        app.addConversationControls(to: menu)
+        let menu = app.companionMenu()
         XCTAssertNil(menu.item(withTitle: "Начать Live"))
         XCTAssertEqual(menu.item(withTitle: screenTitle)?.subtitle, "Только по просьбе")
         try select("Завершить разговор", in: menu)

@@ -4,6 +4,32 @@ import XCTest
 
 final class LiveEventPlaybackTests: XCTestCase {
     @MainActor
+    func testIdleExpressionYieldsToGazeButExplicitGestureKeepsItsPose() throws {
+        let character = try fixture()
+        let expression = try XCTUnwrap(character.expressionLibrary.first)
+        try character.configureAnimations([expression.bindingID: [.idle, .dragging]])
+        var animation = LiveCharacterAnimation(character: character)
+        func advance(_ event: CompanionEvent, frames: Int = 40) -> [String: Float] {
+            var pose = [String: Float]()
+            for _ in 0..<frames {
+                pose = animation.parameters(delta: 1 / 30, phase: .idle, level: 0, cursor: SIMD2(0, -0.5),
+                                            reduceMotion: false, physicsStrength: 0, event: event)
+            }
+            return pose
+        }
+        let down = advance(.idle)
+        XCTAssertLessThan(try XCTUnwrap(down["ParamAngleY"]), 0)
+        XCTAssertLessThan(try XCTUnwrap(down["ParamEyeBallY"]), 0)
+        let first = advance(.dragging, frames: 1)
+        XCTAssertLessThan(try XCTUnwrap(first["ParamEyeBallY"]), 0)
+        let gesture = advance(.dragging)
+        XCTAssertEqual(try XCTUnwrap(gesture["ParamAngleY"]), 14, accuracy: 0.001)
+        XCTAssertEqual(try XCTUnwrap(gesture["ParamEyeBallY"]), 0.7, accuracy: 0.001)
+        XCTAssertGreaterThan(try XCTUnwrap(advance(.idle, frames: 1)["ParamEyeBallY"]), 0)
+        XCTAssertLessThan(try XCTUnwrap(advance(.idle)["ParamEyeBallY"]), 0)
+    }
+
+    @MainActor
     func testClickUsesDeclaredFadeForAnAssignedMotion() async throws {
         let character = try fixture(fade: 0.25)
         let entry = try XCTUnwrap(character.motionLibrary.first { $0.name == "lift" })
@@ -125,7 +151,7 @@ final class LiveEventPlaybackTests: XCTestCase {
         files["Expressions"] = [["File": "look.exp3.json"]]
         manifest["FileReferences"] = files
         try JSONSerialization.data(withJSONObject: manifest).write(to: manifestURL)
-        try Data(#"{"Parameters":[{"Id":"ParamAngleY","Value":14,"Blend":"Overwrite"}]}"#.utf8)
+        try Data(#"{"Parameters":[{"Id":"ParamAngleY","Value":14,"Blend":"Overwrite"},{"Id":"ParamEyeBallY","Value":0.7,"Blend":"Overwrite"}]}"#.utf8)
             .write(to: root.appendingPathComponent("look.exp3.json"))
         for (name, value) in [("lift", 16), ("lower", -18)] {
             let payload = """

@@ -95,6 +95,7 @@ struct Composer: View {
                 options
                 editor.padding(.vertical, 5)
                 thinkingControl
+                contextStatus
                 control
             }
         } else {
@@ -129,14 +130,18 @@ struct Composer: View {
                 }
                 thinkingControl
                 Spacer(minLength: 2)
-                if chat.compactingHistory {
-                    ProgressView().controlSize(.small).frame(width: 23, height: 23)
-                        .help("Сжимаю историю…").accessibilityLabel("Сжимаю историю")
-                } else if chat.usage > 0 {
-                    ContextGauge(usage: chat.usage, limit: chat.contextLimit, compactions: chat.memory.compressions)
-                }
+                contextStatus
                 control
             }
+        }
+    }
+
+    @ViewBuilder private var contextStatus: some View {
+        if chat.compactingHistory {
+            ProgressView().controlSize(.small).frame(width: 23, height: 23)
+                .help("Сжимаю историю…").accessibilityLabel("Сжимаю историю")
+        } else if let usage = chat.contextUsage {
+            ContextGauge(usage: usage, estimated: models.isRemote, compactions: chat.memory.compressions)
         }
     }
 
@@ -322,19 +327,51 @@ struct Composer: View {
     }
 }
 
+extension ContextUsage {
+    var fraction: Double {
+        guard limit > 0 else { return 0 }
+        return min(1, max(0, Double(tokens) / Double(limit)))
+    }
+
+    func percentage(estimated: Bool) -> String {
+        let value: String
+        if fraction == 0 { value = "0" }
+        else if fraction < 0.01 { value = "<1" }
+        else if fraction < 1 { value = String(min(99, Int((fraction * 100).rounded()))) }
+        else { value = "100" }
+        return (estimated ? "≈" : "") + value + "%"
+    }
+}
+
 private struct ContextGauge: View {
-    let usage: Int
-    let limit: Int
+    let usage: ContextUsage
+    let estimated: Bool
     let compactions: Int
+
     var body: some View {
-        let progress = min(1.0, Double(usage) / Double(max(1, limit)))
-        let help = "Контекст \(usage) из \(limit) токенов. Сжатий \(compactions)"
-        Circle()
-            .stroke(Color.secondary.opacity(0.22), lineWidth: 2.5)
-            .overlay(Circle().trim(from: 0, to: progress)
-                .stroke(ContextUsage(tokens: usage, limit: limit).reachedCompactionThreshold ? Color.warningText : .secondary,
-                        style: StrokeStyle(lineWidth: 2.5, lineCap: .round))
-                .rotationEffect(.degrees(-90)))
-            .frame(width: 13, height: 13).padding(5).help(help).accessibilityLabel(help)
+        let color = usage.reachedCompactionThreshold ? Color.warningText : .secondary
+        let detail = "\(estimated ? "Примерно " : "")\(usage.percentage(estimated: false)), \(usage.tokens) из \(usage.limit) токенов. Сжатий \(compactions)"
+        HStack(spacing: 4) {
+            Circle()
+                .stroke(Color.secondary.opacity(0.22), lineWidth: 2)
+                .overlay {
+                    Circle()
+                        .trim(from: 0, to: usage.fraction)
+                        .stroke(color, style: StrokeStyle(lineWidth: 2, lineCap: .round))
+                        .rotationEffect(.degrees(-90))
+                }
+                .frame(width: 13, height: 13)
+            Text(usage.percentage(estimated: estimated))
+                .font(.system(size: 11, weight: .medium, design: .monospaced))
+                .foregroundStyle(color)
+                .lineLimit(1)
+        }
+        .fixedSize(horizontal: true, vertical: false)
+        .padding(.horizontal, 3)
+        .frame(height: 23)
+        .help("Заполнение контекста: \(detail)")
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("Заполнение контекста")
+        .accessibilityValue(detail)
     }
 }

@@ -40,6 +40,21 @@ extension ApplicationController {
         return menu
     }
 
+    // NSHostingView disables custom actions during AppKit menu validation.
+    // Route the character's commands through the same controller as the status item.
+    func companionMenu() -> NSMenu {
+        let menu = NSMenu()
+        menu.addItem(action("Открыть чат", #selector(showMain), ""))
+        addConversationControls(to: menu)
+        menu.addItem(.separator())
+        menu.addItem(action("Настроить персонажа…", #selector(openCompanionSettings), ""))
+        menu.addItem(action("Скрыть", #selector(hideCompanion), ""))
+        return menu
+    }
+
+    @objc private func openCompanionSettings() { openSettings(.companion) }
+    @objc private func hideCompanion() { companion.enabled = false }
+
     @objc private func setCompanionVisibility(_ sender: NSMenuItem) {
         let desired = sender.state != .on
         if companion.enabled != desired { companion.enabled = desired }
@@ -62,7 +77,7 @@ extension ApplicationController {
         }
     }
 
-    func addConversationControls(to menu: NSMenu) {
+    private func addConversationControls(to menu: NSMenu) {
         if companion.enabled {
             let clicks = action("Пропускать клики", #selector(setCompanionClickThrough(_:)), "")
             clicks.state = companion.clickThrough ? .on : .off

@@ -142,6 +142,30 @@ final class Live2DTests: XCTestCase {
     }
 
     @MainActor
+    func testIdleNodCannotKeepHeadDownWhileLookingAboveEyeLevel() throws {
+        let character = try characterWithMotionFixture(variants: true)
+        let nod = try XCTUnwrap(character.motionLibrary.first { $0.name == "nod" })
+        try character.configureAnimations([nod.bindingID: [.idle]])
+        var animation = LiveCharacterAnimation(character: character)
+        func settle(_ aim: SIMD2<Float>?) -> [String: Float] {
+            var pose = [String: Float]()
+            for _ in 0..<45 {
+                pose = animation.parameters(delta: 1 / 30, phase: .idle, level: 0, cursor: aim,
+                                            reduceMotion: false, physicsStrength: 0)
+            }
+            return pose
+        }
+        XCTAssertLessThan(try XCTUnwrap(settle(nil)["ParamAngleY"]), -14)
+        let near = settle(SIMD2(0, 0.15))
+        XCTAssertGreaterThan(try XCTUnwrap(near["ParamAngleY"]), 0)
+        XCTAssertGreaterThan(try XCTUnwrap(near["ParamEyeBallY"]), 0)
+        let far = settle(SIMD2(-0.64, 0.74))
+        XCTAssertGreaterThan(try XCTUnwrap(far["ParamAngleY"]), try XCTUnwrap(near["ParamAngleY"]))
+        XCTAssertLessThan(try XCTUnwrap(settle(SIMD2(0, -0.15))["ParamAngleY"]), -14)
+        XCTAssertLessThan(try XCTUnwrap(settle(nil)["ParamAngleY"]), -14)
+    }
+
+    @MainActor
     func testIdleMotionLoopsAndCanSettleWhenTurnedOff() async throws {
         let character = try characterWithMotionFixture()
         var animation = LiveCharacterAnimation(character: character)

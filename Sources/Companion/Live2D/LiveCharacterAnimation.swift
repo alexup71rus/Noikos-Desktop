@@ -7,6 +7,7 @@ struct LiveCharacterAnimation {
     private var time = 0.0
     private var idleProgress: Double?
     private var idleMotion = LiveEventTrack<MotionClip>()
+    private var idleExpression = LiveEventTrack<ExpressionClip>()
     private var eventMotion = LiveEventTrack<MotionClip>()
     private var eventExpression = LiveEventTrack<ExpressionClip>()
     private var emojiMotion = LiveEventTrack<MotionClip>()
@@ -19,6 +20,7 @@ struct LiveCharacterAnimation {
     private var weights = SIMD3<Float>.zero
     private var gaze = SIMD2<Float>.zero
     private var gazeWeight: Float = 0
+    private var opposingNodWeight: Float = 0
     private var mouth: Float = 0
     private var lipSyncWeight: Float = 0
     private var physicsWasActive = false
@@ -79,8 +81,12 @@ struct LiveCharacterAnimation {
                 clip.apply(at: elapsed, weight: ambient, looping: single, to: &pose)
             }
         }
-        // An idle clip may already turn the head or move both pupils. Give the
-        // gaze priority on just these tracks, before explicit gestures and previews.
+        // Idle expressions share the resting pose with idle motion. Their
+        // fade must stay underneath the gaze even when a gesture takes over.
+        let resting = animateIdle && event == .idle ? character.expressionChoices(for: .idle) : nil
+        idleExpression.apply(resting, event: .idle, step: step, to: &pose) { clip, _, target in
+            clip.apply(to: &target)
+        }
         func softenIdle(_ id: String, by amount: Float) {
             guard let baseline = rig.defaults[id], let current = pose[id] else { return }
             pose[id] = current + (baseline - current) * amount * gazeWeight
@@ -88,7 +94,6 @@ struct LiveCharacterAnimation {
         if gazeWeight > 0.001 {
             softenIdle("ParamEyeBallX", by: 1)
             softenIdle("ParamEyeBallY", by: 1)
-            // Preserve the full authored head motion when looking straight ahead.
             let turn = min(0.65, max(abs(gaze.x), abs(gaze.y)))
             softenIdle("ParamAngleX", by: turn)
             softenIdle("ParamAngleY", by: turn)
@@ -111,8 +116,19 @@ struct LiveCharacterAnimation {
         let curious = movement * attention
         let danceSway = movement * dance * sin(t * 11)
         let glance = ambient * (1 - gazeWeight) * (1 - thinking) * (1 - listening) * max(0, sin(t * 0.86) - 0.72)
+        let pitch = 15 * gaze.y
+        offset("ParamAngleY", 1.8 * ambient * sin(t * 0.91))
+        if let baseline = rig.defaults["ParamAngleY"], let current = pose["ParamAngleY"] {
+            // Fade out only the part of an opposing idle nod that would
+            // cancel most of the intended pitch. Keep co-directed motion.
+            let opposed = direction != nil && abs(pitch) > 0.1 && (current - baseline) * pitch < 0
+            opposingNodWeight += ((opposed ? 1 : 0) - opposingNodWeight) * gazeBlend
+            let limit = abs(pitch) * 0.5
+            let limited = min(baseline + limit, max(baseline - limit, current))
+            pose["ParamAngleY"] = current + (limited - current) * opposingNodWeight
+        }
         offset("ParamAngleX", 19 * gaze.x + 2.1 * ambient * sin(t * 0.83) - 6 * movement * thinking + 5 * curious)
-        offset("ParamAngleY", 15 * gaze.y + 1.8 * ambient * sin(t * 0.91) + movement * (8 * thinking + 5 * listening)
+        offset("ParamAngleY", pitch + movement * (8 * thinking + 5 * listening)
             - accent * (1.7 + 3.5 * nod) + movement * listening * 2.2 * sway + 4 * curious - 8 * movement * sadness)
         offset("ParamAngleZ", 2.6 * ambient * sin(t * 0.51) + movement * (12 * listening - 8 * thinking - 6 * happy)
             + 4.5 * accent * tilt + 2 * movement * thinking * sway - 9 * curious + 11 * danceSway)
@@ -136,7 +152,7 @@ struct LiveCharacterAnimation {
         let primaryOneShot = primary == .happy || primary == .click
         let activation = primaryOneShot ? eventRevision : 0
         let emoji = event.isReplyEmotion ? event : nil
-        let expressions = primary == .idle && (!animateIdle || emoji != nil) ? nil : character.expressionChoices(for: primary)
+        let expressions = primary == .idle ? nil : character.expressionChoices(for: primary)
         eventExpression.apply(expressions, event: primary, activation: activation, step: step, to: &pose) {
             clip, elapsed, target in
             Self.applyExpression(clip, elapsed: elapsed, oneShot: primaryOneShot, to: &target)

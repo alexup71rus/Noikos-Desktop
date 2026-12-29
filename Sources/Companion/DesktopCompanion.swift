@@ -683,19 +683,11 @@ private final class CompanionHost: NSHostingView<CompanionPortrait> {
     }
 
     override func rightMouseDown(with event: NSEvent) {
-        let menu = NSMenu()
-        func add(_ title: String, _ selector: Selector) {
-            menu.addItem(withTitle: title, action: selector, keyEquivalent: "").target = self
-        }
-        add("Открыть чат", #selector(openChat))
-        companion.app?.addConversationControls(to: menu)
-        menu.addItem(.separator())
-        add("Настроить персонажа…", #selector(settings))
-        add("Скрыть", #selector(hideCompanion))
+        guard let menu = menu(for: event) else { return }
         NSMenu.popUpContextMenu(menu, with: event, for: self)
     }
 
-    @objc private func openChat() { companion.app?.showMain() }
-    @objc private func settings() { companion.app?.openSettings(.companion) }
-    @objc private func hideCompanion() { companion.enabled = false }
+    override func menu(for event: NSEvent) -> NSMenu? {
+        companion.app?.companionMenu()
+    }
 }
