@@ -73,9 +73,8 @@ final class VoiceDialogue: ObservableObject {
     // Audio levels must not invalidate the editor, model lists or the entire preferences window.
     let replyCompleted = PassthroughSubject<Void, Never>()
     let replyProse = PassthroughSubject<String, Never>()
-    let screenComments: ScreenCommentary
+    let screenViewing: ScreenViewing
     let liveScreen: GPTLiveScreenSettings
-    private var screenSpeech = false
     let levels = CurrentValueSubject<Double, Never>(0)
     let speechLevels = CurrentValueSubject<Double?, Never>(nil)
     private(set) var level: Double {
@@ -160,12 +159,12 @@ final class VoiceDialogue: ObservableObject {
     init(input: any DialogueInput, output: any DialogueOutput, defaults: UserDefaults = .standard,
          systemInput: (any DialogueInput)? = nil, live: (any LiveConversation)? = nil,
          livePreview: (any GPTLivePreviewing)? = nil, timing: FeedbackTiming = FeedbackTiming(),
-         screenEnvironment: ScreenCommentary.Environment = .init(), ducking: VoiceDucking? = nil) {
+         screenEnvironment: ScreenViewing.Environment = .init(), ducking: VoiceDucking? = nil) {
         self.ducking = ducking
         let preferences = DialoguePreferences(defaults)
         self.preferences = preferences
         duckBackground = preferences.duckBackground
-        screenComments = ScreenCommentary(defaults: defaults, environment: screenEnvironment)
+        screenViewing = ScreenViewing(defaults: defaults, environment: screenEnvironment)
         let liveScreen = GPTLiveScreenSettings(defaults: defaults, environment: screenEnvironment)
         self.liveScreen = liveScreen
         self.timing = timing
@@ -359,7 +358,7 @@ final class VoiceDialogue: ObservableObject {
 
     func lockConversation() {
         guard activation == .pointer, holding else { return }
-        screenComments.stop()
+        screenViewing.stop()
         activation = .live
         if usesGPTLive {
             if liveStarted { live.lockInput() }
@@ -382,7 +381,7 @@ final class VoiceDialogue: ObservableObject {
         if interrupted && stage == .starting { end(); return }
         if stage == .starting { end() }
         else if stage == .listening {
-            if !automatic, let workspace { screenComments.pinForRequest(in: workspace) }
+            if !automatic, let workspace { screenViewing.pinForRequest(in: workspace) }
             stage = .finishing
             level = 0
             if let heldFinal { receive(.final(heldFinal)) }
@@ -430,9 +429,9 @@ final class VoiceDialogue: ObservableObject {
             fadeCaption(after: 4)
             stage = .waiting
             // Live has no release event. Bind the display when a phrase is finalized.
-            if automatic, let workspace { screenComments.pinForRequest(in: workspace) }
-            let control = workspace.flatMap { screenComments.prepareTurn(in: $0, dialogue: self) }
-            let context = screenComments.enabled ? screenComments.context(for: session, spoken: true) : nil
+            if automatic, let workspace { screenViewing.pinForRequest(in: workspace) }
+            let control = workspace.flatMap { screenViewing.prepareTurn(in: $0, dialogue: self) }
+            let context = screenViewing.enabled ? screenViewing.context(for: session, spoken: true) : nil
             session.send(spokenText: text, fastVoice: fastReplies, voiceSources: sources, screenControl: control,
                          screenContext: context)
             guard session.busy else {
@@ -541,7 +540,7 @@ final class VoiceDialogue: ObservableObject {
 
     func preview() {
         guard !active, !usesGPTLive else { return }
-        screenComments.stop()
+        screenViewing.stop()
         if previewing { stopPreview(); return }
         previewError = nil
         preparingPreview = true
@@ -613,21 +612,6 @@ final class VoiceDialogue: ObservableObject {
         previewError = error
     }
 
-    func speakScreenComment(_ text: String, in workspace: DesktopWorkspace) {
-        guard !active, !previewing, enabled, !usesGPTLive else { screenComments.stop(); return }
-        self.workspace = workspace
-        screenSpeech = true
-        activation = .shortcut
-        stage = .speaking
-        speak(text, kind: .reply)
-    }
-
-    func stopScreenSpeech() {
-        guard screenSpeech else { return }
-        showCaption("")
-        cleanUp()
-    }
-
     private func speak(_ text: String, kind: Speech) {
         if kind == .reply { replyProse.send(text) }
         speechID = UUID()
@@ -690,7 +674,7 @@ final class VoiceDialogue: ObservableObject {
         outputActivity = PlaybackSpeechActivity()
         publishSpeechLevel(nil)
         if kind == .failure {
-            screenComments.stop()
+            screenViewing.stop()
             fadeCaption(after: 3)
             cleanUp()
         } else if let tail = remainder, !tail.text.isEmpty {
@@ -751,25 +735,20 @@ final class VoiceDialogue: ObservableObject {
 
     private func completeReply() {
         let answered = caption.reply || stage == .speaking
-        let wasComment = screenSpeech
-        let pushToTalk = !automatic && !usesGPTLive
         if caption.reply { fadeCaption(after: 2) }
         else { showCaption("") }
         cleanUp()
         if answered { replyCompleted.send() }
-        if wasComment { screenComments.speechFinished() }
-        else if answered && pushToTalk { screenComments.replyFinished() }
-        else { screenComments.stop() }
+        screenViewing.stop()
     }
 
     func end() {
-        screenComments.stop()
+        screenViewing.stop()
         showCaption("")
         cleanUp()
     }
 
     private func cleanUp() {
-        screenSpeech = false
         observations.removeAll()
         if let turn, let session, session.busy, session.items.last?.id == turn { session.stop() }
         turn = nil

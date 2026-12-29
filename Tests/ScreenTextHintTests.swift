@@ -44,9 +44,9 @@ final class ScreenTextHintTests: XCTestCase {
         let jpeg = Data("fixture".utf8)
         let text = #"EXIT "53""#
         let question = "What does this sign say?"
-        let prompt = ScreenCommentPrompt(items: [], jpeg: jpeg, role: "", prompt: "", language: "en",
+        let prompt = ScreenRequestPrompt(items: [], jpeg: jpeg, role: "", language: "en",
                                          question: question, recognizedText: [text])
-        let look = ScreenCommentDefaults.current.look
+        let look = ScreenRequestDefaults.current.look
         let turn = try XCTUnwrap(prompt.turns.last)
         XCTAssertEqual(turn.role, "user")
         XCTAssertEqual(turn.images, [jpeg])
@@ -56,11 +56,8 @@ final class ScreenTextHintTests: XCTestCase {
         XCTAssertTrue(prompt.turns[0].text.contains(look.recognizedTextInstruction))
         XCTAssertFalse(prompt.turns[0].text.contains(text))
 
-        let plain = ScreenCommentPrompt(items: [], jpeg: jpeg, role: "", prompt: "", language: "en", question: question)
+        let plain = ScreenRequestPrompt(items: [], jpeg: jpeg, role: "", language: "en", question: question)
         XCTAssertEqual(plain.turns.last?.text, question + "\n\n[" + look.attachedFrame + "]")
         XCTAssertFalse(plain.turns[0].text.contains(look.recognizedTextInstruction))
-        let automatic = ScreenCommentPrompt(items: [], jpeg: jpeg, role: "", prompt: "", language: "en",
-                                            recognizedText: [text])
-        XCTAssertFalse(automatic.turns.contains { $0.text.contains(look.recognizedTextLabel) || $0.text.contains(text) })
     }
 }

@@ -23,28 +23,13 @@ struct ContextMemory: Codable, Equatable {
         let loader = replayTools ? activeCardLoader(in: items, last: end - 1, skills: activeSkills) : nil
         for i in stride(from: start, to: end - 1, by: 2) {
             let question = items[i], answer = items[i + 1]
-            guard question.user, !answer.user else { continue }
-            // Remember a confirmed change without replaying the command or
-            // exposing the classifier prompt, its decisions or screen data.
-            if let minutes = answer.screenPauseMinutes {
-                if question.removed != true, answer.removed != true {
-                    let config = ScreenCommentDefaults.current
-                    let event = config.classifier.controlEvent(minutes: minutes)
-                    result.append((i, Turn(role: "user", text: config.history.controlEvent)))
-                    result.append((i + 1, Turn(role: "assistant", text: event)))
-                }
-                continue
-            }
-            // Legacy control entries do not have a typed outcome.
-            if answer.activities.contains(where: { $0.name == ScreenCommentControl.activityTitle }) { continue }
+            guard question.user, !answer.user, !answer.isLegacyScreenEvent else { continue }
             // Some local templates require strict user/assistant alternation.
             // Keep the surviving side in its own role, without replaying deleted data.
             if question.removed == true {
                 guard !answer.text.isEmpty, answer.interruption == nil, answer.problem == nil,
                       !answer.failedToolResponse else { continue }
-                // Automatic observations have no user-authored text or persistent image.
-                let marker = answer.screenComment == true ? ScreenCommentDefaults.current.history.marker : "[Вопрос удалён]"
-                result.append((i, Turn(role: "user", text: marker)))
+                result.append((i, Turn(role: "user", text: "[Вопрос удалён]")))
                 result.append((i + 1, Turn(role: "assistant", text: answer.text)))
                 continue
             }

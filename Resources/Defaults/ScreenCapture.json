@@ -7,9 +7,5 @@
   "request": {
     "maximumPixelSize": 1920,
     "jpegQuality": 0.95
-  },
-  "automatic": {
-    "maximumPixelSize": 960,
-    "jpegQuality": 0.78
   }
 }

@@ -13,7 +13,7 @@ final class ModelMemoryLiveTests: XCTestCase {
         }) else { throw XCTSkip("No installed Qwen 3.5 GGUF") }
         let engine = LocalEngine()
         let file = model.weight.localURL(in: directory)
-        let tool = ScreenCommentControl.look
+        let tool = ScreenRequestControl.look
         let options = LocalOptions(contextLimit: 4096, chatMode: .voice, temperature: 0)
         var turns = [Turn(role: "system", text: "Отвечай одним числом.")]
         for i in 1...12 {
@@ -37,9 +37,7 @@ final class ModelMemoryLiveTests: XCTestCase {
         let primed = try await prepare(true)
         XCTAssertEqual(count.tokens, primed.tokens)
         XCTAssertGreaterThan(primed.tokens, 256)
-        turns += [Turn(role: "user", text: ScreenCommentDefaults.current.history.marker),
-                  Turn(role: "assistant", text: "У рейса 701 выход 9."),
-                  Turn(role: "user", text: "Какой выход? Только число.")]
+        turns.append(Turn(role: "user", text: "Какой номер рейса? Только число."))
         var request = options
         request.maxOutputTokens = 12
         _ = try await engine.generate(file: file, family: model.family, messages: turns, tools: [tool],
@@ -51,7 +49,7 @@ final class ModelMemoryLiveTests: XCTestCase {
         await engine.shutdown()
     }
 
-    @MainActor func testGrowingQwenVoiceHistoryReusesLastUserTurnAfterAnObservation() async throws {
+    @MainActor func testGrowingQwenVoiceHistoryReusesLastUserTurnAfterAScreenInspection() async throws {
         guard let path = ProcessInfo.processInfo.environment["SUPERGEM_TEST_METAL"], path.hasPrefix("/") else {
             throw XCTSkip("Set SUPERGEM_TEST_METAL to a model directory with a Qwen 3.5 GGUF and its projector")
         }
@@ -61,7 +59,7 @@ final class ModelMemoryLiveTests: XCTestCase {
         }) else { throw XCTSkip("No installed Qwen 3.5 with vision") }
         let engine = LocalEngine()
         let file = model.weight.localURL(in: directory)
-        var tool = ScreenCommentControl.look
+        var tool = ScreenRequestControl.look
         // Even when a tool is only offered on the first round, a new user turn
         // must advance the checkpoint. Replaying a fixed prompt cannot test that.
         tool.isTemporary = true
@@ -83,14 +81,15 @@ final class ModelMemoryLiveTests: XCTestCase {
 
         let bitmap = try XCTUnwrap(CGContext(data: nil, width: 256, height: 128, bitsPerComponent: 8, bytesPerRow: 0,
                                              space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue))
-        let jpeg = try await ScreenSnapshot.encode(XCTUnwrap(bitmap.makeImage()), purpose: .automatic)
-        let request = ScreenCommentPrompt(items: [], jpeg: jpeg, role: "", prompt: "", language: "ru")
-        let options = LocalOptions(contextUse: .oneShot, temperature: 0, projector: model.projectorURL(in: directory),
+        let jpeg = try await ScreenSnapshot.encode(XCTUnwrap(bitmap.makeImage()), purpose: .localRequest)
+        let request = ScreenRequestPrompt(items: [], jpeg: jpeg, role: "", language: "ru",
+                                          question: "Что сейчас видно на экране?")
+        let options = LocalOptions(contextLimit: ScreenRequestDefaults.current.look.contextLimit,
+                                   contextUse: .oneShot, temperature: 0, projector: model.projectorURL(in: directory),
                                    maxOutputTokens: 8)
         _ = try await engine.generate(file: file, family: model.family, messages: request.turns, tools: [],
                                       thinking: false, options: options, onText: { _ in })
-        history += [Turn(role: "user", text: ScreenCommentDefaults.current.history.marker),
-                    Turn(role: "assistant", text: "Выход 9."), Turn(role: "user", text: "Какой выход?")]
+        history.append(Turn(role: "user", text: "Напомни номер рейса."))
         let after = try await ask()
         XCTAssertGreaterThan(after, before)
 
@@ -149,9 +148,8 @@ final class ModelMemoryLiveTests: XCTestCase {
         }
         let cold = try await generate(chat, use: .chat)
         XCTAssertEqual(cold, 0)
-        let control = ScreenCommentControl(isPaused: false) { _ in false }
-        let first = try XCTUnwrap(control.pausePrompt(question: "Помолчи", history: []))
-        let second = try XCTUnwrap(control.pausePrompt(question: "Где выход?", history: []))
+        let first = ScreenRequestControl.verificationPrompt("Какое окно открыто на экране?")
+        let second = ScreenRequestControl.verificationPrompt("Где выход?")
         let firstReuse = try await generate(first, use: .decision)
         let secondReuse = try await generate(second, use: .decision)
         XCTAssertEqual(firstReuse, 0)

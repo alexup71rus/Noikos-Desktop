@@ -2,7 +2,7 @@ import Foundation
 
 extension ChatSession {
     func converse(_ request: GenerationRequest, pinnedSkill: String?, pinnedGroup: ToolGroup?,
-                          allowTools: Bool, voice: VoiceSources?, role: String, screenControl: ScreenCommentControl?,
+                          allowTools: Bool, voice: VoiceSources?, role: String, screenControl: ScreenRequestControl?,
                           screenContext: String?) async throws {
         let index = items.count - 1
         var screenControl = screenControl
@@ -15,7 +15,7 @@ extension ChatSession {
                 // A failed check is final for this utterance. Do not offer the same
                 // tool to the main conversation and ask the verifier a second time.
                 screenControl = nil
-                screenContext = [screenContext, ScreenCommentDefaults.current.context.unconfirmed]
+                screenContext = [screenContext, ScreenRequestDefaults.current.context.unconfirmed]
                     .compactMap { $0 }.joined(separator: "\n")
             }
         }
@@ -94,7 +94,7 @@ extension ChatSession {
             if generatedWith == nil { generation = ChatGeneration(.automatic) }
             let names = generatedWith ?? []
             if let screenControl, round == 0, repairs == 0, allowTools, toolsEnabled,
-               answer.calls.count == 1, let call = answer.calls.first, call.name == ScreenCommentControl.look.name,
+               answer.calls.count == 1, let call = answer.calls.first, call.name == ScreenRequestControl.look.name,
                names.contains(call.name) {
                 try await answerScreenQuestion(screenControl, index: index)
                 commitMemory(pendingMemory)
@@ -195,7 +195,7 @@ extension ChatSession {
     private func nextReply(_ request: GenerationRequest, system: String, messages: inout [Turn],
                            tools: [ToolSpec], allowEmpty: Bool, completed: Set<String>,
                            usedIDs: Set<String>, repairs: inout Int, pendingMemory: inout ContextMemory,
-                           generation: inout ChatGeneration, screenControl: ScreenCommentControl?) async throws -> (Reply, [String]?) {
+                           generation: inout ChatGeneration, screenControl: ScreenRequestControl?) async throws -> (Reply, [String]?) {
         let row = items.count - 1
         let turnID = items[row].id
         let previousText = items[row].text
@@ -210,9 +210,9 @@ extension ChatSession {
             do {
                 var menu = tools
                 var instruction = system
-                if repairs > 0, menu.contains(where: { ScreenCommentControl.reserved($0.name) }) {
-                    menu.removeAll { ScreenCommentControl.reserved($0.name) }
-                    instruction += "\n" + ScreenCommentControl.unavailableInstruction
+                if repairs > 0, menu.contains(where: { ScreenRequestControl.reserved($0.name) }) {
+                    menu.removeAll { ScreenRequestControl.reserved($0.name) }
+                    instruction += "\n" + ScreenRequestControl.unavailableInstruction
                 }
                 let answer = try await respond(request, system: instruction + feedback, current: &messages,
                                                tools: menu, streamText: true,
@@ -223,11 +223,11 @@ extension ChatSession {
                     rejected = answer
                     throw LocalEngineError.invalidToolArguments(failure.detail)
                 }
-                if let screenControl, let call = answer.calls.first, ScreenCommentControl.reserved(call.name) {
+                if let screenControl, let call = answer.calls.first, ScreenRequestControl.reserved(call.name) {
                     let confirmed = try await confirmsScreenLook(screenControl, row: row, turnID: turnID,
                                                                     scope: Self.historyScope(for: request.remote))
                     guard confirmed else {
-                        throw LocalEngineError.invalidToolArguments(ScreenCommentDefaults.current.context.unconfirmed)
+                        throw LocalEngineError.invalidToolArguments(ScreenRequestDefaults.current.context.unconfirmed)
                     }
                 }
                 return (answer, menu.map(\.name))
@@ -283,7 +283,7 @@ extension ChatSession {
         guard calls.count(where: { $0.name == SkillDraft.creationTool.name }) <= 1 else {
             throw LocalEngineError.invalidToolArguments("За один ответ можно подготовить один черновик навыка.")
         }
-        guard calls.count == 1 || !calls.contains(where: { ScreenCommentControl.reserved($0.name) }) else {
+        guard calls.count == 1 || !calls.contains(where: { ScreenRequestControl.reserved($0.name) }) else {
             throw LocalEngineError.invalidToolArguments("Действие с экраном должно быть единственным вызовом.")
         }
         var seen = completed

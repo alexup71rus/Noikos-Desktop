@@ -250,8 +250,7 @@ struct VoicePreferences: View {
     private var controls: some View {
         Section {
             if !dialogue.usesGPTLive {
-                ScreenCommentsRow(comments: dialogue.screenComments, dialogue: dialogue, companion: app.companion,
-                                  models: models, chat: app.workspace.chat, title: "Просмотр экрана")
+                ScreenViewingRow(viewing: dialogue.screenViewing, dialogue: dialogue, models: models, chat: app.workspace.chat)
                 HStack {
                     Toggle("Быстрые ответы", isOn: $dialogue.fastReplies)
                         .toggleStyle(.checkbox)

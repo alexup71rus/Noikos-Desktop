@@ -15,7 +15,7 @@ final class HistoryMaintenance {
     private var waitingForVoiceInput = false
     private var suspendedForVoice: Trigger?
 
-    enum Trigger { case opened, answered, observation }
+    enum Trigger { case opened, answered }
 
     func observe(_ workspace: DesktopWorkspace) {
         waitingForVoiceInput = false
@@ -88,8 +88,6 @@ final class HistoryMaintenance {
         chat.interruptHistory.sink { [weak self] in self?.interrupt() }.store(in: &subscriptions)
     }
 
-    func commentAdded() { schedule(.observation) }
-
     func voiceBegan() {
         let prior = running ?? suspendedForVoice
         interrupt(prioritizingInput: true)
@@ -102,12 +100,6 @@ final class HistoryMaintenance {
         // or a cancelled recording should not abandon it for the rest of the session.
         waitingForVoiceInput = false
         if let prior = suspendedForVoice { schedule(prior) }
-    }
-
-    func waitBeforeAutomaticCapture() async {
-        // Wait for the shared engine before taking the frame, never with an
-        // old screenshot in the queue. An actual request preempts the job.
-        await task?.value
     }
 
     private var workspaceIsPriming: Bool { workspace?.modelMemory.historyPreparationProgress != nil }
@@ -145,14 +137,13 @@ final class HistoryMaintenance {
             let chat = workspace.chat
             guard memory.isLoaded, !workspace.switching, !workspace.changingMessage else { return }
             if trigger == .opened && !memory.shouldPrepareHistory { return }
-            if trigger == .observation && !memory.shouldPrepareHistory && !chat.settings.autoCompact { return }
             if trigger == .answered {
                 guard chat.settings.autoCompact, let last = chat.items.last, last.problem == nil,
                       !last.failedToolResponse, last.interruption == nil,
                       ContextUsage(tokens: chat.usage, limit: chat.contextLimit).reachedCompactionThreshold else { return }
             }
             do {
-                try await chat.maintainLocalHistory(screen: workspace.screenComments, trigger: trigger, modelMemory: memory) { [weak self] done, total in
+                try await chat.maintainLocalHistory(screen: workspace.screenViewing, trigger: trigger, modelMemory: memory) { [weak self] done, total in
                     Task { @MainActor in
                         guard let self, self.ticket == id, total > 0 else { return }
                         self.workspace?.modelMemory.historyPreparationProgress = Double(done) / Double(total)

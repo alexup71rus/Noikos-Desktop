@@ -4,8 +4,6 @@
   "responseLanguage": "English",
   "sample": "Hi! How was your day?",
   "liveSample": "Hello! It's a lovely day for a walk and a good conversation.",
-  "pause": "Screen comments paused for {minutes} min.",
-  "resume": "Screen comments resumed.",
   "screenMessages": {
     "unreadable": "I couldn't make out the details. What should I look for?",
     "permission": "Allow SuperGem to capture the screen in macOS settings.",

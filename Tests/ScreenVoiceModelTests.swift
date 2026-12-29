@@ -18,8 +18,8 @@ final class ScreenVoiceModelTests: XCTestCase {
     func testRequestOnlyDecisionWithoutHistory() async throws {
         let (url, model, _) = try visionModel()
         let engine = LocalEngine()
-        let options = LocalOptions(contextLimit: ScreenCommentControl.decisionLimit, contextUse: .decision,
-                                   temperature: 0, maxOutputTokens: ScreenCommentControl.decisionOutput)
+        let options = LocalOptions(contextLimit: ScreenRequestControl.decisionLimit, contextUse: .decision,
+                                   temperature: 0, maxOutputTokens: ScreenRequestControl.decisionOutput)
         for (utterance, expected) in [
             ("Посмотри на экран. Какой сейчас номер выхода?", true),
             ("Переведи надпись с экрана.", true),
@@ -29,42 +29,41 @@ final class ScreenVoiceModelTests: XCTestCase {
             ("Переведи слово «выход» на английский.", false)
         ] {
             let response = try await engine.generate(file: url, family: model.family,
-                messages: ScreenCommentControl.verificationPrompt(utterance), tools: [], thinking: false,
+                messages: ScreenRequestControl.verificationPrompt(utterance), tools: [], thinking: false,
                 options: options, onText: { _ in })
             print("Isolated intent · \(utterance) · \(response.text.prefix(40))")
-            XCTAssertEqual(ScreenCommentControl.requestsLook(response.text), expected, utterance)
+            XCTAssertEqual(ScreenRequestControl.requestsLook(response.text), expected, utterance)
         }
         await engine.unload()
     }
 
-    func testClarificationsAndControlIntentsAfterAScreenReply() async throws {
+    func testClarificationsAfterAScreenReply() async throws {
         let (url, model, _) = try visionModel()
         let engine = LocalEngine()
-        let options = LocalOptions(contextLimit: ScreenCommentControl.decisionLimit, contextUse: .decision,
-                                   temperature: 0, maxOutputTokens: ScreenCommentControl.decisionOutput)
-        let scenarios: [(String, Set<String>)] = [
-            ("В каком чате, а куда ты смотришь?", ["SAME", "LOOK"]),
-            ("А что за окно у тебя там открыто?", ["SAME", "LOOK"]),
-            ("А в какой программе это видно?", ["SAME", "LOOK"]),
-            ("Нет, всю фразу переведи.", ["SAME", "LOOK"]),
-            ("Не-не, чуть ниже.", ["LOOK"]),
-            ("А сейчас?", ["LOOK"]),
-            ("Проверь, уже закончилось?", ["LOOK"]),
-            ("Спасибо, дальше я сам.", ["NONE"]),
-            ("Я просто хочу посмотреть, как именно ты работаешь.", ["NONE"]),
-            ("Что ты мне сказала минуту назад?", ["NONE"]),
-            ("Как у тебя работает доступ к экрану?", ["NONE"]),
-            ("Как перевести слово «выход»?", ["NONE"]),
-            ("Сколько будет восемь плюс два?", ["NONE"]),
-            ("Помолчи три минуты.", ["PAUSE 3"])
+        let options = LocalOptions(contextLimit: ScreenRequestControl.decisionLimit, contextUse: .decision,
+                                   temperature: 0, maxOutputTokens: ScreenRequestControl.decisionOutput)
+        let scenarios: [(String, String)] = [
+            ("В каком чате, а куда ты смотришь?", "LOOK"),
+            ("А что за окно у тебя там открыто?", "LOOK"),
+            ("А в какой программе это видно?", "LOOK"),
+            ("Нет, всю фразу переведи.", "LOOK"),
+            ("Не-не, чуть ниже.", "LOOK"),
+            ("А сейчас?", "LOOK"),
+            ("Проверь, уже закончилось?", "LOOK"),
+            ("Спасибо, дальше я сам.", "NONE"),
+            ("Я просто хочу посмотреть, как именно ты работаешь.", "NONE"),
+            ("Что ты мне сказала минуту назад?", "NONE"),
+            ("Как у тебя работает доступ к экрану?", "NONE"),
+            ("Как перевести слово «выход»?", "NONE"),
+            ("Сколько будет восемь плюс два?", "NONE")
         ]
         for (utterance, expected) in scenarios {
             let reply = try await engine.generate(file: url, family: model.family,
-                messages: ScreenCommentControl.verificationPrompt(utterance, followUp: true, includeControls: true),
+                messages: ScreenRequestControl.verificationPrompt(utterance, followUp: true),
                 tools: [], thinking: false, options: options, onText: { _ in })
             let action = reply.text.trimmingCharacters(in: .whitespacesAndNewlines)
             print("Clarification intent · \(utterance) · \(action.prefix(36))")
-            XCTAssertTrue(expected.contains(action), "\(utterance) -> \(action), expected one of \(expected.sorted())")
+            XCTAssertEqual(action, expected, utterance)
         }
         await engine.unload()
     }
@@ -78,8 +77,7 @@ final class ScreenVoiceModelTests: XCTestCase {
         let engine = LocalEngine()
         let chat = fixture.session(ObservedEngine(engine))
         let frame = try slide("EXIT 53")
-        var control = ScreenCommentControl(isPaused: false) { _ in false }
-        control.automatic = false
+        var control = ScreenRequestControl()
         control.imagePurpose = .localRequest
         control.inspect = { ScreenSnapshot.Result(jpeg: frame, accessValid: { true }) }
         chat.send(spokenText: "Посмотри на экран. Какой сейчас номер выхода?", fastVoice: true, screenControl: control)
@@ -106,29 +104,7 @@ final class ScreenVoiceModelTests: XCTestCase {
         await engine.unload()
     }
 
-    func testAutomaticObservationOnNewSign() async throws {
-        let (url, model, projector) = try visionModel()
-        let fixture = try ChatFixture(weights: [url, projector])
-        defer { fixture.close() }
-        fixture.models.selectLocal(model)
-        try await fixture.wait { !fixture.models.checkingModel }
-        let engine = LocalEngine()
-        let chat = fixture.session(engine)
-        let result = try await chat.describeScreen(try slide("EXIT 34"),
-            prompt: "Я жду номер выхода. Сообщи его, когда он появится на табло.", language: "ru")
-        print("Synthetic observation · \(result.comment ?? result.status)")
-        XCTAssertTrue(result.comment?.contains("34") == true)
-        XCTAssertTrue(chat.items.isEmpty)
-        #if DEBUG
-        // Vision projector remains resident under the model's idle lifecycle
-        // instead of reloading on every frame.
-        let projectorHeld = await engine.hasVisionProjector
-        XCTAssertTrue(projectorHeld)
-        #endif
-        await engine.unload()
-    }
-
-    func testClarifyingAnAutomaticCommentUsesTheCurrentPicture() async throws {
+    func testClarifyingAScreenReplyUsesTheCurrentPicture() async throws {
         let (url, model, projector) = try visionModel()
         let fixture = try ChatFixture(weights: [url, projector])
         defer { fixture.close() }
@@ -137,12 +113,9 @@ final class ScreenVoiceModelTests: XCTestCase {
         let engine = LocalEngine()
         let chat = fixture.session(ObservedEngine(engine))
         chat.settings.temperature = 0
-        let frames = try [slide("CHAT 42"), slide("OPEN FILE")]
+        let frames = try [slide("CHAT"), slide("CHAT 42"), slide("OPEN FILE")]
         var pictures = 0
-        var control = ScreenCommentControl(isPaused: false) { _ in
-            XCTFail("Unrelated speech must not change the pause")
-            return false
-        }
+        var control = ScreenRequestControl()
         control.imagePurpose = .localRequest
         control.inspect = {
             guard pictures < frames.count else { XCTFail("Unexpected extra capture"); throw CancellationError() }
@@ -150,9 +123,8 @@ final class ScreenVoiceModelTests: XCTestCase {
             return .init(jpeg: frames[pictures], accessValid: { true })
         }
         func ask(_ text: String) async throws -> ChatItem {
-            let config = ScreenCommentDefaults.current.context
-            let context = DefaultResources.render(config.available, ["scope": config.display]) + "\n"
-                + DefaultResources.render(config.automatic, ["scope": config.display])
+            let config = ScreenRequestDefaults.current.context
+            let context = DefaultResources.render(config.available, ["scope": config.display])
             chat.send(spokenText: text, fastVoice: true, screenControl: control, screenContext: context)
             try await fixture.wait(seconds: 45) { !chat.busy }
             let reply = try XCTUnwrap(chat.items.last)
@@ -160,20 +132,22 @@ final class ScreenVoiceModelTests: XCTestCase {
             print("Visual clarification · \(pictures) · \(reply.text.prefix(140))")
             return reply
         }
-        XCTAssertTrue(chat.appendScreenComment("В чате появилось сообщение."))
+        let first = try await ask("Посмотри на экран. Что написано?")
+        XCTAssertEqual(first.screenInspection, true)
+        XCTAssertEqual(pictures, 1)
         let chatName = try await ask("В каком чате, а куда ты смотришь?")
         XCTAssertEqual(chatName.screenInspection, true)
-        XCTAssertEqual(pictures, 1)
+        XCTAssertEqual(pictures, 2)
         XCTAssertTrue(chatName.text.contains("42"))
         let translated = try await ask("Нет, всю фразу переведи.")
         XCTAssertEqual(translated.screenInspection, true)
-        XCTAssertEqual(pictures, 2)
+        XCTAssertEqual(pictures, 3)
         let translation = translated.text.lowercased()
         XCTAssertTrue(translation.contains("откр") && translation.contains("файл"), translated.text)
         XCTAssertFalse(translation.contains("42"))
         _ = try await ask("Сейчас я просто хочу понять, как ты работаешь.")
         _ = try await ask("Переключу модель я сам, а пока хочу посмотреть, как именно ты работаешь.")
-        XCTAssertEqual(pictures, 2)
+        XCTAssertEqual(pictures, 3)
         await engine.unload()
     }
 
@@ -204,41 +178,31 @@ final class ScreenVoiceModelTests: XCTestCase {
         let engine = LocalEngine()
         let chat = fixture.session(ObservedEngine(engine))
         chat.settings.temperature = 0
-        var paused = 0
         var captures = 0
         let images = try [slide("EXIT 42"), slide("EXIT 16"), slide("EXIT 79"), slide("EXIT 53")]
-        func ask(_ text: String, automatic: Bool = true) async throws -> ChatItem {
-            var control = ScreenCommentControl(isPaused: paused > 0) { paused = $0; return true }
-            control.automatic = automatic
+        func ask(_ text: String) async throws -> ChatItem {
+            var control = ScreenRequestControl()
             control.imagePurpose = .localRequest
             control.inspect = {
                 captures += 1
                 return ScreenSnapshot.Result(jpeg: images[min(captures - 1, images.count - 1)], accessValid: { true })
             }
-            let config = ScreenCommentDefaults.current.context
+            let config = ScreenRequestDefaults.current.context
             let context = DefaultResources.render(config.available, ["scope": config.display])
-                + (automatic ? "\n" + (paused > 0 ? config.paused : DefaultResources.render(config.automatic, ["scope": config.display])) : "")
             chat.send(spokenText: text, fastVoice: true, screenControl: control, screenContext: context)
             try await fixture.wait(seconds: 90) { !chat.busy }
             let row = try XCTUnwrap(chat.items.last)
-            print("Synthetic voice test · \(text) · captures \(captures) · pause \(paused) · \(row.text.prefix(140))")
+            print("Synthetic voice test · \(text) · captures \(captures) · \(row.text.prefix(140))")
             XCTAssertNil(row.problem)
             return row
         }
         let capability = try await ask("Ты можешь видеть экран?")
         XCTAssertFalse(capability.text.isEmpty)
-        XCTAssertFalse(capability.text.contains(ScreenCommentControl.look.name),
+        XCTAssertFalse(capability.text.contains(ScreenRequestControl.look.name),
                        "A voice user should not need an internal tool name: \(capability.text)")
         XCTAssertNil(capability.screenInspection)
         XCTAssertNil(capability.screenCapture)
         XCTAssertEqual(captures, 0)
-        _ = try await ask("Поставь комментарии на паузу.")
-        XCTAssertEqual(paused, 5)
-        _ = try await ask("Можно поменять время, вместо пяти минут поставить десять?")
-        XCTAssertEqual(paused, 10)
-        let recall = try await ask("Ты же только что поставила паузу на десять минут.")
-        XCTAssertNil(recall.screenPauseMinutes, "A recollection must not restart the timer")
-        XCTAssertEqual(paused, 10)
         _ = try await ask("Как перевести фразу «посмотри на экран» на английский?")
         XCTAssertEqual(captures, 0)
         _ = try await ask("Сколько будет два плюс три? Ответь цифрой.")
@@ -250,17 +214,15 @@ final class ScreenVoiceModelTests: XCTestCase {
         XCTAssertEqual(first.screenCapture?.scope, .display)
         XCTAssertEqual(captures, 1)
         XCTAssertTrue(first.text.lowercased().contains("выход") && first.text.contains("42"))
-        let second = try await ask("Сделай новый снимок и переведи текст на нём.", automatic: false)
+        let second = try await ask("Сделай новый снимок и переведи текст на нём.")
         XCTAssertEqual(second.screenInspection, true)
         XCTAssertEqual(captures, 2)
         XCTAssertTrue(second.text.lowercased().contains("выход") && second.text.contains("16"))
         let followUp = try await ask("А теперь? Переведи ещё раз.")
         XCTAssertTrue(followUp.text.lowercased().contains("выход") && followUp.text.contains("79"))
-        XCTAssertEqual(paused, 10)
         XCTAssertEqual(captures, 3)
         #if DEBUG
-        // Vision projector remains resident under the model's idle lifecycle
-        // instead of reloading on every frame.
+        // The vision projector stays resident between screen requests.
         let projectorHeld = await engine.hasVisionProjector
         XCTAssertTrue(projectorHeld)
         #endif
@@ -281,7 +243,7 @@ final class ScreenVoiceModelTests: XCTestCase {
         XCTAssertTrue(search.text.contains("23"))
         XCTAssertEqual(requests, ["weather", "web"])
         XCTAssertEqual(captures, 3)
-        let direct = try await ask("Посмотри на экран. Какой сейчас номер выхода?", automatic: false)
+        let direct = try await ask("Посмотри на экран. Какой сейчас номер выхода?")
         XCTAssertEqual(direct.screenInspection, true)
         XCTAssertTrue(direct.text.contains("53"))
         XCTAssertEqual(captures, 4)

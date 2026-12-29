@@ -48,7 +48,7 @@ final class DesktopWorkspace: ObservableObject {
         didSet { defaults.set(sidebarVisible, forKey: "sidebar.visible") }
     }
     @Published var message: String?
-    weak var screenComments: ScreenCommentary?
+    weak var screenViewing: ScreenViewing?
     var chat: ChatSession { tab.chat }
     var blocked: Bool { switching || changingMessage || generating || reading || chat.skillDraft != nil || chat.localGenerationActive }
 
@@ -147,15 +147,6 @@ final class DesktopWorkspace: ObservableObject {
         let keep = previous?.customTitle ?? (chat.items.count > 2 && previous?.title != automatic)
         let title = keep ? previous?.title ?? automatic : automatic
         persist(.init(id: tab.id, title: title, modified: Date(), roleID: roles.current.id, customTitle: keep))
-    }
-
-    @discardableResult
-    func appendScreenComment(_ text: String, capture: ScreenCaptureInfo? = nil, frame: Data? = nil,
-                             windowContext: String? = nil) -> Bool {
-        guard !blocked, chat.appendScreenComment(text, capture: capture, frame: frame, windowContext: windowContext) else { return false }
-        indexCurrentConversation()
-        historyMaintenance.commentAdded()
-        return true
     }
 
     private var automaticTitle: String {

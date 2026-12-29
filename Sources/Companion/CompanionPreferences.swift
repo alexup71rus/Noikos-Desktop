@@ -134,10 +134,6 @@ struct CompanionPreferences: View {
                     .accessibilityIdentifier("CompanionFPS")
                 }
                 Toggle("Субтитры", isOn: $companion.subtitlesEnabled)
-                if let app = companion.app {
-                    ScreenCommentsRow(comments: app.dialogue.screenComments, dialogue: app.dialogue,
-                                      companion: companion, models: app.workspace.models, chat: app.workspace.chat)
-                }
                 DisclosureGroup("Поведение") {
                     HStack {
                         Slider(value: $companion.opacity, in: 0.35...1, step: 0.05) { Text("Непрозрачность") }

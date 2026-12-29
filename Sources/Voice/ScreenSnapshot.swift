@@ -1,55 +1,6 @@
 import AppKit
 import Combine
-import CryptoKit
-import ImageIO
 import ScreenCaptureKit
-
-/// Lightweight visual fingerprint of a captured frame (64×36 grayscale thumbnail,
-/// or SHA-256 fallback for synthetic non-image payloads) used to skip unchanged
-/// screens before invoking a VLM.
-struct ScreenFrameSignature: Equatable, Sendable {
-    private static let width = 64
-    private static let height = 36
-
-    private let luma: [UInt8]?
-    private let digest: Data?
-
-    static func compute(from data: Data) -> Self {
-        if let source = CGImageSourceCreateWithData(data as CFData, [kCGImageSourceShouldCache: false] as CFDictionary),
-           let thumb = CGImageSourceCreateThumbnailAtIndex(source, 0, [
-               kCGImageSourceCreateThumbnailFromImageAlways: true,
-               kCGImageSourceCreateThumbnailWithTransform: true,
-               kCGImageSourceThumbnailMaxPixelSize: width
-           ] as CFDictionary),
-           let context = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: width,
-                                   space: CGColorSpaceCreateDeviceGray(), bitmapInfo: CGImageAlphaInfo.none.rawValue),
-           let base = context.data {
-            context.interpolationQuality = .low
-            context.draw(thumb, in: CGRect(x: 0, y: 0, width: width, height: height))
-            let buffer = UnsafeBufferPointer(start: base.assumingMemoryBound(to: UInt8.self), count: width * height)
-            return Self(luma: Array(buffer), digest: nil)
-        }
-        return Self(luma: nil, digest: Data(SHA256.hash(data: data)))
-    }
-
-    func isUnchanged(from previous: Self, pixelDeltaThreshold: Int = 12,
-                     maxChangedRatio: Double = 0.015, maxMeanDiff: Double = 0.01) -> Bool {
-        if let a = luma, let b = previous.luma, a.count == b.count, !a.isEmpty {
-            var changed = 0
-            var totalDiff = 0
-            for index in a.indices {
-                let diff = abs(Int(a[index]) - Int(b[index]))
-                totalDiff += diff
-                if diff > pixelDeltaThreshold { changed += 1 }
-            }
-            let ratio = Double(changed) / Double(a.count)
-            let mean = Double(totalDiff) / Double(a.count * 255)
-            return ratio < maxChangedRatio && mean < maxMeanDiff
-        }
-        if let a = digest, let b = previous.digest { return a == b }
-        return false
-    }
-}
 
 enum ScreenScope: String, Codable, Sendable {
     case display, window
@@ -75,34 +26,23 @@ struct ScreenCaptureDefaults: Decodable, Sendable {
     let liveMaximumJPEGBytes: Int
     let localRequest: Profile
     let request: Profile
-    let automatic: Profile
 }
 
 @MainActor
 enum ScreenSnapshot {
     enum Purpose: Sendable {
-        case localRequest, request, automatic, live
+        case localRequest, request, live
 
         var profile: ScreenCaptureDefaults.Profile {
             switch self {
             case .localRequest: ScreenCaptureDefaults.current.localRequest
             case .request, .live: ScreenCaptureDefaults.current.request
-            case .automatic: ScreenCaptureDefaults.current.automatic
             }
         }
     }
 
     enum Skip: Error {
         case unauthorized, noWindow, noDisplay, interrupted
-
-        var status: String {
-            switch self {
-            case .noWindow: "Нет доступного окна другого приложения"
-            case .noDisplay: "Нет доступного экрана"
-            case .unauthorized: "Нет доступа к экрану"
-            case .interrupted: "Просмотр экрана прерван"
-            }
-        }
     }
 
     enum Failure: Error {
@@ -359,7 +299,7 @@ enum ScreenSnapshot {
         return id
     }
 
-    nonisolated static func pixelSize(points: CGSize, scale: CGFloat, purpose: Purpose = .automatic)
+    nonisolated static func pixelSize(points: CGSize, scale: CGFloat, purpose: Purpose)
         -> (width: Int, height: Int)? {
         let width = points.width * scale
         let height = points.height * scale

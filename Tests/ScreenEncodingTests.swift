@@ -8,15 +8,12 @@ final class ScreenEncodingTests: XCTestCase {
     func testProfilesPreserveAspectRatioAndAvoidUpscaling() throws {
         let large = CGSize(width: 1440, height: 900)
         let request = try XCTUnwrap(ScreenSnapshot.pixelSize(points: large, scale: 2, purpose: .request))
-        let automatic = try XCTUnwrap(ScreenSnapshot.pixelSize(points: large, scale: 2, purpose: .automatic))
         let local = try XCTUnwrap(ScreenSnapshot.pixelSize(points: large, scale: 2, purpose: .localRequest))
         XCTAssertEqual(local.width, 1440)
         XCTAssertEqual(local.height, 900)
         XCTAssertEqual(ScreenSnapshot.Purpose.localRequest.profile.jpegQuality, 0.95)
         XCTAssertEqual(request.width, 1920)
         XCTAssertEqual(request.height, 1200)
-        XCTAssertEqual(automatic.width, 960)
-        XCTAssertEqual(automatic.height, 600)
 
         let small = try XCTUnwrap(ScreenSnapshot.pixelSize(points: CGSize(width: 240, height: 360),
                                                            scale: 2, purpose: .request))
@@ -27,18 +24,17 @@ final class ScreenEncodingTests: XCTestCase {
     func testEncodesAtRequestedDimensions() async throws {
         let image = try makeImage(width: 1600, height: 2000)
         let request = try await ScreenSnapshot.encode(image, purpose: .request)
-        let automatic = try await ScreenSnapshot.encode(image, purpose: .automatic)
+        let local = try await ScreenSnapshot.encode(image, purpose: .localRequest)
         try assertJPEG(request, width: 1536, height: 1920)
-        try assertJPEG(automatic, width: 768, height: 960)
+        try assertJPEG(local, width: 1152, height: 1440)
     }
 
-    func testHigherQualityAlsoAppliesToSmallWindows() async throws {
+    func testSmallWindowsKeepNativeDimensions() async throws {
         let image = try makeImage(width: 96, height: 96)
         let request = try await ScreenSnapshot.encode(image, purpose: .request)
-        let automatic = try await ScreenSnapshot.encode(image, purpose: .automatic)
+        let local = try await ScreenSnapshot.encode(image, purpose: .localRequest)
         try assertJPEG(request, width: 96, height: 96)
-        try assertJPEG(automatic, width: 96, height: 96)
-        XCTAssertGreaterThan(request.count, automatic.count)
+        try assertJPEG(local, width: 96, height: 96)
     }
 
     func testDetailedLiveFrameFitsSocketAndKeepsQuality() async throws {

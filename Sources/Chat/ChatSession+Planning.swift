@@ -70,10 +70,10 @@ extension ChatSession {
         }
         if plan.unavailableMCP != nil { instructions.append(ChatDefaults.current.guidance.mcpUnavailable) }
         if offersLook {
-            if tools.contains(where: { ScreenCommentControl.reserved($0.name) }) {
-                instructions.append(ScreenCommentControl.instruction)
+            if tools.contains(where: { ScreenRequestControl.reserved($0.name) }) {
+                instructions.append(ScreenRequestControl.instruction)
             } else {
-                instructions.append(ScreenCommentControl.unavailableInstruction)
+                instructions.append(ScreenRequestControl.unavailableInstruction)
             }
         }
         let guidance = ChatGuidance(group: plan.pinnedGroup ?? active.values.first(where: \.isAuthored)?.source,
@@ -135,6 +135,6 @@ extension ChatSession {
             if !needsGenericCall { tools.removeAll { $0.name == "mcp_call" } }
             tools += typed
         }
-        return tools.filter { !ScreenCommentControl.reserved($0.name) }
+        return tools.filter { !ScreenRequestControl.reserved($0.name) }
     }
 }

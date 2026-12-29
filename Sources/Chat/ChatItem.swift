@@ -55,10 +55,13 @@ struct ChatItem: Identifiable, Codable {
     // History and compaction address question/answer pairs. A deleted half
     // leaves only a fresh, empty slot until its counterpart is deleted too.
     var removed: Bool?
+    // Older transcripts can display these entries, but they must never be replayed.
     var screenComment: Bool?
+    var isLegacyScreenEvent: Bool {
+        screenComment == true || activities.contains { $0.name == "Комментарии экрана" }
+    }
     var screenInspection: Bool?
     var screenCapture: ScreenCaptureInfo?
-    var screenPauseMinutes: Int?
     var canEdit: Bool { removed != true && (!text.isEmpty || user && !attachments.isEmpty) }
     var attachments: [Attachment] = []
     var activities: [ToolActivity] = []

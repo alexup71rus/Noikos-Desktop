@@ -1,11 +1,4 @@
 import AppKit
-import Combine
-
-// Each open menu owns its observation, including the companion's context menu.
-@MainActor
-private final class ScreenCommentsMenuItem: NSMenuItem {
-    var statusUpdates: AnyCancellable?
-}
 
 extension ApplicationController {
     // Menu bar, status item and the local key monitor share the same targets.
@@ -85,44 +78,18 @@ extension ApplicationController {
             menu.addItem(item)
             return
         }
-        let comments = dialogue.screenComments
-        comments.refreshAccess()
-        let item = ScreenCommentsMenuItem(title: "Комментарии к экрану", action: #selector(setScreenComments(_:)), keyEquivalent: "")
-        item.target = self
-        item.state = comments.enabled ? .on : .off
-        item.subtitle = screenCommentSubtitle()
-        item.statusUpdates = comments.objectWillChange
-            .merge(with: dialogue.$stage.dropFirst().map { _ in () })
-            .receive(on: DispatchQueue.main)
-            .sink { [weak self, weak item] in
-                guard let self, let item else { return }
-                let subtitle = self.screenCommentSubtitle()
-                if item.subtitle != subtitle { item.subtitle = subtitle }
-            }
+        let viewing = dialogue.screenViewing
+        viewing.refreshAccess()
+        let item = action("Просмотр экрана", #selector(setScreenViewing(_:)), "")
+        item.state = viewing.enabled ? .on : .off
+        item.subtitle = ScreenViewingAvailability(viewing: viewing, dialogue: dialogue, models: workspace.models,
+                                                  chat: workspace.chat).summary
         menu.addItem(item)
-        if comments.isPaused {
-            menu.addItem(action("Возобновить комментарии", #selector(resumeScreenComments), ""))
-        }
-    }
-
-    private func screenCommentSubtitle() -> String {
-        let comments = dialogue.screenComments
-        let availability = ScreenCommentsAvailability(comments: comments, dialogue: dialogue, companion: companion,
-                                                      models: workspace.models, chat: workspace.chat)
-        if availability.issue == nil, comments.state == .waiting,
-           let last = comments.lastCheck, let next = comments.nextCheck {
-            return last + "  →  " + next.formatted(date: .omitted, time: .standard)
-        }
-        return availability.summary
     }
 
     // Apply the action the user saw. The state may change while AppKit tracks a menu.
-    @objc private func setScreenComments(_ sender: NSMenuItem) {
-        dialogue.screenComments.enabled = sender.state != .on
-    }
-
-    @objc private func resumeScreenComments() {
-        if dialogue.screenComments.isPaused { dialogue.screenComments.setPause(0) }
+    @objc private func setScreenViewing(_ sender: NSMenuItem) {
+        dialogue.screenViewing.enabled = sender.state != .on
     }
 
     @objc private func startLiveFromMenu() {

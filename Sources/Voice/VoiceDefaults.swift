@@ -31,7 +31,7 @@ struct VoiceDefaults {
             let unreadable, permission, noDisplay, noWindow, interrupted, failure, tooLong: String
         }
         let screenMessages: ScreenMessages
-        let name, locale, responseLanguage, sample, liveSample, pause, resume: String
+        let name, locale, responseLanguage, sample, liveSample: String
         let cues: [String: Entry]
         var code: String { String(locale.prefix { $0 != "-" }) }
     }

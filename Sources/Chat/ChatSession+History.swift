@@ -3,17 +3,17 @@ import Foundation
 extension ChatSession {
     /// The saved tool menu and request digest already distinguish text and voice
     /// in existing chats. Don't persist another copy of a prompt or a KV cache.
-    private func preferredMode(screen: ScreenCommentary?, model: ModelFile) -> LocalOptions.ChatMode {
+    private func preferredMode(screen: ScreenViewing?, model: ModelFile) -> LocalOptions.ChatMode {
         if let screen, !screen.hasLocalVoice { return .text }
         if let lastChatMode { return lastChatMode }
         let start = max(contextStart, memory.start)
         for index in stride(from: items.count - 1, to: start, by: -2) {
             let answer = items[index]
-            guard !answer.user, answer.removed != true, answer.screenComment != true,
+            guard !answer.user, answer.removed != true, !answer.isLegacyScreenEvent,
                   answer.problem == nil, answer.interruption == nil else { continue }
             if answer.screenInspection == true { return .voice }
             guard let names = answer.toolNamesByStep?.first else { continue }
-            if names.contains(ScreenCommentControl.look.name) { return .voice }
+            if names.contains(ScreenRequestControl.look.name) { return .voice }
             if names.contains(SkillDraft.creationTool.name) || answer.guidanceByStep?.first?.group != nil {
                 return .text
             }
@@ -30,11 +30,10 @@ extension ChatSession {
             }
             return .text
         }
-        // A chat started by the companion has no previous user turn.
-        return items.last?.screenComment == true ? .voice : .text
+        return .text
     }
 
-    private func historyTemplate(mode: LocalOptions.ChatMode, model: ModelFile, screen: ScreenCommentary?) throws
+    private func historyTemplate(mode: LocalOptions.ChatMode, model: ModelFile, screen: ScreenViewing?) throws
         -> (system: String, tools: [ToolSpec]) {
         let spoken = mode == .voice
         let enabled = capabilities.supportsTools(for: model.family) && toolsEnabled
@@ -45,7 +44,7 @@ extension ChatSession {
         // The native prefix check will reject a different tool menu.
         tools.removeAll { $0.name == "web_read" }
         let offersLook = spoken && screen?.offersInspection(in: self) == true
-        if enabled && offersLook { tools.append(ScreenCommentControl.look) }
+        if enabled && offersLook { tools.append(ScreenRequestControl.look) }
         let (system, _, _) = responseInstructions(plan: plan, tools: tools, role: roles.current.instructions,
             screenContext: spoken && screen?.enabled == true ? screen?.context(for: self, spoken: true) : nil, offersLook: offersLook,
             usesJoyCaption: model.family == .joyCaption,
@@ -53,7 +52,7 @@ extension ChatSession {
         return (system, tools)
     }
 
-    func maintainLocalHistory(screen: ScreenCommentary?, trigger: HistoryMaintenance.Trigger, modelMemory: ModelMemory,
+    func maintainLocalHistory(screen: ScreenViewing?, trigger: HistoryMaintenance.Trigger, modelMemory: ModelMemory,
                               progress: @escaping @Sendable (Int, Int) -> Void) async throws {
         guard let local = engine as? any LocalHistoryPreparing, !catalog.isRemote, !catalog.checkingModel,
               let model = catalog.current, currentScope == Self.historyScope(for: nil),

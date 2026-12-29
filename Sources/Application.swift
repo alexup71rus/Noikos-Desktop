@@ -14,7 +14,7 @@ enum SuperGemDesktopApplication {
             _ = AssistantRole.standard
             _ = RecommendedModels.current
             _ = ChatDefaults.current
-            _ = ScreenCommentDefaults.current
+            _ = ScreenRequestDefaults.current
             _ = ScreenCaptureDefaults.current
             _ = CompanionGaze.Settings.current
             _ = GPTLiveScreenInstructions.shared
@@ -76,10 +76,7 @@ final class ApplicationController: NSObject, NSApplicationDelegate, ObservableOb
 
     private func observeCompanion() {
         companion.app = self
-        companion.$enabled.removeDuplicates().sink { [weak self] visible in
-            self?.dialogue.screenComments.companionVisible = visible
-        }.store(in: &observations)
-        dialogue.screenComments.connect(to: workspace, dialogue: dialogue)
+        dialogue.screenViewing.connect(to: workspace, dialogue: dialogue)
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
@@ -106,7 +103,7 @@ final class ApplicationController: NSObject, NSApplicationDelegate, ObservableOb
         else if !workspace.models.installed.isEmpty { modelSource = .local }
         voice.$listening.combineLatest(ScreenSnapshot.sessionAvailable)
             .map { !$0 && $1 }.removeDuplicates()
-            .sink { [weak self] in self?.dialogue.screenComments.canObserve = $0 }
+            .sink { [weak self] in self?.dialogue.screenViewing.canInspect = $0 }
             .store(in: &observations)
         dialogue.$stage.filter { $0 == .starting }.sink { [weak self] _ in
             self?.companion.resetVoiceReply()
@@ -189,21 +186,16 @@ final class ApplicationController: NSObject, NSApplicationDelegate, ObservableOb
             }.store(in: &panelObservers)
         dialogue.replyCompleted.sink { [weak self] in self?.companion.completedVoiceReply() }
             .store(in: &panelObservers)
-        let voiceStatus = dialogue.$stage.combineLatest(dialogue.$shortcutError, dialogue.$progressText,
-                                                        dialogue.screenComments.$state.removeDuplicates())
+        let voiceStatus = dialogue.$stage.combineLatest(dialogue.$shortcutError, dialogue.$progressText)
         chat.$busy.combineLatest(chat.$approval, voiceStatus, voice.$listening)
             .receive(on: DispatchQueue.main)
             .sink { [weak self] busy, approval, status, dictating in
                 guard let self, let button = self.statusItem.button else { return }
-                let (stage, shortcutError, progress, screen) = status
+                let (stage, shortcutError, progress) = status
                 let state: (String?, String)
                 if approval != nil { state = ("questionmark.circle.fill", "SuperGem ждёт подтверждения") }
                 else if dictating { state = ("mic.fill", "Диктовка") }
                 else if let shortcutError, stage == .off, !busy { state = ("mic.slash.fill", shortcutError) }
-                else if stage == .off && !busy && screen.active {
-                    state = (screen == .checking ? "macwindow" : nil,
-                             "Комментарии к экрану · " + screen.title)
-                }
                 else {
                     state = switch stage {
                     case .listening: (self.dialogue.symbol, self.dialogue.usesGPTLive ? "GPT Live · Слушаю" : "Слушаю")
@@ -215,8 +207,7 @@ final class ApplicationController: NSObject, NSApplicationDelegate, ObservableOb
                     }
                 }
                 let waiting = busy || stage == .waiting || stage == .finishing
-                self.menuGem.display(on: button, waiting: waiting, symbol: state.0, label: state.1,
-                                     watching: screen.active && stage == .off)
+                self.menuGem.display(on: button, waiting: waiting, symbol: state.0, label: state.1)
                 button.toolTip = state.1 + (stage == .off ? "" : " · Правая кнопка — меню разговора")
                 self.resizePanel()
             }.store(in: &panelObservers)
@@ -528,7 +519,7 @@ final class ApplicationController: NSObject, NSApplicationDelegate, ObservableOb
         workspace.modelMemory.stop()
         localServer.shutdown()
         companion.dismiss()
-        dialogue.screenComments.canObserve = false
+        dialogue.screenViewing.canInspect = false
         dialogue.end()
         VoiceDucking.shared.endAll()
         voice.stop()

@@ -26,7 +26,7 @@ final class GPTLiveScreenTests: XCTestCase {
         let fixture = try ChatFixture()
         defer { fixture.close() }
         var allowed = true, captures = 0, checks = 0
-        let environment = ScreenCommentary.Environment(authorized: { allowed }, prepare: { scope in
+        let environment = ScreenViewing.Environment(authorized: { allowed }, prepare: { scope in
             XCTAssertEqual(scope, .display)
             return { purpose in
                 XCTAssertEqual(purpose, .live)
@@ -34,7 +34,7 @@ final class GPTLiveScreenTests: XCTestCase {
                 return .init(jpeg: Data([1]), accessValid: { true })
             }
         })
-        let chat = ScreenCommentary(defaults: fixture.defaults, environment: environment)
+        let chat = ScreenViewing(defaults: fixture.defaults, environment: environment)
         chat.enabled = true
         let settings = GPTLiveScreenSettings(defaults: fixture.defaults, environment: environment)
         XCTAssertFalse(settings.enabled)

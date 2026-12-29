@@ -31,19 +31,16 @@ final class ChatSession: ObservableObject {
     @Published private(set) var compactingHistory = false
     private(set) var interruptedCompaction = false
     let interruptHistory = PassthroughSubject<Void, Never>()
-    // Ephemeral RAM-only cache of the latest screen frame for follow-up clarifications.
-    // Never persisted to ChatStore or included in saved history.
+    // Only the next spoken turn may use this. Never part of ChatSnapshot.
     struct RecentScreenFrame {
-        let replyID: UUID
         let jpeg: Data
         let scope: ScreenScope
-        let capturedAt: Date
+        let windowContext: String?
         let recognizedText: [String]
-        let recordedAt: ContinuousClock.Instant
-        var windowContext: String? = nil
+        let expires: ContinuousClock.Instant
     }
-    var lastScreenReply: (id: UUID, completed: ContinuousClock.Instant)?
-    var recentScreenFrame: RecentScreenFrame?
+    private(set) var recentScreenFrame: RecentScreenFrame?
+    private var screenExpiry: Task<Void, Never>?
     private(set) var lastChatMode: LocalOptions.ChatMode?
     @Published var toolsEnabled: Bool {
         didSet {
@@ -184,6 +181,7 @@ final class ChatSession: ObservableObject {
         let remote = selectedRemote
         let key = GenerationSettings.key(fileID: catalog.selection, remote: remote)
         guard key != modelKey else { return }
+        forgetScreenFrame()
         // Loading a model must not turn its untouched defaults into a saved override.
         modelKey = ""
         settings = .load(key, remote: remote, defaults: defaults)
@@ -247,8 +245,7 @@ final class ChatSession: ObservableObject {
         contextStart = 0
         currentScope = ""
         lastChatMode = nil
-        lastScreenReply = nil
-        recentScreenFrame = nil
+        forgetScreenFrame()
         interruptedCompaction = false
         if hasUnavailableHistory { error = nil }
         hasUnavailableHistory = false
@@ -295,10 +292,7 @@ final class ChatSession: ObservableObject {
                 }
             }
             hasEmptySlots = updated.items.contains { $0.removed == true }
-            if let lastScreenReply, items[pair].contains(where: { $0.id == lastScreenReply.id }) {
-                self.lastScreenReply = nil
-                self.recentScreenFrame = nil
-            }
+            forgetScreenFrame()
             items = updated.items
             contextStart = updated.contextStart
             currentScope = updated.currentScope
@@ -441,7 +435,7 @@ final class ChatSession: ObservableObject {
     }
 
     func send(spokenText: String? = nil, fastVoice: Bool = false, voiceSources: VoiceSources? = nil,
-              screenControl: ScreenCommentControl? = nil, screenContext: String? = nil) {
+              screenControl: ScreenRequestControl? = nil, screenContext: String? = nil) {
         guard !historyPaused, !localGenerationActive, resetTask == nil else { return }
         guard !hasUnavailableHistory else {
             error = "Сохранённая история не открылась. Создайте новый чат, чтобы продолжить."
@@ -516,6 +510,11 @@ final class ChatSession: ObservableObject {
             return
         }
         error = nil
+        var control = spoken ? screenControl : nil
+        if let recentScreenFrame, recentScreenFrame.expires > .now {
+            control?.previous = recentScreenFrame
+        }
+        forgetScreenFrame()
         prepareContext(for: profile)
         let request = GenerationRequest(model: model, remote: profile, settings: tuning, capabilities: features,
                                         chatMode: spoken ? .voice : .text,
@@ -551,7 +550,7 @@ final class ChatSession: ObservableObject {
                 }
             }
             try await converse(request, pinnedSkill: pinnedSkill, pinnedGroup: pinnedGroup, allowTools: enabled,
-                               voice: sources, role: role, screenControl: spoken ? screenControl : nil,
+                               voice: sources, role: role, screenControl: control,
                                screenContext: screenContext)
         }
     }
@@ -562,8 +561,6 @@ final class ChatSession: ObservableObject {
         contextStart = items.count
         currentScope = scope
         lastChatMode = nil
-        lastScreenReply = nil
-        recentScreenFrame = nil
         interruptedCompaction = false
         memory = ContextMemory(start: contextStart)
         usage = 0
@@ -617,31 +614,22 @@ final class ChatSession: ObservableObject {
         }
     }
 
-    var canCommentOnScreen: Bool {
-        capabilities.vision && screenTransportAllowed && catalog.hasSelection && !catalog.checkingModel &&
-        historyAvailable && !localGenerationActive && approval == nil && skillDraft == nil
+    func rememberScreenFrame(_ frame: ScreenSnapshot.Result, scope: ScreenScope,
+                             recognizedText: [String] = [],
+                             lifetime: Duration = .seconds(ScreenRequestDefaults.current.look.followUpSeconds)) {
+        forgetScreenFrame()
+        let expires = ContinuousClock.now + lifetime
+        recentScreenFrame = RecentScreenFrame(jpeg: frame.jpeg, scope: scope, windowContext: frame.windowContext,
+                                              recognizedText: recognizedText, expires: expires)
+        screenExpiry = Task { [weak self] in
+            do { try await Task.sleep(until: expires, clock: .continuous) } catch { return }
+            self?.forgetScreenFrame()
+        }
     }
 
-    func appendScreenComment(_ text: String, capture: ScreenCaptureInfo? = nil, frame: Data? = nil,
-                             windowContext: String? = nil) -> Bool {
-        // Use the same invisible placeholder as a missing user message. Deleting the
-        // comment then removes the entire pair, including its place in the recap.
-        guard canCommentOnScreen, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return false }
-        prepareContext(for: selectedRemote)
-        hasEmptySlots = true
-        let comment = ChatItem(user: false, text: text, screenComment: true, screenCapture: capture)
-        items += [ChatItem(user: true, removed: true), comment]
-        let now = ContinuousClock.now
-        lastScreenReply = (comment.id, now)
-        if let frame, !frame.isEmpty {
-            recentScreenFrame = RecentScreenFrame(replyID: comment.id, jpeg: frame,
-                                                  scope: capture?.scope ?? ScreenCommentDefaults.current.settings.scope,
-                                                  capturedAt: capture?.capturedAt ?? Date(),
-                                                  recognizedText: [], recordedAt: now, windowContext: windowContext)
-        } else {
-            recentScreenFrame = nil
-        }
-        saveChat(changedFrom: items.count - 2)
-        return true
+    func forgetScreenFrame() {
+        screenExpiry?.cancel()
+        screenExpiry = nil
+        recentScreenFrame = nil
     }
 }

@@ -2,12 +2,12 @@ import Combine
 import Foundation
 
 /// A Live connection has a different destination from the selected chat model.
-/// A chat permission, including permission for automatic comments, cannot grant this access.
+/// A chat permission cannot grant this access.
 @MainActor
 final class GPTLiveScreenSettings: ObservableObject {
     private static let key = "dialogue.live.screenEnabled"
     private let defaults: UserDefaults
-    private let environment: ScreenCommentary.Environment
+    private let environment: ScreenViewing.Environment
     private var generation = UUID()
 
     @Published var enabled: Bool {
@@ -20,7 +20,7 @@ final class GPTLiveScreenSettings: ObservableObject {
 
     var hasAccess: Bool { environment.authorized() }
 
-    init(defaults: UserDefaults, environment: ScreenCommentary.Environment) {
+    init(defaults: UserDefaults, environment: ScreenViewing.Environment) {
         self.defaults = defaults
         self.environment = environment
         enabled = defaults.object(forKey: Self.key) as? Bool ?? GPTLiveScreenInstructions.shared.enabledByDefault
@@ -64,9 +64,9 @@ struct GPTLiveScreenAccess {
                 Turn(role: "system", text: GPTLiveScreenInstructions.shared.verification),
                 Turn(role: "user", text: utterance)
             ],
-            tools: [], options: LocalOptions(maxOutputTokens: ScreenCommentControl.decisionOutput)
+            tools: [], options: LocalOptions(maxOutputTokens: ScreenRequestControl.decisionOutput)
         )
-        request.timeoutInterval = ScreenCommentDefaults.current.classifier.timeoutSeconds
+        request.timeoutInterval = ScreenRequestDefaults.current.classifier.timeoutSeconds
         return request
     }
 
@@ -74,6 +74,6 @@ struct GPTLiveScreenAccess {
         let request = try verificationRequest(utterance, key: key)
         try Task.checkCancellation()
         let reply = try await RemoteEngine.send(request, configuration: .ephemeral, onText: { _ in })
-        return reply.calls.isEmpty && ScreenCommentControl.requestsLook(reply.text)
+        return reply.calls.isEmpty && ScreenRequestControl.requestsLook(reply.text)
     }
 }

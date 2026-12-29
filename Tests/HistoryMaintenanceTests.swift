@@ -101,7 +101,7 @@ final class HistoryMaintenanceTests: XCTestCase {
         for index in 1...pairs {
             let question = "Маршрут \(index)"
             var answer = ChatItem(user: false, text: "Ответ \(index)")
-            answer.toolNamesByStep = [[voice ? ScreenCommentControl.look.name : SkillDraft.creationTool.name]]
+            answer.toolNamesByStep = [[voice ? ScreenRequestControl.look.name : SkillDraft.creationTool.name]]
             items += [ChatItem(user: true, text: question, context: question), answer]
         }
         let snapshot = ChatSnapshot(items: items, contextStart: 0, currentScope: scope, memory: ContextMemory(),
@@ -194,11 +194,10 @@ final class HistoryMaintenanceTests: XCTestCase {
         trace.pauseFill = false
         workspace.chat.roles.select(AssistantRole.assistant.id)
         workspace.chat.toolsEnabled = false
-        await history.waitBeforeAutomaticCapture()
+        await Task.yield()
         XCTAssertEqual(trace.fills.count, 1)
         history.voiceEnded()
-        await history.waitBeforeAutomaticCapture()
-        XCTAssertEqual(trace.fills.count, 2)
+        try await data.wait { trace.fills.count == 2 }
         XCTAssertTrue(trace.fills.last?.first?.text.contains(AssistantRole.assistant.instructions) == true)
         XCTAssertEqual(trace.menus.last, [])
         XCTAssertTrue(trace.replies.isEmpty)
@@ -281,7 +280,7 @@ final class HistoryMaintenanceTests: XCTestCase {
         XCTAssertEqual(trace.summaries, 2)
     }
 
-    func testCommentAdvancesVoicePrefixWithCompactionOffAndCanItselfTriggerCompaction() async throws {
+    func testRecentFrameLeavesVoicePrefixAndCompactionAlone() async throws {
         let data = try ChatFixture()
         defer { data.close() }
         try await data.withModel()
@@ -300,23 +299,19 @@ final class HistoryMaintenanceTests: XCTestCase {
             XCTFail("Preparing the menu cannot pin or take a screenshot")
             return { _ in throw ScreenSnapshot.Skip.interrupted }
         }))
-        voice.screenComments.connect(to: w, dialogue: voice)
-        voice.screenComments.update { $0.enabled = true }
-        defer { voice.screenComments.stop() }
+        voice.screenViewing.connect(to: w, dialogue: voice)
+        voice.screenViewing.update { $0.enabled = true }
+        defer { voice.screenViewing.stop() }
         try await data.wait { trace.fills.count == 1 }
-        XCTAssertTrue(trace.menus[0].contains(ScreenCommentControl.look.name))
-        XCTAssertTrue(w.appendScreenComment("Смотри на выход 9."))
+        XCTAssertTrue(trace.menus[0].contains(ScreenRequestControl.look.name))
+        let original = trace.fills[0].map(\.text)
+        w.chat.rememberScreenFrame(.init(jpeg: Data([1]), accessValid: { true }), scope: .display,
+                                   recognizedText: ["Выход 9"])
+        w.chat.settings.autoCompact = true
         try await data.wait { trace.fills.count == 2 }
-        XCTAssertEqual(trace.fills[1].last?.text, "Смотри на выход 9.")
+        XCTAssertEqual(trace.fills[1].map(\.text), original)
         XCTAssertEqual(trace.modes, [.voice, .voice])
         XCTAssertEqual(trace.summaries, 0)
-        w.chat.settings.autoCompact = true
-        try await data.wait { trace.fills.count == 3 }
-        trace.atLimit = true
-        XCTAssertTrue(w.appendScreenComment("Теперь выход 23."))
-        try await data.wait { w.chat.memory.compressions == 1 && trace.fills.count == 4 }
-        XCTAssertEqual(trace.fills[3].last?.text, "Теперь выход 23.")
-        XCTAssertEqual(trace.summaries, 1)
         XCTAssertTrue(trace.replies.isEmpty)
     }
 
