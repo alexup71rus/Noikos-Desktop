@@ -204,6 +204,13 @@ private struct StoragePreferencesSection: View {
                             Spacer()
                             Text(ModelFile.format(summary.temporaryBytes)).monospacedDigit().foregroundStyle(.secondary)
                         }.font(.callout)
+                        if summary.oldAttachmentsBytes > 0 {
+                            HStack {
+                                Text("Вложения старше \(StorageMaintenance.defaultAttachmentRetentionDays) дн.")
+                                Spacer()
+                                Text(ModelFile.format(summary.oldAttachmentsBytes)).monospacedDigit().foregroundStyle(.secondary)
+                            }.font(.callout)
+                        }
                         Divider()
                         HStack {
                             Text("Всего").fontWeight(.medium)
@@ -221,8 +228,17 @@ private struct StoragePreferencesSection: View {
                             .disabled(scanning)
                         Button("Очистить временные") { cleanTemporary() }
                             .disabled(scanning)
+                        if (summary?.oldAttachmentsBytes ?? 0) > 0 {
+                            Button("Удалить старые вложения") { cleanOldAttachments() }
+                                .disabled(scanning)
+                        }
                         Spacer()
-                        Button("Сохранить настройки в папку") { exportSettings() }
+                    }.controlSize(.small)
+                    HStack(spacing: 8) {
+                        Button("Сохранить Settings.json") { exportSettings() }
+                        Button("Восстановить Settings.json") { restoreSettings() }
+                            .disabled(!FileManager.default.fileExists(atPath: PortableSettings.fileURL(in: activeRoot).path))
+                        Spacer()
                     }.controlSize(.small)
                     if let statusMessage {
                         Text(statusMessage).font(.caption).foregroundStyle(.secondary)
@@ -332,6 +348,36 @@ private struct StoragePreferencesSection: View {
             statusMessage = "Настройки сохранены в \(file.lastPathComponent)."
         } catch {
             statusMessage = "Не удалось сохранить настройки: \(error.localizedDescription)"
+        }
+    }
+
+    private func restoreSettings() {
+        do {
+            let count = try PortableSettings.restore(into: .standard, from: activeRoot)
+            needsRestart = true
+            statusMessage = "Восстановлено параметров: \(count). Перезапустите SuperGem."
+        } catch {
+            statusMessage = "Не удалось восстановить настройки: \(error.localizedDescription)"
+        }
+    }
+
+    private func cleanOldAttachments() {
+        scanning = true
+        let root = activeRoot
+        let modelsDir = models?.directory ?? ModelFile.directory
+        let adaptersDir = models?.adapterDirectory ?? ModelStudioAdapter.directory
+        Task {
+            let reclaimed = await Task.detached(priority: .utility) {
+                StorageMaintenance.cleanOldAttachments(in: root, olderThanDays: StorageMaintenance.defaultAttachmentRetentionDays)
+            }.value
+            let updated = await Task.detached(priority: .utility) {
+                StorageMaintenance.scan(dataRoot: root, modelsDirectory: modelsDir, adapterDirectory: adaptersDir)
+            }.value
+            summary = updated
+            statusMessage = reclaimed > 0
+                ? "Удалены старые вложения: освобождено \(ModelFile.format(reclaimed))."
+                : "Старых вложений не найдено."
+            scanning = false
         }
     }
 }

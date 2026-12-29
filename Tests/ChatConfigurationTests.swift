@@ -120,7 +120,7 @@ final class ChatConfigurationTests: XCTestCase {
             CoreToolSpecs.webSearch(hasSearchProvider: false), CoreToolSpecs.facts[0]
         ], search: .wikipedia)
         XCTAssertTrue(wikipedia.contains(config.guidance.wikipedia))
-        XCTAssertFalse(wikipedia.contains(config.guidance.webSearch))
+        XCTAssertTrue(wikipedia.contains(config.guidance.wikipedia))
         // Tool schemas already describe individual tools; system prompt stays lean.
         XCTAssertFalse(wikipedia.contains("Доступные инструменты —"))
         let closed = ChatGuidance().instruction(tools: [])

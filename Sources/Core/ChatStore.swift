@@ -127,8 +127,11 @@ final class ChatStore: @unchecked Sendable {
                     for attachmentIndex in stored.item.attachments.indices {
                         let id = stored.item.attachments[attachmentIndex].id
                         if photos.contains(id) {
-                            stored.item.attachments[attachmentIndex].jpeg = try Data(contentsOf: photoURL(id),
-                                                                                     options: .alwaysMapped)
+                            let url = photoURL(id)
+                            if FileManager.default.fileExists(atPath: url.path) {
+                                stored.item.attachments[attachmentIndex].jpeg = try Data(contentsOf: url,
+                                                                                         options: .alwaysMapped)
+                            }
                         }
                     }
                     retainedPhotos.formUnion(photos)

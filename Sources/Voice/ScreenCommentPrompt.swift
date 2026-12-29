@@ -8,7 +8,7 @@ struct ScreenCommentPrompt {
 
     init(items: ArraySlice<ChatItem>, jpeg: Data, role: String, prompt: String, language: String,
          scope: ScreenScope = ScreenCommentDefaults.current.settings.scope, question: String? = nil,
-         recognizedText: [String] = []) {
+         recognizedText: [String] = [], windowContext: String? = nil) {
         let defaults = ScreenCommentDefaults.current
         let role = String(role.prefix(defaults.settings.promptLimit))
         let area = defaults.context.area(scope)
@@ -39,6 +39,9 @@ struct ScreenCommentPrompt {
             var instructions = DefaultResources.render(defaults.look.system.joined(separator: "\n"),
                 ["role": role, "language": VoiceDefaults.shared.language(language).name])
             var input = question + "\n\n[" + defaults.look.attachedFrame + "]"
+            if let windowContext, !windowContext.isEmpty {
+                input += "\nАктивное окно: " + LocalPrompt.escape(windowContext)
+            }
             if !recognizedText.isEmpty, let data = try? JSONSerialization.data(withJSONObject: recognizedText) {
                 instructions += "\n" + defaults.look.recognizedTextInstruction
                 input += "\n" + defaults.look.recognizedTextLabel + ": " + String(decoding: data, as: UTF8.self)
@@ -63,8 +66,11 @@ struct ScreenCommentPrompt {
         let system = DefaultResources.render(automatic.system.joined(separator: "\n"),
             ["role": role, "events": automatic.events.map(\.instruction).joined(separator: "\n"),
              "prompt": prompt, "language": VoiceDefaults.shared.language(language).name])
-        let input = DefaultResources.render(history.isEmpty ? automatic.inputWithoutHistory : automatic.inputWithHistory,
+        var input = DefaultResources.render(history.isEmpty ? automatic.inputWithoutHistory : automatic.inputWithHistory,
                                             ["scope": area, "history": history])
+        if let windowContext, !windowContext.isEmpty {
+            input += "\nАктивное окно: " + LocalPrompt.escape(windowContext)
+        }
         turns = [Turn(role: "system", text: system), Turn(role: "user", text: input, images: [jpeg])]
     }
 

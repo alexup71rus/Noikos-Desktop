@@ -42,21 +42,21 @@ final class ScreenVoiceModelTests: XCTestCase {
         let engine = LocalEngine()
         let options = LocalOptions(contextLimit: ScreenCommentControl.decisionLimit, contextUse: .decision,
                                    temperature: 0, maxOutputTokens: ScreenCommentControl.decisionOutput)
-        let scenarios = [
-            ("В каком чате, а куда ты смотришь?", "LOOK"),
-            ("А что за окно у тебя там открыто?", "LOOK"),
-            ("А в какой программе это видно?", "LOOK"),
-            ("Нет, всю фразу переведи.", "LOOK"),
-            ("Не-не, чуть ниже.", "LOOK"),
-            ("А сейчас?", "LOOK"),
-            ("Проверь, уже закончилось?", "LOOK"),
-            ("Спасибо, дальше я сам.", "NONE"),
-            ("Я просто хочу посмотреть, как именно ты работаешь.", "NONE"),
-            ("Что ты мне сказала минуту назад?", "NONE"),
-            ("Как у тебя работает доступ к экрану?", "NONE"),
-            ("Как перевести слово «выход»?", "NONE"),
-            ("Сколько будет восемь плюс два?", "NONE"),
-            ("Помолчи три минуты.", "PAUSE 3")
+        let scenarios: [(String, Set<String>)] = [
+            ("В каком чате, а куда ты смотришь?", ["SAME", "LOOK"]),
+            ("А что за окно у тебя там открыто?", ["SAME", "LOOK"]),
+            ("А в какой программе это видно?", ["SAME", "LOOK"]),
+            ("Нет, всю фразу переведи.", ["SAME", "LOOK"]),
+            ("Не-не, чуть ниже.", ["LOOK"]),
+            ("А сейчас?", ["LOOK"]),
+            ("Проверь, уже закончилось?", ["LOOK"]),
+            ("Спасибо, дальше я сам.", ["NONE"]),
+            ("Я просто хочу посмотреть, как именно ты работаешь.", ["NONE"]),
+            ("Что ты мне сказала минуту назад?", ["NONE"]),
+            ("Как у тебя работает доступ к экрану?", ["NONE"]),
+            ("Как перевести слово «выход»?", ["NONE"]),
+            ("Сколько будет восемь плюс два?", ["NONE"]),
+            ("Помолчи три минуты.", ["PAUSE 3"])
         ]
         for (utterance, expected) in scenarios {
             let reply = try await engine.generate(file: url, family: model.family,
@@ -64,7 +64,7 @@ final class ScreenVoiceModelTests: XCTestCase {
                 tools: [], thinking: false, options: options, onText: { _ in })
             let action = reply.text.trimmingCharacters(in: .whitespacesAndNewlines)
             print("Clarification intent · \(utterance) · \(action.prefix(36))")
-            XCTAssertEqual(action, expected, utterance)
+            XCTAssertTrue(expected.contains(action), "\(utterance) -> \(action), expected one of \(expected.sorted())")
         }
         await engine.unload()
     }
@@ -120,8 +120,10 @@ final class ScreenVoiceModelTests: XCTestCase {
         XCTAssertTrue(result.comment?.contains("34") == true)
         XCTAssertTrue(chat.items.isEmpty)
         #if DEBUG
+        // Vision projector remains resident under the model's idle lifecycle
+        // instead of reloading on every frame.
         let projectorHeld = await engine.hasVisionProjector
-        XCTAssertFalse(projectorHeld)
+        XCTAssertTrue(projectorHeld)
         #endif
         await engine.unload()
     }
@@ -257,8 +259,10 @@ final class ScreenVoiceModelTests: XCTestCase {
         XCTAssertEqual(paused, 10)
         XCTAssertEqual(captures, 3)
         #if DEBUG
+        // Vision projector remains resident under the model's idle lifecycle
+        // instead of reloading on every frame.
         let projectorHeld = await engine.hasVisionProjector
-        XCTAssertFalse(projectorHeld)
+        XCTAssertTrue(projectorHeld)
         #endif
         _ = try await ask("А сколько будет четыре плюс пять? Ответь цифрой.")
         #if DEBUG

@@ -152,6 +152,8 @@ final class PortableStorageTests: XCTestCase {
         src.set("dark", forKey: "desktopAppearance")
         src.set(true, forKey: "tools.web")
         src.set(15, forKey: "local.idleMinutes")
+        src.set(0.75, forKey: "companion.opacity")
+        src.set(["/tmp/model-a", "/tmp/model-b"], forKey: "companion.recent")
         src.set(Data("facts-blob".utf8), forKey: "tools.facts")
         src.set("top-secret-token", forKey: "api.secret.key")
 
@@ -161,11 +163,72 @@ final class PortableStorageTests: XCTestCase {
         XCTAssertFalse(raw.contains("top-secret-token"))
 
         let count = try PortableSettings.restore(into: dst, from: root)
-        XCTAssertEqual(count, 4)
+        XCTAssertEqual(count, 6)
         XCTAssertEqual(dst.string(forKey: "desktopAppearance"), "dark")
         XCTAssertEqual(dst.bool(forKey: "tools.web"), true)
         XCTAssertEqual(dst.integer(forKey: "local.idleMinutes"), 15)
+        XCTAssertEqual(dst.double(forKey: "companion.opacity"), 0.75, accuracy: 0.0001)
+        XCTAssertEqual(dst.stringArray(forKey: "companion.recent"), ["/tmp/model-a", "/tmp/model-b"])
         XCTAssertEqual(dst.data(forKey: "tools.facts"), Data("facts-blob".utf8))
         XCTAssertNil(dst.string(forKey: "api.secret.key"))
+
+        // restoreIfFresh must not overwrite existing user defaults.
+        dst.set("light", forKey: "desktopAppearance")
+        XCTAssertEqual(PortableSettings.restoreIfFresh(into: dst, from: root), 0)
+        XCTAssertEqual(dst.string(forKey: "desktopAppearance"), "light")
+
+        // restoreIfFresh hydrates a brand-new defaults domain from Settings.json.
+        let freshSuite = UUID().uuidString
+        let fresh = try XCTUnwrap(UserDefaults(suiteName: freshSuite))
+        defer { fresh.removePersistentDomain(forName: freshSuite) }
+        XCTAssertEqual(PortableSettings.restoreIfFresh(into: fresh, from: root), 6)
+        XCTAssertEqual(fresh.string(forKey: "desktopAppearance"), "dark")
+        XCTAssertEqual(fresh.double(forKey: "companion.opacity"), 0.75, accuracy: 0.0001)
+    }
+
+    func testCleanOldAttachmentsRemovesExpiredJPEGsAndKeepsHistoryReadable() async throws {
+        let files = FileManager.default
+        let root = files.temporaryDirectory.appending(path: "SuperGemAttach-\(UUID().uuidString)", directoryHint: .isDirectory)
+        let convDir = root.appending(path: "Conversations/\(UUID().uuidString)", directoryHint: .isDirectory)
+        try files.createDirectory(at: convDir, withIntermediateDirectories: true)
+        defer { try? files.removeItem(at: root) }
+
+        let oldAttachment = Attachment(name: "old.png", text: "Old OCR", jpeg: Data(repeating: 0xAA, count: 400))
+        let newAttachment = Attachment(name: "new.png", text: "New OCR", jpeg: Data(repeating: 0xBB, count: 300))
+        let snapshot = ChatSnapshot(
+            items: [
+                ChatItem(user: true, text: "Look", attachments: [oldAttachment, newAttachment]),
+                ChatItem(user: false, text: "Done")
+            ],
+            contextStart: 0,
+            currentScope: "test",
+            memory: ContextMemory(),
+            usage: 0,
+            generating: false
+        )
+        let store = ChatStore(directory: convDir)
+        try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Void, Error>) in
+            store.save(snapshot, changedFrom: 0) { cont.resume(with: $0) }
+        }
+
+        let oldJPEG = convDir.appending(path: "\(oldAttachment.id.uuidString).jpeg")
+        let oldDate = Date().addingTimeInterval(-40 * 86_400)
+        try files.setAttributes([.modificationDate: oldDate], ofItemAtPath: oldJPEG.path)
+
+        let measured = StorageMaintenance.oldAttachmentsSize(in: root, olderThanDays: 30)
+        XCTAssertEqual(measured, 400)
+
+        let reclaimed = StorageMaintenance.cleanOldAttachments(in: root, olderThanDays: 30)
+        XCTAssertEqual(reclaimed, 400)
+        XCTAssertFalse(files.fileExists(atPath: oldJPEG.path))
+        XCTAssertEqual(StorageMaintenance.oldAttachmentsSize(in: root, olderThanDays: 30), 0)
+
+        let reloaded = try XCTUnwrap(try store.load())
+        let reloadedAttachments = reloaded.items[0].attachments
+        XCTAssertEqual(reloadedAttachments.count, 2)
+        XCTAssertNil(reloadedAttachments[0].jpeg)
+        XCTAssertEqual(reloadedAttachments[0].text, "Old OCR")
+        XCTAssertNotNil(reloadedAttachments[1].jpeg)
+        XCTAssertEqual(reloadedAttachments[1].jpeg?.count, 300)
     }
 }

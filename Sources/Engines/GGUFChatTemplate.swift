@@ -237,6 +237,98 @@ struct GGUFChatTemplate {
 
 private enum TemplateRenderer {
     private final class Anchor {}
+    private struct ServeResponse: Decodable {
+        let outputs: [String?]?
+        let error: String?
+    }
+
+    private final class Worker {
+        let process = Process()
+        let input = Pipe()
+        let output = Pipe()
+        private var buffer = Data()
+        private var closed = false
+
+        var isRunning: Bool { !closed && process.isRunning }
+
+        init(executable: URL) throws {
+            process.executableURL = executable
+            process.arguments = ["--serve"]
+            process.environment = ["SWIFT_BACKTRACE": "enable=no"]
+            process.standardInput = input
+            process.standardOutput = output
+            process.standardError = FileHandle.nullDevice
+            try process.run()
+            _ = fcntl(input.fileHandleForWriting.fileDescriptor, F_SETNOSIGPIPE, 1)
+        }
+
+        func request(_ payload: Data) throws -> ServeResponse {
+            let writerFD = input.fileHandleForWriting.fileDescriptor
+            var line = payload
+            line.append(0x0A)
+            try line.withUnsafeBytes { raw in
+                guard let base = raw.baseAddress else { return }
+                var written = 0
+                while written < raw.count {
+                    let n = write(writerFD, base.advanced(by: written), raw.count - written)
+                    if n < 0 {
+                        if errno == EINTR { continue }
+                        throw POSIXError(.EPIPE)
+                    }
+                    written += n
+                }
+            }
+            let responseLine = try readLine(timeoutMs: 4000, maxBytes: 8_388_608)
+            return try JSONDecoder().decode(ServeResponse.self, from: responseLine)
+        }
+
+        private func readLine(timeoutMs: Int32, maxBytes: Int) throws -> Data {
+            let fd = output.fileHandleForReading.fileDescriptor
+            let deadline = ContinuousClock.now + .milliseconds(Int(timeoutMs))
+            var chunk = [UInt8](repeating: 0, count: 16_384)
+            while true {
+                if let nl = buffer.firstIndex(of: 0x0A) {
+                    let line = buffer.prefix(upTo: nl)
+                    buffer.removeSubrange(buffer.startIndex...nl)
+                    return Data(line)
+                }
+                if buffer.count > maxBytes { throw LocalEngineError.promptTooLong }
+                let remaining = ContinuousClock.now.duration(to: deadline)
+                let ms = Int32(max(0, remaining.components.seconds * 1000 + remaining.components.attoseconds / 1_000_000_000_000_000))
+                if ms <= 0 { throw LocalEngineError.chatTemplate }
+                var pfd = pollfd(fd: fd, events: Int16(POLLIN), revents: 0)
+                let ready = poll(&pfd, 1, ms)
+                if ready < 0 {
+                    if errno == EINTR { continue }
+                    throw POSIXError(.EIO)
+                }
+                if ready == 0 { throw LocalEngineError.chatTemplate }
+                let count = read(fd, &chunk, chunk.count)
+                if count <= 0 {
+                    if count < 0 && errno == EINTR { continue }
+                    throw POSIXError(.EPIPE)
+                }
+                buffer.append(contentsOf: chunk[0..<count])
+            }
+        }
+
+        func terminate() {
+            guard !closed else { return }
+            closed = true
+            try? input.fileHandleForWriting.close()
+            try? output.fileHandleForReading.close()
+            if process.isRunning {
+                process.terminate()
+                process.waitUntilExit()
+            }
+        }
+
+        deinit { terminate() }
+    }
+
+    private static let lock = NSLock()
+    private static var worker: Worker?
+
     private static var executable: URL? {
         let bundle = Bundle(for: Anchor.self)
         let directory = bundle.bundleURL.pathExtension == "xctest"
@@ -251,33 +343,54 @@ private enum TemplateRenderer {
               JSONSerialization.isValidJSONObject(contexts) else { throw LocalEngineError.chatTemplate }
         let request = try JSONSerialization.data(withJSONObject: ["source": source, "contexts": contexts])
         guard request.count <= 8_388_608 else { throw LocalEngineError.promptTooLong }
-        let process = Process()
-        process.executableURL = executable
-        process.environment = ["SWIFT_BACKTRACE": "enable=no"]
-        let input = Pipe(), output = Pipe()
-        process.standardInput = input
-        process.standardOutput = output
-        process.standardError = FileHandle.nullDevice
         // Keep prompts out of argv, logs and files, even when a template fails.
-        do {
-            try process.run()
-            defer { if process.isRunning { process.terminate(); process.waitUntilExit() } }
-            let writer = input.fileHandleForWriting
-            _ = fcntl(writer.fileDescriptor, F_SETNOSIGPIPE, 1)
-            try writer.write(contentsOf: request)
-            try writer.close()
-            let data = try output.fileHandleForReading.readToEnd() ?? Data()
-            process.waitUntilExit()
-            guard process.terminationStatus == 0 else {
-                if process.terminationReason == .exit && process.terminationStatus == 2 { throw LocalEngineError.promptTooLong }
+        lock.lock()
+        defer { lock.unlock() }
+        for attempt in 0..<2 {
+            let active: Worker
+            let reused = worker?.isRunning == true
+            if reused, let existing = worker {
+                active = existing
+            } else {
+                worker?.terminate()
+                worker = nil
+                do {
+                    active = try Worker(executable: executable)
+                    worker = active
+                } catch {
+                    throw LocalEngineError.chatTemplate
+                }
+            }
+            do {
+                let response = try active.request(request)
+                try Task.checkCancellation()
+                if let error = response.error {
+                    if error == "too_long" { throw LocalEngineError.promptTooLong }
+                    throw LocalEngineError.chatTemplate
+                }
+                guard let results = response.outputs, results.count == contexts.count else {
+                    throw LocalEngineError.chatTemplate
+                }
+                return results
+            } catch is CancellationError {
+                active.terminate()
+                worker = nil
+                throw CancellationError()
+            } catch let error as LocalEngineError {
+                if case .chatTemplate = error {
+                    active.terminate()
+                    worker = nil
+                }
+                throw error
+            } catch {
+                let status = active.process.isRunning ? 0 : active.process.terminationStatus
+                active.terminate()
+                worker = nil
+                if status == 2 { throw LocalEngineError.promptTooLong }
+                if reused && attempt == 0 { continue }
                 throw LocalEngineError.chatTemplate
             }
-            let results = try JSONDecoder().decode([String?].self, from: data)
-            guard results.count == contexts.count else { throw LocalEngineError.chatTemplate }
-            try Task.checkCancellation()
-            return results
-        } catch is CancellationError { throw CancellationError() }
-        catch let error as LocalEngineError { throw error }
-        catch { throw LocalEngineError.chatTemplate }
+        }
+        throw LocalEngineError.chatTemplate
     }
 }

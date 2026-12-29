@@ -3,61 +3,10 @@ import CryptoKit
 
 import Combine
 
-struct ChatToolCatalog {
-    enum Category: String, CaseIterable, Sendable {
-        case factEditing = "Редактирование памяти"
-        case documents = "Документы"
-        case skillAuthoring = "Создание навыка"
-
-        func contains(_ spec: ToolSpec) -> Bool {
-            switch self {
-            case .factEditing: spec.name == "fact_update" || spec.name == "fact_delete"
-            case .documents: ToolGroup.files.includes(spec)
-            case .skillAuthoring: spec.name == "create_skill"
-            }
-        }
-    }
-
+// Retained as compatibility constants for Shared/ChatReplay.swift and collision checks.
+enum ChatToolCatalog {
     static let toolName = ToolSpec.loaderName
     static let categoryArgument = "category"
-
-    let specs: [ToolSpec]
-
-    init(specs: [ToolSpec], loaded: [Category] = []) {
-        var grouped: [Category: [ToolSpec]] = [:]
-        var direct: [ToolSpec] = []
-        for spec in specs {
-            if let category = Category.allCases.first(where: { $0.contains(spec) }) {
-                grouped[category, default: []].append(spec)
-            } else {
-                direct.append(spec)
-            }
-        }
-
-        let categories = Category.allCases.filter { grouped[$0] != nil }
-        guard specs.count - direct.count > 2 else {
-            self.specs = specs
-            return
-        }
-
-        // Keep the original declarations and earlier groups in place as new groups are opened.
-        var seen: Set<Category> = []
-        let opened = loaded.filter { seen.insert($0).inserted }
-        self.specs = direct + [Self.loader(categories: categories)] + opened.flatMap { grouped[$0] ?? [] }
-    }
-
-    static func loader(categories: [Category]) -> ToolSpec {
-        ToolSpec(
-            name: toolName,
-            summary: "Открыть группу служебных инструментов из списка category для текущего ответа.",
-            schema: [
-                "type": "object",
-                "properties": [categoryArgument: ["type": "string", "enum": categories.map(\.rawValue)]],
-                "required": [categoryArgument],
-                "additionalProperties": false
-            ]
-        )
-    }
 }
 
 enum CoreToolSpecs {

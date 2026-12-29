@@ -25,6 +25,9 @@ enum SuperGemDesktopApplication {
             }
             return
         }
+        // On a fresh install / portable drive launch, hydrate non-secret preferences
+        // from Settings.json before controllers read UserDefaults.
+        _ = PortableSettings.restoreIfFresh(into: .standard, from: DesktopPaths.root)
         let application = NSApplication.shared
         let controller = ApplicationController()
         application.setActivationPolicy(.accessory)

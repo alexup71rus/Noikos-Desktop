@@ -10,7 +10,8 @@ extension ChatSession {
     // A one-shot vision request must never enter chat generation, tool routing, or the checkpoint writer.
     func describeScreen(_ jpeg: Data, prompt: String, language: String,
                         scope: ScreenScope = ScreenCommentDefaults.current.settings.scope,
-                        imageProfile: ScreenSnapshot.Purpose = .localRequest) async throws -> ScreenCommentPrompt.Result {
+                        imageProfile: ScreenSnapshot.Purpose = .localRequest,
+                        windowContext: String? = nil) async throws -> ScreenCommentPrompt.Result {
         try Task.checkCancellation()
         guard canCommentOnScreen, !jpeg.isEmpty else { throw CancellationError() }
         // A model can be selected before the next send commits its scope.
@@ -18,7 +19,8 @@ extension ChatSession {
         let start = currentScope == Self.historyScope(for: selectedRemote)
             ? min(items.count, max(contextStart, memory.start)) : items.count
         let request = ScreenCommentPrompt(items: items[start...], jpeg: jpeg, role: roles.current.instructions,
-                                          prompt: prompt, language: language, scope: scope)
+                                          prompt: prompt, language: language, scope: scope,
+                                          windowContext: windowContext)
         let automatic = ScreenCommentDefaults.current.automatic
         let reply = try await ephemeralReply(messages: request.turns, limit: automatic.outputLimit,
                                               imageProfile: imageProfile, localTemperature: automatic.localTemperature)
@@ -43,10 +45,16 @@ extension ChatSession {
         // execution guard below still rejects any proposed capture.
         if control.inspect != nil, ScreenCommentControl.excludesCapture(question) { return .conversation }
         let followUp = isScreenFollowUp(at: index)
-        // Native fast path: in requests-only mode with tools enabled and no active
-        // screen follow-up, let the main model call look_at_screen directly without
-        // paying for an extra pre-classifier LLM round-trip.
-        if !followUp && !control.automatic && allowTools && toolsEnabled && control.inspect != nil {
+        // Native fast path: in requests-only mode with tools enabled and no prior
+        // screen observation in active history, let the main model call look_at_screen
+        // directly without paying for an extra pre-classifier LLM round-trip.
+        // Once a previous screen reading sits in history, small local models tend
+        // to repeat that stale number instead of calling look_at_screen.
+        let historyStart = min(index - 1, max(contextStart, memory.start))
+        let hasPriorScreenHistory = items[historyStart..<(index - 1)].contains {
+            $0.removed != true && ($0.screenInspection == true || $0.screenComment == true)
+        }
+        if !followUp && !hasPriorScreenHistory && !control.automatic && allowTools && toolsEnabled && control.inspect != nil {
             return .conversation
         }
         let standalone = followUp || !control.automatic
@@ -179,6 +187,7 @@ extension ChatSession {
             let jpeg: Data
             let scope: ScreenScope
             let capturedAt: Date
+            let windowContext: String?
             let accessValid: @MainActor () -> Bool
             let look = ScreenCommentDefaults.current.look
             var recognizedText: [String]
@@ -186,9 +195,12 @@ extension ChatSession {
                 jpeg = reusedFrame.jpeg
                 scope = reusedFrame.scope
                 capturedAt = reusedFrame.capturedAt
+                windowContext = reusedFrame.windowContext
                 accessValid = { true }
                 if selectedRemote == nil, reusedFrame.recognizedText.isEmpty {
                     recognizedText = await ScreenTextHint.read(jpeg, timeout: .seconds(look.recognizedTextTimeoutSeconds))
+                    try Task.checkCancellation()
+                    guard control.isCurrent(), items.last?.id == id, selectedRemote == nil else { throw CancellationError() }
                 } else {
                     recognizedText = reusedFrame.recognizedText
                 }
@@ -201,6 +213,7 @@ extension ChatSession {
                 jpeg = frame.jpeg
                 scope = control.scope
                 capturedAt = frame.capturedAt
+                windowContext = frame.windowContext
                 accessValid = frame.accessValid
                 if selectedRemote == nil, control.imagePurpose == .localRequest || control.imagePurpose == .request {
                     recognizedText = await ScreenTextHint.read(jpeg, timeout: .seconds(look.recognizedTextTimeoutSeconds))
@@ -215,7 +228,8 @@ extension ChatSession {
                 let start = min(index - 1, max(contextStart, memory.start))
                 let request = ScreenCommentPrompt(items: items[start..<(index - 1)], jpeg: jpeg, role: roles.current.instructions,
                                                   prompt: "", language: control.language, scope: scope,
-                                                  question: items[index - 1].text, recognizedText: text)
+                                                  question: items[index - 1].text, recognizedText: text,
+                                                  windowContext: windowContext)
                 return try await ephemeralReply(messages: request.turns, limit: look.outputLimit,
                                                 imageProfile: control.imagePurpose, localTemperature: look.localTemperature)
             }
@@ -240,7 +254,7 @@ extension ChatSession {
             lastScreenReply = (id, now)
             recentScreenFrame = RecentScreenFrame(replyID: id, jpeg: jpeg, scope: scope,
                                                   capturedAt: capturedAt, recognizedText: recognizedText,
-                                                  recordedAt: now)
+                                                  recordedAt: now, windowContext: windowContext)
             self[response: index].screenInspection = true
             self[response: index].screenCapture = .init(scope: scope, capturedAt: capturedAt)
             self[response: index].text = text

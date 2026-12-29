@@ -113,6 +113,23 @@ enum ScreenSnapshot {
         let jpeg: Data
         let accessValid: @MainActor () -> Bool
         var capturedAt = Date()
+        var windowContext: String? = nil
+    }
+
+    nonisolated static func formatWindowContext(app: String?, title: String?) -> String? {
+        let cleanApp = app?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let cleanTitle = title?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let combined: String
+        if !cleanApp.isEmpty && !cleanTitle.isEmpty && cleanTitle != cleanApp {
+            combined = "\(cleanApp) — \(cleanTitle)"
+        } else if !cleanApp.isEmpty {
+            combined = cleanApp
+        } else {
+            combined = cleanTitle
+        }
+        guard !combined.isEmpty else { return nil }
+        let collapsed = combined.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+        return String(collapsed.prefix(160))
     }
 
     private enum Target {
@@ -148,6 +165,7 @@ enum ScreenSnapshot {
             try requireAccess(target)
             let filter: SCContentFilter
             let configuration = SCStreamConfiguration()
+            let windowContext: String?
             switch target {
             case let .window(owner, id, _):
                 guard let window = content.windows.first(where: {
@@ -156,6 +174,7 @@ enum ScreenSnapshot {
                 filter = SCContentFilter(desktopIndependentWindow: window)
                 configuration.includeChildWindows = false
                 configuration.ignoreShadowsSingleWindow = true
+                windowContext = formatWindowContext(app: window.owningApplication?.applicationName, title: window.title)
             case let .display(id, _):
                 guard let display = content.displays.first(where: { $0.displayID == id }) else { throw Skip.noDisplay }
                 // Omit our floating character, captions and input panel. Keep ordinary windows,
@@ -168,6 +187,26 @@ enum ScreenSnapshot {
                 filter = SCContentFilter(display: display, excludingWindows: overlays)
                 filter.includeMenuBar = true
                 configuration.includeChildWindows = true
+                let front = NSWorkspace.shared.frontmostApplication
+                let app: String?
+                let title: String?
+                if let front, front.processIdentifier != ProcessInfo.processInfo.processIdentifier {
+                    let pid = front.processIdentifier
+                    app = front.localizedName
+                    var matchedTitle: String?
+                    for candidate in content.windows {
+                        guard candidate.isOnScreen, candidate.windowLayer == 0,
+                              candidate.owningApplication?.processID == pid,
+                              let value = candidate.title, !value.isEmpty else { continue }
+                        matchedTitle = value
+                        break
+                    }
+                    title = matchedTitle
+                } else {
+                    app = nil
+                    title = nil
+                }
+                windowContext = formatWindowContext(app: app, title: title)
             }
             guard let size = pixelSize(points: filter.contentRect.size, scale: CGFloat(filter.pointPixelScale),
                                        purpose: purpose) else { throw Failure.encodingFailed }
@@ -180,7 +219,8 @@ enum ScreenSnapshot {
             try requireAccess(target)
             let jpeg = try await encode(image, purpose: purpose)
             try requireAccess(target)
-            return Result(jpeg: jpeg, accessValid: { (try? requireAccess(target)) != nil }, capturedAt: capturedAt)
+            return Result(jpeg: jpeg, accessValid: { (try? requireAccess(target)) != nil },
+                          capturedAt: capturedAt, windowContext: windowContext)
         } catch {
             try requireAccess(target)
             if (error as? SCStreamError)?.code == .userDeclined { throw Skip.unauthorized }

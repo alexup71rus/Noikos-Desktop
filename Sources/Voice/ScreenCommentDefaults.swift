@@ -37,6 +37,7 @@ struct ScreenCommentDefaults: Decodable {
         }
 
         let timeoutSeconds: Double
+        let idlePauseSeconds: Double
         let contextLimit, outputLimit: Int
         let localTemperature: Float
         let timeoutStatus: String

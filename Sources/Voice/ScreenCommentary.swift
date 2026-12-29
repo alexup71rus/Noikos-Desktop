@@ -57,6 +57,7 @@ final class ScreenCommentary: ObservableObject {
         var authorized: @MainActor () -> Bool = { ScreenSnapshot.authorized }
         var prepare: @MainActor (ScreenScope) -> ScreenSnapshot.Capture = { ScreenSnapshot.prepare($0) }
         var now: @MainActor () -> Date = Date.init
+        var idleSeconds: @MainActor () -> TimeInterval = { ScreenSnapshot.userIdleSeconds }
         var sleep: @MainActor (TimeInterval) async throws -> Void = { try await Task.sleep(for: .seconds($0)) }
     }
 
@@ -470,6 +471,11 @@ final class ScreenCommentary: ObservableObject {
         guard !Task.isCancelled, generation == id else { return }
         guard available, workspace.chat === chat else { schedule(); return }
         let automatic = ScreenCommentDefaults.current.automatic
+        if automatic.idlePauseSeconds > 0, environment.idleSeconds() >= automatic.idlePauseSeconds {
+            record("Пользователь неактивен — проверка пропущена")
+            if !Task.isCancelled && generation == id { schedule(from: due) }
+            return
+        }
         let timeout = Task { [weak self] in
             do { try await Task.sleep(for: .seconds(automatic.timeoutSeconds)) } catch { return }
             guard let self, self.generation == id, self.state == .checking else { return }
@@ -492,7 +498,7 @@ final class ScreenCommentary: ObservableObject {
             }
             let result = try await chat.describeScreen(frame.jpeg, prompt: settings.effectivePrompt,
                                                        language: dialogue.choice.language, scope: settings.automaticScope,
-                                                       imageProfile: profile)
+                                                       imageProfile: profile, windowContext: frame.windowContext)
             try Task.checkCancellation()
             guard available, workspace.chat === chat, frame.accessValid() else { throw ScreenSnapshot.Skip.interrupted }
             // Record the frame signature only after the model actually processed it,
@@ -500,7 +506,8 @@ final class ScreenCommentary: ObservableObject {
             lastObservedFrame = signature
             if let comment = result.comment {
                 let info = ScreenCaptureInfo(scope: settings.automaticScope, capturedAt: frame.capturedAt)
-                guard workspace.appendScreenComment(comment, capture: info, frame: frame.jpeg) else { stop(); return }
+                guard workspace.appendScreenComment(comment, capture: info, frame: frame.jpeg,
+                                                    windowContext: frame.windowContext) else { stop(); return }
                 record(result.status)
                 timer = nil
                 state = .waiting

@@ -4,18 +4,18 @@ import Foundation
 struct ChatDefaults: Decodable {
     struct Guidance: Decodable {
         let base: [String]
-        let localModel, apiModel, capabilities, wikipedia, closedHistory, moreTools, mcpUnavailable: String
+        let localModel, apiModel, wikipedia, closedHistory, mcpUnavailable: String
         let contextWindow, imageInput: String
         let introduction, nextSentence, promise: String
         let promiseLength: Int
-        let forceLookup, selectedSource, webSearch, offlineOnly, noWeb: String
-        let textOnly, exhausted, authored, memory: String
+        let forceLookup, selectedSource, offlineOnly, noWeb: String
+        let textOnly, exhausted, authored: String
     }
 
     struct Repair: Decodable {
         let attempts: Int
-        let interruptedBatch, missingMemory, incomplete, checking, failed: String
-        let memory, first, next, retry, webUnavailable, offlineFallback: String
+        let interruptedBatch, incomplete, checking, failed: String
+        let first, next, retry, webUnavailable, offlineFallback: String
     }
 
     struct Caption: Decodable {
@@ -32,7 +32,7 @@ struct ChatDefaults: Decodable {
         let rules = value.guidance
         let patterns = [rules.introduction, rules.nextSentence, rules.promise]
         precondition(!rules.base.isEmpty && rules.promiseLength > 0 && rules.contextWindow.contains("{{tokens}}") &&
-                     rules.capabilities.contains("{{actions}}") && !rules.closedHistory.isEmpty &&
+                     !rules.closedHistory.isEmpty &&
                      rules.forceLookup.contains("{{group}}") && rules.forceLookup.contains("{{tool}}") &&
                      rules.selectedSource.contains("{{group}}") &&
                      patterns.allSatisfy { !$0.isEmpty && (try? NSRegularExpression(pattern: $0)) != nil } &&

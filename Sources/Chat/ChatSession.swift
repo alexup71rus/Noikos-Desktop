@@ -40,6 +40,7 @@ final class ChatSession: ObservableObject {
         let capturedAt: Date
         let recognizedText: [String]
         let recordedAt: ContinuousClock.Instant
+        var windowContext: String? = nil
     }
     var lastScreenReply: (id: UUID, completed: ContinuousClock.Instant)?
     var recentScreenFrame: RecentScreenFrame?
@@ -621,7 +622,8 @@ final class ChatSession: ObservableObject {
         historyAvailable && !localGenerationActive && approval == nil && skillDraft == nil
     }
 
-    func appendScreenComment(_ text: String, capture: ScreenCaptureInfo? = nil, frame: Data? = nil) -> Bool {
+    func appendScreenComment(_ text: String, capture: ScreenCaptureInfo? = nil, frame: Data? = nil,
+                             windowContext: String? = nil) -> Bool {
         // Use the same invisible placeholder as a missing user message. Deleting the
         // comment then removes the entire pair, including its place in the recap.
         guard canCommentOnScreen, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return false }
@@ -635,7 +637,7 @@ final class ChatSession: ObservableObject {
             recentScreenFrame = RecentScreenFrame(replyID: comment.id, jpeg: frame,
                                                   scope: capture?.scope ?? ScreenCommentDefaults.current.settings.scope,
                                                   capturedAt: capture?.capturedAt ?? Date(),
-                                                  recognizedText: [], recordedAt: now)
+                                                  recognizedText: [], recordedAt: now, windowContext: windowContext)
         } else {
             recentScreenFrame = nil
         }
