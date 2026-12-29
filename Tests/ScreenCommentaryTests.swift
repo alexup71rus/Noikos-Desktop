@@ -3,7 +3,7 @@ import XCTest
 @testable import SuperGemDesktop
 
 private func observation(_ text: String, detail: String = "Цвет кнопки изменился", calls: [ToolCall] = []) throws -> Reply {
-    let payload = try JSONEncoder().encode(["detail": detail, "comment": text])
+    let payload = try JSONSerialization.data(withJSONObject: ["event": "action", "detail": detail, "comment": text])
     return Reply(text: String(decoding: payload, as: UTF8.self), calls: calls, reasoning: "Private reasoning")
 }
 
@@ -144,6 +144,23 @@ final class ScreenCommentaryTests: XCTestCase {
         menu.performActionForItem(at: menu.index(of: item))
     }
 
+    func testStatusAndApplicationMenusShareShortcutsAndTargets() async throws {
+        let f = try await ScreenFixture([])
+        defer { f.close() }
+        let app = f.controller()
+        let commands = app.makeMenu().items.compactMap(\.submenu).flatMap(\.items)
+        let status = app.statusMenu()
+        for key in [",", "n", "q"] {
+            let item = try XCTUnwrap(commands.first { $0.keyEquivalent == key })
+            let other = try XCTUnwrap(status.items.first { $0.keyEquivalent == key })
+            XCTAssertEqual(item.title, other.title)
+            XCTAssertNotNil(item.action)
+            XCTAssertEqual(item.action, other.action)
+            XCTAssertTrue(item.target === app && other.target === app)
+        }
+        XCTAssertFalse(app.handleMenuShortcut("v"))
+    }
+
     func testMenuSettingsAndRestoredPreferencesShareOneSwitch() async throws {
         let f = try await ScreenFixture([])
         defer { f.close() }
@@ -241,7 +258,7 @@ final class ScreenCommentaryTests: XCTestCase {
         XCTAssertEqual(app.statusMenu().item(withTitle: screenTitle)?.subtitle, "Проверяю поддержку изображений…")
         try await f.data.wait { f.clock.waits.count == 1 }
         XCTAssertEqual(restored.screenComments.nextCheck, f.clock.now.addingTimeInterval(15))
-        XCTAssertTrue(app.statusMenu().item(withTitle: screenTitle)?.subtitle?.hasPrefix("Проверю окно в ") == true)
+        XCTAssertTrue(app.statusMenu().item(withTitle: screenTitle)?.subtitle?.hasPrefix("Проверю экран в ") == true)
         XCTAssertEqual(f.clock.count, 0)
         f.clock.advance(15)
         try await f.data.wait { f.clock.waits.count == 2 }
@@ -317,6 +334,34 @@ final class ScreenCommentaryTests: XCTestCase {
         XCTAssertEqual(f.comments.nextCheck, f.clock.now.addingTimeInterval(600))
     }
 
+    func testQuietEventsDoNotEnterChatOrBlockTheNextRequestedEvent() async throws {
+        let f = try await ScreenFixture([
+            { turns, _ in
+                let instructions = try XCTUnwrap(turns.first?.text)
+                for event in ScreenCommentDefaults.current.automatic.events {
+                    XCTAssertTrue(instructions.contains(event.instruction))
+                }
+                return Reply(text: #"{"event":"routine","detail":"Страница 7","comment":"Идёт экспорт."}"#)
+            },
+            { _, _ in Reply(text: #"{"event":"known"}"#) },
+            { _, _ in Reply(text: #"{"event":"requested","detail":"Файл готов","comment":"Экспорт завершён."}"#) }
+        ])
+        defer { f.close() }
+        let app = f.controller()
+        f.comments.update { $0.minimum = 15; $0.maximum = 15 }
+        try select(screenTitle, in: app.statusMenu())
+        try await f.data.wait { f.clock.waits.count == 1 }
+        for index in 2...4 {
+            XCTAssertTrue(f.workspace.chat.items.isEmpty)
+            XCTAssertTrue(f.speaker.replies.isEmpty)
+            f.clock.advance(15)
+            try await f.data.wait { f.clock.waits.count == index }
+        }
+        XCTAssertEqual(f.clock.count, 3)
+        XCTAssertEqual(f.speaker.replies, ["Экспорт завершён."])
+        XCTAssertEqual(f.workspace.chat.messages.map(\.text), ["Экспорт завершён."])
+    }
+
     func testTemporaryErrorsCannotDisableTheNextCheck() async throws {
         let f = try await ScreenFixture([
             { _, _ in throw SuperGemError("Temporary failure") },
@@ -386,7 +431,7 @@ final class ScreenCommentaryTests: XCTestCase {
         XCTAssertNil(f.comments.nextCheck)
         try await f.data.wait { f.clock.waits.count == 2 }
         XCTAssertEqual(f.comments.nextCheck, f.clock.now.addingTimeInterval(15))
-        XCTAssertTrue(app.statusMenu().item(withTitle: screenTitle)?.subtitle?.hasPrefix("Проверю окно в ") == true)
+        XCTAssertTrue(app.statusMenu().item(withTitle: screenTitle)?.subtitle?.hasPrefix("Проверю экран в ") == true)
         f.clock.advance(15)
         try await f.data.wait { f.clock.waits.count == 3 }
         XCTAssertEqual(f.clock.count, 1)
@@ -431,6 +476,7 @@ final class ScreenCommentaryTests: XCTestCase {
         XCTAssertEqual(f.comments.nextCheck, f.clock.now.addingTimeInterval(15))
         XCTAssertEqual(f.speaker.replies, ["Пришло время пересадки."])
         XCTAssertEqual(f.clock.count, 2)
+        XCTAssertEqual(f.clock.captures.map(\.0), [.display, .display])
         XCTAssertTrue(app.companion.enabled)
     }
 
@@ -462,7 +508,7 @@ final class ScreenCommentaryTests: XCTestCase {
         }
         check("Нет доступа к экрану")
         f.clock.access = true
-        XCTAssertTrue(app.statusMenu().item(withTitle: screenTitle)?.subtitle?.hasPrefix("Проверю окно в ") == true)
+        XCTAssertTrue(app.statusMenu().item(withTitle: screenTitle)?.subtitle?.hasPrefix("Проверю экран в ") == true)
         XCTAssertNotNil(f.comments.nextCheck)
         f.comments.update { $0.requestsOnly = true }
         XCTAssertNil(f.comments.nextCheck)
@@ -647,21 +693,39 @@ final class ScreenCommentaryTests: XCTestCase {
         XCTAssertTrue(decisions.flatMap { $0 }.allSatisfy { $0.images.isEmpty })
     }
 
-    func testLegacyPreferenceKeepsAutomaticWindowAndRemembersBothScopes() throws {
+    func testLocalDetailAppliesToBothRoutesWithoutEnlargingBackgroundCloudRequests() {
+        var settings = ScreenCommentSettings()
+        for automatic in [false, true] {
+            settings.highDetailOnMac = nil
+            XCTAssertEqual(settings.captureProfile(remote: false, automatic: automatic), .localRequest)
+            settings.highDetailOnMac = true
+            XCTAssertEqual(settings.captureProfile(remote: false, automatic: automatic), .request)
+            XCTAssertEqual(settings.captureProfile(remote: true, automatic: automatic), automatic ? .automatic : .request)
+        }
+    }
+
+    func testDefaultAndLegacySettingsUseTheDisplayAndRespectExplicitWindowChoice() throws {
         let data = try ChatFixture()
         defer { data.close() }
         let clock = ScreenClock()
         let key = "companion.screenComments"
+        let defaults = ScreenCommentSettings()
+        XCTAssertEqual(defaults.automaticScope, .display)
+        XCTAssertEqual(defaults.requestScope, .display)
         data.defaults.set(Data(#"{"enabled":true,"minimum":30,"maximum":60,"prompt":"Моя инструкция"}"#.utf8), forKey: key)
         let comments = ScreenCommentary(defaults: data.defaults, environment: clock.environment)
         XCTAssertTrue(comments.enabled)
         XCTAssertEqual(comments.settings.requestScope, .display)
-        XCTAssertEqual(comments.settings.automaticScope, .window)
+        XCTAssertEqual(comments.settings.automaticScope, .display)
         comments.update { $0.requestScope = .window; $0.automaticScope = .display }
         let restored = ScreenCommentary(defaults: data.defaults, environment: clock.environment)
         XCTAssertEqual(restored.settings.requestScope, .window)
         XCTAssertEqual(restored.settings.automaticScope, .display)
         XCTAssertEqual(restored.settings.prompt, "Моя инструкция")
+        restored.update { $0.requestScope = .display; $0.automaticScope = .window }
+        let limited = ScreenCommentary(defaults: data.defaults, environment: clock.environment)
+        XCTAssertEqual(limited.settings.automaticScope, .window)
+        XCTAssertEqual(limited.settings.requestScope, .display)
     }
 
     func testRejectedCandidateCannotAskAgainAndAutomaticPauseWorksWithToolsOff() async throws {
@@ -675,7 +739,7 @@ final class ScreenCommentaryTests: XCTestCase {
         ], decisions: ["LOOK", "PAUSE 3"])
         defer { f.close() }
         f.enable()
-        try await f.ask("Как перевести «посмотри»?")
+        try await f.ask("Как по-английски сказать «посмотри»?")
         XCTAssertEqual(f.speaker.replies.last, "Look.")
         f.workspace.chat.toolsEnabled = false
         try await f.ask("Давай три минуты без подсказок")
@@ -683,32 +747,114 @@ final class ScreenCommentaryTests: XCTestCase {
         XCTAssertTrue(f.clock.captures.isEmpty)
     }
 
+    func testAutomaticCommentThenSpokenClarificationUsesOneNewDisplayFrame() async throws {
+        let first = Data("old panel".utf8), second = Data("new panel".utf8)
+        let comment = "Появилось сообщение в чате."
+        let question = "А в каком именно? Куда ты смотришь?"
+        let engine = ScriptedEngine([
+            { messages, tools in
+                XCTAssertTrue(tools.isEmpty)
+                XCTAssertEqual(messages.flatMap(\.images), [first])
+                XCTAssertTrue(messages.last?.text.contains(ScreenCommentDefaults.current.context.display) == true)
+                return try observation(comment)
+            },
+            { messages, tools in
+                XCTAssertTrue(tools.isEmpty)
+                XCTAssertEqual(messages.map(\.role), ["system", "user", "assistant", "user"])
+                XCTAssertEqual(messages[1].text, ScreenCommentDefaults.current.history.marker)
+                XCTAssertEqual(messages[2].text, comment)
+                XCTAssertTrue(messages[3].text.hasPrefix(question))
+                XCTAssertTrue(messages[3].text.contains(ScreenCommentDefaults.current.look.attachedFrame))
+                XCTAssertEqual(messages.flatMap(\.images), [second])
+                XCTAssertFalse(messages.contains { $0.text.contains("Приватная тестовая инструкция") })
+                return Reply(text: "Сейчас на экране календарь.")
+            }
+        ], decisions: ["LOOK"])
+        let f = try await ScreenFixture([], engine: engine)
+        defer { f.close() }
+        let app = f.controller()
+        defer { withExtendedLifetime(app) {} }
+        f.clock.payload = first
+        f.enable()
+        try await f.data.wait { !f.clock.waits.isEmpty }
+        f.clock.advance(15)
+        try await f.data.wait { f.speaker.replies == [comment] && !f.voice.active }
+        f.clock.payload = second
+        try await f.ask(question)
+        XCTAssertEqual(f.clock.captures.map(\.0), [.display, .display])
+        XCTAssertEqual(f.clock.captures.map(\.1), [.localRequest, .localRequest])
+        XCTAssertEqual(f.workspace.chat.messages.compactMap(\.screenCapture?.scope), [.display, .display])
+        XCTAssertEqual(f.speaker.replies, [comment, "Сейчас на экране календарь."])
+        XCTAssertTrue(f.workspace.chat.items.last?.screenInspection == true)
+        XCTAssertEqual(f.comments.nextCheck, f.clock.now.addingTimeInterval(15))
+        let checks = await engine.decisionInputs
+        XCTAssertEqual(checks.count, 1)
+        XCTAssertEqual(checks.first?.last?.text, question)
+        XCTAssertTrue(checks.first?.first?.text.contains(ScreenCommentDefaults.current.look.followUp) == true)
+        XCTAssertFalse(checks.joined().contains { $0.text.contains(comment) || !$0.images.isEmpty })
+        XCTAssertTrue(f.workspace.chat.items.allSatisfy { $0.attachments.isEmpty && $0.toolTurns.isEmpty })
+    }
+
+    func testScreenClarificationDoesNotOutliveTheCommentOrOverrideAnUnrelatedReply() async throws {
+        for reason in ["expired", "edited", "deleted", "unrelated"] {
+            let engine = ScriptedEngine([
+                { _, _ in Reply(text: "Принято.") },
+                { _, _ in Reply(text: "Прошлый ответ.") }
+            ])
+            let f = try await ScreenFixture([], engine: engine)
+            defer { f.close() }
+            f.enable()
+            let chat = f.workspace.chat
+            XCTAssertTrue(chat.appendScreenComment("Смена цвета."))
+            let message = try XCTUnwrap(chat.items.last)
+            switch reason {
+            case "expired":
+                chat.lastScreenReply = (message.id, .now - .seconds(ScreenCommentDefaults.current.look.followUpSeconds + 1))
+            case "edited":
+                try await chat.changeMessage(message, to: "Обновлённый текст.")
+            case "deleted":
+                try await chat.changeMessage(message, to: nil)
+            default:
+                try await f.ask("Спасибо")
+            }
+            try await f.ask("Что мы обсуждали?")
+            let checks = await engine.decisionInputs
+            let decision = try XCTUnwrap(checks.last?.first)
+            XCTAssertFalse(decision.text.contains(ScreenCommentDefaults.current.look.followUp), reason)
+            XCTAssertTrue(f.clock.captures.isEmpty, reason)
+        }
+    }
+
     func testDirectLookFastPathStillChecksTheCurrentUtteranceAndKeepsPreviousAnswer() async throws {
         let look = ToolCall(name: ScreenCommentControl.look.name, arguments: [:])
-        let f = try await ScreenFixture([
+        let engine = ScriptedEngine([
             { messages, tools in
                 XCTAssertEqual(messages.count, 2)
                 XCTAssertEqual(tools.map(\.name), [look.name])
                 return Reply(text: "", calls: [look])
             },
             { _, _ in Reply(text: "9") },
-            { messages, tools in
-                XCTAssertEqual(messages.count, 2)
-                XCTAssertEqual(messages.last?.text, "Посмотри ещё раз")
-                XCTAssertEqual(tools.map(\.name), [look.name])
-                return Reply(text: "", calls: [look])
-            },
             { messages, _ in
                 XCTAssertEqual(messages.flatMap(\.images).count, 1)
-                XCTAssertTrue(messages.last?.text.contains("по предыдущему снимку: 9") == true)
+                XCTAssertEqual(messages.map(\.role), ["system", "user", "assistant", "user"])
+                XCTAssertEqual(messages.dropFirst().dropLast().map(\.text), ["Какой выход на экране?", "9"])
+                XCTAssertTrue(messages.last?.text.hasPrefix("Посмотри ещё раз\n") == true)
+                XCTAssertTrue(messages.dropLast().allSatisfy { $0.images.isEmpty })
                 XCTAssertFalse(messages.contains { $0.text.contains("Приватная тестовая инструкция") })
                 return Reply(text: "Был 9, теперь 23.")
             }
         ], decisions: ["LOOK", "LOOK"])
+        let f = try await ScreenFixture([], engine: engine)
         defer { f.close() }
         f.enable()
         try await f.ask("Какой выход на экране?")
         try await f.ask("Посмотри ещё раз", mode: .pointer)
+        let checks = await engine.decisionInputs
+        let verification = try XCTUnwrap(checks.last)
+        XCTAssertEqual(verification.map(\.role), ["system", "user"])
+        XCTAssertEqual(verification.last?.text, "Посмотри ещё раз")
+        XCTAssertTrue(verification.first?.text.contains(ScreenCommentDefaults.current.look.followUp) == true)
+        XCTAssertTrue(verification.allSatisfy { $0.images.isEmpty })
         XCTAssertEqual(f.clock.captures.map { $0.0 }, [.display, .display])
         XCTAssertEqual(f.speaker.replies.last, "Был 9, теперь 23.")
     }
@@ -749,6 +895,35 @@ final class ScreenCommentaryTests: XCTestCase {
         XCTAssertTrue(items.allSatisfy { $0.attachments.isEmpty && $0.screenComment != true })
         let saved = String(decoding: try JSONEncoder().encode(items), as: UTF8.self)
         XCTAssertFalse(saved.contains(f.clock.payload.base64EncodedString()) || saved.contains("Private reasoning"))
+    }
+
+    func testRequestsOnlyCanReadAFreshFrameWithNativeToolsEnabled() async throws {
+        let engine = ScriptedEngine([
+            { _, tools in
+                XCTAssertTrue(tools.contains { $0.name == ScreenCommentControl.look.name })
+                return Reply(text: "В прошлый раз был номер 12.")
+            },
+            { messages, tools in
+                XCTAssertTrue(tools.isEmpty)
+                XCTAssertEqual(messages.last?.images.count, 1)
+                XCTAssertEqual(messages.dropLast().last?.text, "В прошлый раз был номер 12.")
+                return Reply(text: "Теперь 53.")
+            }
+        ], decisions: ["NONE", "LOOK"])
+        let f = try await ScreenFixture([], engine: engine)
+        defer { f.close() }
+        f.enable()
+        f.comments.update { $0.requestsOnly = true }
+        try await f.ask("Какой номер был раньше?")
+        XCTAssertTrue(f.clock.captures.isEmpty)
+        let request = "Взгляни, какой выход теперь?"
+        try await f.ask(request)
+        let decisions = await engine.decisionInputs
+        XCTAssertEqual(decisions.last?.last?.text, request)
+        XCTAssertFalse(decisions.flatMap { $0 }.contains { $0.text.contains("номер 12") })
+        XCTAssertEqual(f.clock.captures.count, 1)
+        XCTAssertEqual(f.speaker.replies.last, "Теперь 53.")
+        XCTAssertNil(f.comments.nextCheck)
     }
 
     func testRequestsOnlyPersistsAndNeverSchedulesBackgroundCapture() async throws {
@@ -823,7 +998,7 @@ final class ScreenCommentaryTests: XCTestCase {
         ])
         defer { f.close() }
         f.enable()
-        try await f.ask("Как перевести слово «посмотри»?")
+        try await f.ask("Кто сказал «посмотри»?")
         XCTAssertEqual(f.clock.count, 0)
         XCTAssertEqual(f.speaker.replies.last, "Look.")
     }
@@ -1058,7 +1233,7 @@ extension ScreenCommentaryTests {
         let embedded = ScreenCommentPrompt(items: [], jpeg: Data([1]), role: "", prompt: "Скрытый текст.\nТолько для проверки.", language: "ru")
         XCTAssertNil(embedded.result(try observation("Вот подсказка. Скрытый текст.")).comment)
         XCTAssertNil(embedded.result(try observation("Только для проверки.")).comment)
-        let unfinished = #"{"detail":"На карте ремонт","comment":"Обойди через парк."#
+        let unfinished = #"{"event":"action","detail":"На карте ремонт","comment":"Обойди через парк."#
         XCTAssertNil(request.result(Reply(text: unfinished)).comment)
         XCTAssertEqual(request.result(Reply(text: unfinished + "\"")).comment, "Обойди через парк.")
         XCTAssertNil(request.result(Reply(text: unfinished + "\" лишний текст")).comment)
@@ -1067,11 +1242,14 @@ extension ScreenCommentaryTests {
         XCTAssertEqual(request.result(try observation(line, detail: "До центра 12 минут по зелёной аллее")).comment, line)
     }
 
-    func testObservationFollowsTheModelsDecisionAndNeverReadsThePrivateDetail() {
+    func testObservationFollowsTheEventAndNeverReadsThePrivateDetail() {
         let request = ScreenCommentPrompt(items: [], jpeg: Data([1]), role: "", prompt: "", language: "ru")
         for reply in [
             #"{"detail":"Ничего нового","speak":false,"comment":"Эту фразу не надо произносить."}"#,
             #"{"speak":false}"#,
+            #"{"event":"known","detail":"Сбой","comment":"Уже слышали."}"#,
+            #"{"event":"routine","speak":true,"detail":"Страница 7","comment":"Идёт экспорт."}"#,
+            #"{"event":"action","speak":false,"detail":"Сбой","comment":"Стоп."}"#,
             #"{"detail":"Знакомый факт","comment":"[SKIP]"}"#,
             "[SKIP]"
         ] {
@@ -1079,9 +1257,18 @@ extension ScreenCommentaryTests {
             XCTAssertNil(result.comment)
             XCTAssertEqual(result.status, "Модель решила промолчать")
         }
-        let answer = #"{"detail":"Только для модели","speak":true,"comment":"Поезд прибудет через минуту."}"#
+        let answer = #"{"detail":"Только для модели","event":"action","comment":"Поезд прибудет через минуту."}"#
         XCTAssertEqual(request.result(Reply(text: answer)).comment, "Поезд прибудет через минуту.")
-        XCTAssertNil(request.result(Reply(text: #"{"speak":true,"detail":"Нет текста для озвучки"}"#)).comment)
+        for missingDecision in [
+            #"{"detail":"Страница 7","comment":"Идёт экспорт."}"#,
+            #"{"event":"unknown","detail":"Страница 7","comment":"Идёт экспорт."}"#,
+            #"{"speak":true,"detail":"Страница 7","comment":"Идёт экспорт."}"#,
+            #"{"speak":null,"detail":"Страница 7","comment":"Идёт экспорт."}"#,
+            #"{"speak":"true","detail":"Страница 7","comment":"Идёт экспорт."}"#
+        ] {
+            XCTAssertNil(request.result(Reply(text: missingDecision)).comment)
+        }
+        XCTAssertNil(request.result(Reply(text: #"{"event":"action","detail":"Нет текста для озвучки"}"#)).comment)
     }
 
     func testRemoteImageRequestsHaveNoToolsOrExtraImages() throws {
@@ -1117,7 +1304,7 @@ extension ScreenCommentaryTests {
         try await f.data.wait { f.clock.waits.count == 1 }
         f.clock.suspended = true
         f.clock.advance(15)
-        try await f.data.wait { items.allSatisfy { $0.subtitle == "Проверяю активное окно…" } }
+        try await f.data.wait { items.allSatisfy { $0.subtitle == "Проверяю экран…" } }
         f.clock.suspended = false
         try await f.data.wait { items.allSatisfy { $0.subtitle?.contains("Модель решила промолчать") == true } }
         let next = try XCTUnwrap(f.comments.nextCheck).formatted(date: .omitted, time: .standard)

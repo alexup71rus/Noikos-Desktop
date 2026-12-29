@@ -60,7 +60,10 @@ struct GPTLiveScreenAccess {
         var profile = CloudDiscovery.inferred(base: RemoteProfile().base, model: model)
         profile.reasoning = profile.briefReasoning
         var request = try OpenAIResponses.request(
-            profile: profile, key: key, messages: ScreenCommentControl.verificationPrompt(utterance),
+            profile: profile, key: key, messages: [
+                Turn(role: "system", text: GPTLiveScreenInstructions.shared.verification),
+                Turn(role: "user", text: utterance)
+            ],
             tools: [], options: LocalOptions(maxOutputTokens: ScreenCommentControl.decisionOutput)
         )
         request.timeoutInterval = ScreenCommentDefaults.current.classifier.timeoutSeconds

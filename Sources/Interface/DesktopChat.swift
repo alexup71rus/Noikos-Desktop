@@ -6,6 +6,7 @@ struct DesktopChat: View {
 
     @State private var clearAll = false
     @State private var talking = false
+    @State private var contextChange: ContextChangeConfirmation?
 
     private var direct: Bool { talking && app.dialogue.usesGPTLive }
 
@@ -46,6 +47,7 @@ struct DesktopChat: View {
             workspace.attach(files)
             return true
         }
+        .confirmContextChange($contextChange)
         .toolbar {
             if workspace.sidebarVisible {
                 if #available(macOS 26, *) {
@@ -77,19 +79,15 @@ struct DesktopChat: View {
             ToolbarItem { Spacer() }
             if !direct {
                 ToolbarItem {
-                    RoleMenu(roles: workspace.roles)
+                    RoleMenu(roles: workspace.roles, select: {
+                        workspace.chat.selectRole($0, confirmIn: $contextChange)
+                    }, advice: workspace.chat.remoteRoleChangeAdvice)
                         .labelStyle(.titleAndIcon).frame(maxWidth: 146)
                         .disabled(workspace.blocked)
                 }
             }
             if !workspace.sidebarVisible {
                 ToolbarItem { newChat }
-            }
-            ToolbarItem {
-                Button(talking ? "Настройки голоса" : "Параметры ответа",
-                       systemImage: talking ? "waveform" : "slider.horizontal.3") {
-                    app.openSettings(talking ? .voice : .generation)
-                }.help(talking ? "Настройки голоса" : "Параметры ответа")
             }
         }
     }

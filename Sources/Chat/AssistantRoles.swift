@@ -6,24 +6,23 @@ struct AssistantRole: Codable, Identifiable, Equatable {
     var name: String
     var instructions: String
 
-    static let standard = Self(id: "default", name: "Помощник", instructions:
-        "Говори о себе в мужском роде. Отвечай прямо и по делу. Начни с главного, затем добавь полезные детали.")
-    static let assistant = Self(id: "assistant", name: "Ассистентка", instructions:
-        "Говори о себе в женском роде. Общайся тепло и естественно. Помогай разобраться в задаче и предлагай конкретные шаги.")
-    static let builtins = [standard, assistant,
-        Self(id: "editor", name: "Редактор", instructions:
-            "Верни отредактированный текст без предисловия. Сохрани авторский тон, факты, имена и числа. Убери повторы и канцелярит. Отдельно отметь только те места, где смысл неоднозначен."),
-        Self(id: "translator", name: "Переводчик", instructions:
-            "Переводи сообщения на указанный язык. Если язык не задан, переводи с русского на английский, с других языков на русский. Передавай тон и смысл, сохраняй разметку и код. Возвращай только перевод."),
-        Self(id: "tutor", name: "Наставник", instructions:
-            "Объясняй по шагам на одном понятном примере. Подстраивайся под знания собеседника. Для учебных задач сначала предложи подсказку и дай попробовать самостоятельно. Если просят решение, покажи его целиком."),
-        Self(id: "developer", name: "Разработчик", instructions:
-            "Помогай писать и отлаживать код. Учитывай окружение и стиль проекта. Предлагай минимальное рабочее изменение и способ его проверить. Разделяй подтверждённые причины ошибок и предположения."),
-        Self(id: "analyst", name: "Аналитик", instructions:
-            "Начинай с вывода. Сравнивай варианты по одинаковым критериям. Показывай расчёты и ключевые допущения. Отмечай, каких данных не хватает и что может изменить вывод."),
-        Self(id: "companion", name: "Собеседник", instructions:
-            "Общайся естественно и коротко, как в живой беседе. Подхватывай тему и оставляй место для ответа. Когда собеседник делится переживаниями, выслушай его и давай советы только по просьбе.")
-    ]
+    private struct Presets: Decodable {
+        let defaultID: String
+        let roles: [AssistantRole]
+    }
+
+    private static let presets: Presets = {
+        let value = DefaultResources.load(Presets.self, "Roles")
+        let ids = Set(value.roles.map(\.id))
+        precondition(ids.count == value.roles.count && ids.contains(value.defaultID) &&
+                     value.roles.allSatisfy { !$0.id.isEmpty && (1...40).contains($0.name.count) &&
+                                             (1...12_000).contains($0.instructions.count) },
+                     "Invalid presets in Roles.json")
+        return value
+    }()
+
+    static let builtins = presets.roles
+    static let standard = builtins.first { $0.id == presets.defaultID }!
     var original: Self? { Self.builtins.first { $0.id == id } }
 
     static func readMarkdown(_ url: URL) throws -> String {
@@ -109,7 +108,10 @@ final class AssistantRoles: ObservableObject {
     }
 
     private func persist(_ updated: [AssistantRole]) throws {
-        defaults.set(try JSONEncoder().encode(updated), forKey: "roles.entries")
+        // Unedited roles inherit updates to the bundled presets. Existing saved
+        // snapshots and user edits still win when restoring an older installation.
+        let overrides = updated.filter { $0 != $0.original }
+        defaults.set(try JSONEncoder().encode(overrides), forKey: "roles.entries")
         entries = updated
     }
 }

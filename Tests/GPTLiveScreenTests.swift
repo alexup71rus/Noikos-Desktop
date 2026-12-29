@@ -16,6 +16,7 @@ final class GPTLiveScreenTests: XCTestCase {
         XCTAssertNil(json["tools"])
         let messages = try XCTUnwrap(json["input"] as? [[String: Any]])
         XCTAssertEqual(messages.count, 2)
+        XCTAssertEqual(messages.first?["content"] as? String, GPTLiveScreenInstructions.shared.verification)
         XCTAssertEqual(messages.last?["role"] as? String, "user")
         XCTAssertEqual(messages.last?["content"] as? String, "Посмотри опять")
         XCTAssertFalse(String(decoding: data, as: UTF8.self).contains("input_image"))

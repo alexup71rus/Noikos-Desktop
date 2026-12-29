@@ -67,6 +67,17 @@ final class KiwixStore: NSObject, ObservableObject {
         var taskDescription: String { (attempt ?? id).uuidString }
     }
 
+    private enum IntegrityError: LocalizedError {
+        case length, checksum
+
+        var errorDescription: String? {
+            switch self {
+            case .length: "Архив скачан не полностью."
+            case .checksum: "Контрольная сумма ZIM не совпала. Обновите каталог и повторите загрузку."
+            }
+        }
+    }
+
     private let directory: URL
     private let defaults: UserDefaults
     private let background: Bool
@@ -102,9 +113,13 @@ final class KiwixStore: NSObject, ObservableObject {
     }
 
     private func cleanStagedFiles() {
-        let files = (try? FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)) ?? []
-        for file in files where file.pathExtension == "part" && file != transfer.map({ staging($0.id) }) {
-            guard UUID(uuidString: file.deletingPathExtension().lastPathComponent) != nil else { continue }
+        let files = (try? FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: [.isRegularFileKey])) ?? []
+        // A directory listing can resolve a symlink in the parent path, so
+        // compare the transfer ID within this directory, not absolute URLs.
+        for file in files where file.pathExtension == "part" {
+            guard let id = UUID(uuidString: file.deletingPathExtension().lastPathComponent),
+                  id != transfer?.id,
+                  (try? file.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true else { continue }
             removeUnfinishedFile(file)
         }
     }
@@ -131,8 +146,9 @@ final class KiwixStore: NSObject, ObservableObject {
 
     private func reconcile(_ tasks: [URLSessionTask]) {
         // A callback or a user action can replace the active attempt while the list is in flight.
-        let pending = transfer.flatMap { item in
-            tasks.compactMap { $0 as? URLSessionDownloadTask }.first {
+        let pending: URLSessionDownloadTask? = transfer.flatMap { item in
+            guard item.phase != .paused && item.phase != .verifying else { return nil }
+            return tasks.compactMap { $0 as? URLSessionDownloadTask }.first {
                 $0.taskDescription == item.taskDescription && $0.state != .completed && $0.state != .canceling
             }
         }
@@ -140,12 +156,10 @@ final class KiwixStore: NSObject, ObservableObject {
             orphan.taskIdentifier != task?.taskIdentifier && orphan.state != .canceling {
             orphan.cancel()
         }
-        guard task == nil, operation == nil, var item = transfer else { return }
+        guard task == nil, operation == nil, var item = transfer, item.phase != .paused else { return }
         if let file = completedFile(item.id) {
             pending?.cancel()
             verify(item, at: file)
-        } else if item.phase == .paused {
-            pending?.cancel()
         } else if let pending {
             task = pending
             if item.phase == .pausing {
@@ -316,10 +330,14 @@ final class KiwixStore: NSObject, ObservableObject {
         downloadTask.resume()
     }
 
-    private func retryMirror(_ item: Transfer, after failure: Error) {
+    private func retryMirror(_ item: Transfer, after failure: Error, removing corruptFile: URL? = nil) {
         var next = item
         next.mirror += 1
         guard next.mirror < next.download.mirrors.count else { fail(failure); return }
+        if let corruptFile {
+            do { try FileManager.default.removeItem(at: corruptFile) }
+            catch { fail(error); return }
+        }
         begin(next)
     }
 
@@ -423,11 +441,16 @@ final class KiwixStore: NSObject, ObservableObject {
             do {
                 let check = Task.detached(priority: .userInitiated) {
                     try Self.checkFile(url, against: item.download)
+                    try Task.checkCancellation()
                     return try ZIMReader.inspect(url)
                 }
                 let info = try await withTaskCancellationHandler(operation: { try await check.value }, onCancel: { check.cancel() })
                 try Task.checkCancellation()
                 try install(id: item.id, from: url, info: info, size: item.download.size, book: item.download.book)
+            } catch let failure as IntegrityError where !Task.isCancelled {
+                guard job == item.id else { return }
+                operation = nil
+                retryMirror(item, after: failure, removing: url)
             } catch { finishOperation(item.id, error: error) }
         }
     }
@@ -435,9 +458,9 @@ final class KiwixStore: NSObject, ObservableObject {
     nonisolated static func checkFile(_ url: URL, against download: KiwixDownload) throws {
         let file = try FileHandle(forReadingFrom: url)
         defer { try? file.close() }
-        guard try file.seekToEnd() == download.size else { throw SuperGemError("Архив скачан не полностью.") }
+        guard try file.seekToEnd() == download.size else { throw IntegrityError.length }
         guard try file.sha256FromStart() == download.digest else {
-            throw SuperGemError("Контрольная сумма ZIM не совпала. Обновите каталог и повторите загрузку.")
+            throw IntegrityError.checksum
         }
     }
 
@@ -548,7 +571,8 @@ final class KiwixStore: NSObject, ObservableObject {
 // returning. Background verification can then be resumed from the staged file.
 extension KiwixStore: @preconcurrency URLSessionDownloadDelegate {
     private func accepts(_ incoming: URLSessionTask) -> Bool {
-        guard let transfer, incoming.taskDescription == transfer.taskDescription, operation == nil else { return false }
+        guard let transfer, incoming.taskDescription == transfer.taskDescription, operation == nil,
+              transfer.phase != .paused, transfer.phase != .verifying else { return false }
         return task == nil || task?.taskIdentifier == incoming.taskIdentifier
     }
 

@@ -4,11 +4,13 @@ import UniformTypeIdentifiers
 struct RoleMenu: View {
     @EnvironmentObject private var app: ApplicationController
     @ObservedObject var roles: AssistantRoles
+    let select: (String) -> Void
     var compact = false
+    var advice: String?
 
     var body: some View {
         Menu {
-            Picker("Роль в чате", selection: Binding(get: { roles.current.id }, set: { roles.select($0) })) {
+            Picker("Роль в чате", selection: Binding(get: { roles.current.id }, set: select)) {
                 ForEach(roles.entries) { role in Text(role.name).tag(role.id) }
             }.pickerStyle(.inline)
             Divider()
@@ -17,7 +19,7 @@ struct RoleMenu: View {
             Label(compact ? "Роль · " + roles.current.name : roles.current.name, systemImage: "person.crop.circle")
                 .lineLimit(1).truncationMode(.tail)
         }
-        .help("Роль в этом чате · " + roles.current.name)
+        .help(advice ?? "Роль в этом чате · " + roles.current.name)
         .accessibilityLabel("Роль в чате")
         .accessibilityValue(roles.current.name)
         .accessibilityIdentifier("ChooseRole")
@@ -26,17 +28,21 @@ struct RoleMenu: View {
 
 struct RolePreferences: View {
     @ObservedObject var roles: AssistantRoles
+    @ObservedObject var chat: ChatSession
     @State private var filePanel = FilePanelHost()
     @State private var editing: AssistantRole?
     @State private var removal: AssistantRole?
     @State private var error: String?
+    @State private var contextChange: ContextChangeConfirmation?
 
     var body: some View {
         Section {
-            Picker("В этом чате", selection: Binding(get: { roles.current.id }, set: { roles.select($0) })) {
+            Picker("В этом чате", selection: Binding(get: { roles.current.id }, set: {
+                chat.selectRole($0, confirmIn: $contextChange)
+            })) {
                 ForEach(roles.entries) { role in Text(role.name).tag(role.id) }
             }.accessibilityIdentifier("CurrentRole")
-            Picker("Для новых чатов", selection: Binding(get: { roles.defaultID }, set: roles.setDefault)) {
+            Picker("Для новых чатов", selection: Binding(get: { roles.defaultID }, set: setDefaultRole)) {
                 ForEach(roles.entries) { role in Text(role.name).tag(role.id) }
             }.accessibilityIdentifier("DefaultRole")
             LabeledContent("Инструкции · AGENTS.md") {
@@ -65,9 +71,10 @@ struct RolePreferences: View {
             Text("Роли агента")
         } footer: {
             Text("Роль применяется со следующего сообщения или нового разговора в GPT Live.")
+            if let advice = chat.remoteRoleChangeAdvice { Text(advice) }
         }
         .sheet(item: $editing) { role in
-            RoleEditor(roles: roles, draft: role)
+            RoleEditor(roles: roles, chat: chat, draft: role)
         }
         .alert("Удалить роль?", isPresented: Binding(get: { removal != nil }, set: { if !$0 { removal = nil } }),
                presenting: removal) { item in
@@ -78,7 +85,23 @@ struct RolePreferences: View {
             }
         } message: { item in
             Text("В чатах с ролью «\(item.name)» будет использоваться роль по умолчанию.")
+            if chat.hasLocalContext && roles.current.id == item.id {
+                let fallback = roles.entries.first { $0.id == roles.defaultID && $0.id != item.id } ?? .standard
+                if fallback.instructions != item.instructions {
+                    Text("Модель заново прочитает историю этого чата.")
+                }
+            }
         }
+        .confirmContextChange($contextChange)
+    }
+
+    private func setDefaultRole(_ id: String) {
+        let next = roles.entries.first { $0.id == id }
+        let changesCurrentRole = roles.selection == nil && next?.instructions != roles.current.instructions
+        ContextChangeConfirmation.request(
+            "Этот чат использует роль по умолчанию. Модель заново прочитает его историю.",
+            when: chat.hasLocalContext && changesCurrentRole, in: $contextChange
+        ) { roles.setDefault(id) }
     }
 
     private func export() {
@@ -96,8 +119,10 @@ private struct RoleEditor: View {
     @State private var filePanel = FilePanelHost()
     @Environment(\.dismiss) private var dismiss
     @ObservedObject var roles: AssistantRoles
+    @ObservedObject var chat: ChatSession
     @State var draft: AssistantRole
     @State private var error: String?
+    @State private var contextChange: ContextChangeConfirmation?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
@@ -122,17 +147,28 @@ private struct RoleEditor: View {
                 }
                 Spacer()
                 Button("Отмена") { dismiss() }.keyboardShortcut(.cancelAction)
-                Button("Сохранить") {
-                    do {
-                        try roles.save(draft)
-                        roles.select(draft.id)
-                        dismiss()
-                    } catch { self.error = error.localizedDescription }
-                }.keyboardShortcut(.defaultAction)
+                Button("Сохранить", action: requestSave).keyboardShortcut(.defaultAction)
             }
         }
         .frame(width: 460, height: 372).padding(22)
         .background(filePanel)
+        .confirmContextChange($contextChange)
+    }
+
+    private func requestSave() {
+        let proposed = draft
+        let instructions = proposed.instructions.trimmingCharacters(in: .whitespacesAndNewlines)
+        ContextChangeConfirmation.request(
+            "Из-за смены инструкций модель заново прочитает историю этого чата.",
+            when: chat.hasLocalContext && !instructions.isEmpty && instructions != roles.current.instructions,
+            in: $contextChange
+        ) {
+            do {
+                try roles.save(proposed)
+                roles.select(proposed.id)
+                dismiss()
+            } catch { self.error = error.localizedDescription }
+        }
     }
 
     private func load() {

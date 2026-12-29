@@ -170,11 +170,9 @@ struct ModelFeatures: View {
             thinking = (capabilities?.thinking ?? .none) != .none
         } else {
             vision = model.projector != nil
-            thinking = ModelFile.featured.contains {
-                $0.id == model.id && [.lfm3, .gemma4, .qwen3, .qwen35].contains($0.family)
-            }
+            thinking = RecommendedModels.current.suggestsThinking(for: model)
         }
-        tools = false
+        tools = capabilities?.templateTools == true
     }
 
     init(_ profile: RemoteProfile) {
@@ -224,11 +222,12 @@ struct CPUThreadPicker: View {
 struct ComputeModePicker: View {
     @ObservedObject var chat: ChatSession
     let model: ModelFile
+    @Binding var contextChange: ContextChangeConfirmation?
 
     var body: some View {
         Picker("Вычисления", selection: Binding(
             get: { chat.computeMode(for: model) },
-            set: { chat.setComputeMode($0, for: model) }
+            set: { chat.changeComputeMode($0, for: model, confirmIn: $contextChange) }
         )) {
             ForEach(chat.computeModes(for: model), id: \.self) { item in
                 Text(item.rawValue).tag(item)
@@ -264,14 +263,16 @@ struct ModelMenu: View {
     @ObservedObject var chat: ChatSession
     @ObservedObject var memory: ModelMemory
     var quick = false
+    @State private var contextChange: ContextChangeConfirmation?
 
     var body: some View {
+        let selection = ChatModelSelection(chat: chat, pending: $contextChange) { chat.error = $0 }
         Menu {
             if !models.installed.isEmpty {
                 Section("На Mac") {
                     ForEach(models.installed) { model in
                         Button {
-                            models.selectLocal(model)
+                            selection.local(model)
                         } label: {
                             Label(model.displayName, systemImage: models.selection == model.id ? "checkmark" : "cpu")
                         }
@@ -281,7 +282,7 @@ struct ModelMenu: View {
                         Divider()
                         let mode = chat.computeMode(for: model)
                         Menu("Вычисления · \(mode.rawValue)") {
-                            ComputeModePicker(chat: chat, model: model).pickerStyle(.inline)
+                            ComputeModePicker(chat: chat, model: model, contextChange: $contextChange).pickerStyle(.inline)
                         }.disabled(chat.localGenerationActive)
                         if mode.usesCPUThreads {
                             Menu("Потоки CPU · \(chat.computeSettings(for: model).threads)") {
@@ -304,8 +305,7 @@ struct ModelMenu: View {
                                     let selected = models.isRemote && models.activeProviderID == provider.id
                                         && models.remoteProfile.model == profile.model
                                     Button {
-                                        do { try models.selectRemote(profile, providerID: provider.id) }
-                                        catch { chat.error = error.localizedDescription }
+                                        selection.remote(profile, provider: provider.id)
                                     } label: {
                                         Label(profile.displayName, systemImage: selected ? "checkmark" : "cloud")
                                     }
@@ -318,16 +318,19 @@ struct ModelMenu: View {
                     }
                 }
             }
-            if !chat.studioAdapters.isEmpty {
+            if !chat.adapters.available.isEmpty {
                 Menu("Адаптер LoRA") {
-                    Button(chat.selectedStudioAdapter == nil ? "✓ Без адаптера" : "Без адаптера") { chat.selectStudioAdapter(nil) }
-                    ForEach(chat.studioAdapters) { adapter in
-                        Button((adapter.id == chat.selectedStudioAdapter?.id ? "✓ " : "") + adapter.title) {
-                            chat.selectStudioAdapter(adapter.id)
+                    Button(chat.adapters.selected == nil ? "✓ Без адаптера" : "Без адаптера") { chat.adapters.select(nil) }
+                    ForEach(chat.adapters.available) { adapter in
+                        Button((adapter.id == chat.adapters.selected?.id ? "✓ " : "") + adapter.title) {
+                            chat.adapters.select(adapter.id)
                         }
                     }
+                    if chat.showAdapterChangeAdvice {
+                        Text("Изменение активного LoRA потребует заново прочитать историю.")
+                    }
                 }
-                .disabled(chat.studioAdapterControlsDisabled)
+                .disabled(chat.localGenerationActive)
             }
             Divider()
             Button("Управление моделями…") { app.openSettings(.models) }
@@ -351,8 +354,9 @@ struct ModelMenu: View {
         .tint(.accentForeground)
         .menuIndicator(.visible)
         .fixedSize(horizontal: false, vertical: true)
-        .help(memory.loadError ?? models.activeName)
+        .help(memory.loadError ?? chat.modelChangeAdvice ?? models.activeName)
         .accessibilityLabel("Модель")
         .accessibilityValue(models.activeName)
+        .confirmContextChange($contextChange)
     }
 }

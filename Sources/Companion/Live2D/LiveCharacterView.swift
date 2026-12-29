@@ -83,6 +83,7 @@ private struct LiveCharacterSurface: NSViewRepresentable {
 private final class LiveCharacterStage: MTKView {
     private let character: LiveCharacter
     private var animation: LiveCharacterAnimation
+    private var gaze = CompanionGaze()
     private var mask: MTLTexture?
     // Keep at most two frames in flight per view. The settings preview and
     // desktop may share a rig, but never overwrite one another's GPU buffers.
@@ -210,11 +211,23 @@ private final class LiveCharacterStage: MTKView {
         timer?.invalidate()
         timer = nil
         lastFrameTime = nil
+        gaze = CompanionGaze()
     }
 
     func stop() {
         NotificationCenter.default.removeObserver(self)
         pause()
+    }
+
+    private func gazeDirection(at time: TimeInterval, in window: NSWindow) -> SIMD2<Float>? {
+        guard !reduceMotion, preview == nil, let screen = window.screen else { return nil }
+        let panel = window as? CompanionPanel
+        let idle = animateIdle && panel != nil
+        guard followsPointer || idle else { return nil }
+        let frame = window.convertToScreen(convert(bounds, to: nil))
+        let direction = gaze.live(at: time, pointer: followsPointer ? NSEvent.mouseLocation : nil,
+                                  frame: frame, screen: screen.frame, eyes: character.scene.eyePosition(in: frame), animateIdle: idle)
+        return gaze.target == .neutral ? nil : direction
     }
 
     override func draw(_ dirtyRect: NSRect) {
@@ -233,12 +246,7 @@ private final class LiveCharacterStage: MTKView {
         let now = ProcessInfo.processInfo.systemUptime
         let delta = lastFrameTime.map { now - $0 } ?? frameRate.interval
         lastFrameTime = now
-        let point = followsPointer && !reduceMotion ? convert(window.convertPoint(fromScreen: NSEvent.mouseLocation), from: nil)
-                                                   : NSPoint(x: bounds.midX, y: bounds.midY)
-        let radius = max(120, max(bounds.width, bounds.height) * 0.85)
-        let x = (point.x - bounds.midX) / radius
-        let y = (point.y - bounds.midY) / radius * (isFlipped ? -1 : 1)
-        let cursor = SIMD2(Float(min(1, max(-1, x))), Float(min(1, max(-1, y))))
+        let cursor = gazeDirection(at: now, in: window)
         character.rig.update(animation.parameters(delta: delta, phase: phase, level: level(),
                                                    cursor: cursor, reduceMotion: reduceMotion, animateIdle: animateIdle,
                                                    physicsStrength: physicsStrength, preview: preview,

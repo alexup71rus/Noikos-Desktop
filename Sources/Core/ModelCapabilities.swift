@@ -19,40 +19,22 @@ enum ModelMetadata {
               !["adapter", "mmproj"].contains(model.text("general.type") ?? "") else {
             throw SuperGemError("Этот файл GGUF не содержит языковую модель.")
         }
-        let template = model.text("tokenizer.chat_template") ?? ""
-        let name = model.text("general.basename") ?? model.text("general.name") ?? ""
-        let normalizedName = compact(name)
-        let fineTune = compact(model.text("general.finetune") ?? "")
-        let thinking: ThinkingSupport
-        switch architecture {
-        case "lfm3" where !normalizedName.contains("omni") && !normalizedName.contains("audio"):
-            thinking = template.contains("enable_thinking") && template.contains("<think>") ? .toggle : .none
-        case "gemma4":
-            thinking = template.contains("<|think|>") ? .toggle : .none
-        case "qwen3", "qwen3moe", "qwen3vl", "qwen35", "qwen35moe":
-            thinking = qwenThinking(template: template, name: name, fineTune: fineTune)
-        case "lfm2" where normalizedName.contains("thinking") || fineTune.contains("thinking"):
-            thinking = .always
-        default:
-            thinking = .none
-        }
-        let family = try ModelFamily.localFormat(architecture: architecture,
-                                                 tokenizer: model.text("tokenizer.ggml.pre") ?? "",
-                                                 template: template, name: name).family
+        let format = try GGUFChatFormat(metadata: model.text)
+        let family = format.family
         let vision = projector.map { supportsImages(model: model, projector: $0, family: family) } ?? false
         let maxContext = model.integer(architecture + ".context_length")
             .flatMap { $0 > 0 ? Int(exactly: $0) : nil }
         let defaultTemperature: Float?
         switch family {
         case .gigachat: defaultTemperature = 0
-        case .qwen35: defaultTemperature = ModelFamily.qwen35Temperature(thinking: thinking == .always)
+        case .qwen35: defaultTemperature = ModelFamily.qwen35Temperature(thinking: format.thinking == .always)
         default: defaultTemperature = model.float("general.sampling.temp")
         }
         return Inspection(family: family, capabilities: ModelCapabilities(
-            thinking: thinking, maxContext: maxContext, vision: vision,
+            thinking: format.thinking, maxContext: maxContext, vision: vision,
             details: model.text("general.name") ?? architecture,
             defaultTemperature: defaultTemperature,
-            hasExperts: (model.integer(architecture + ".expert_count") ?? 0) > 1
+            hasExperts: (model.integer(architecture + ".expert_count") ?? 0) > 1, templateTools: format.embedded?.supportsTools
         ))
     }
 
@@ -65,7 +47,7 @@ enum ModelMetadata {
     }
 
     static func supportsImages(model: GGUFHeader, projector: GGUFHeader, family: ModelFamily) -> Bool {
-        guard let architecture = model.text("general.architecture"),
+        guard family != .template, let architecture = model.text("general.architecture"),
               projector.text("general.architecture") == "clip",
               projector.integer("clip.has_vision_encoder") == 1,
               let projectorType = projector.text("clip.vision.projector_type") ?? projector.text("clip.projector_type")
@@ -102,7 +84,8 @@ struct GGUFHeader {
     private var floats: [String: Float] = [:]
     private static let textKeys: Set<String> = [
         "general.architecture", "general.type", "general.name", "general.basename", "general.finetune",
-        "tokenizer.chat_template", "tokenizer.ggml.pre", "clip.vision.projector_type", "clip.projector_type"
+        "tokenizer.chat_template", "tokenizer.chat_template.default", "tokenizer.chat_template.tool_use",
+        "tokenizer.ggml.pre", "clip.vision.projector_type", "clip.projector_type"
     ]
 
     private static let projectorIntegerKeys: Set<String> = [

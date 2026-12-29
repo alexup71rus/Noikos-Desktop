@@ -235,6 +235,36 @@ final class MCPTransportTests: XCTestCase {
     }
 
     @MainActor
+    func testImplicitDiscoveryFailureLeavesTheRestOfChatAvailable() async throws {
+        try await withServer { base in
+            let data = try ChatFixture()
+            defer { data.close() }
+            try await data.withModel()
+            let manager = data.hub.mcp
+            for (name, path) in [("Unavailable", "redirect"), ("Inventory", "inventory")] {
+                try manager.update(id: nil, name: name, address: base.appending(path: path).absoluteString, token: nil)
+                manager.setEnabled(true, id: try XCTUnwrap(manager.servers.first { $0.name == name }?.id))
+            }
+            let engine = ScriptedEngine([{ messages, tools in
+                let menu = try XCTUnwrap(tools.first { $0.name == "mcp_list" })
+                let properties = try XCTUnwrap(menu.schema["properties"] as? [String: Any])
+                let server = try XCTUnwrap(properties["server"] as? [String: Any])
+                XCTAssertEqual(server["enum"] as? [String], ["Inventory"])
+                XCTAssertTrue(messages[0].text.contains(ChatDefaults.current.guidance.mcpUnavailable))
+                return Reply(text: "Сервер недоступен.")
+            }])
+            let chat = data.session(engine)
+            chat.draft = "Почему недоступен MCP Unavailable?"
+            chat.send()
+            try await data.wait { !chat.busy }
+            XCTAssertEqual(chat.items.last?.text, "Сервер недоступен.")
+            XCTAssertEqual(chat.items.last?.activities.first?.failed, true)
+            XCTAssertNil(chat.items.last?.problem)
+            XCTAssertEqual(manager.enabledNames.count, 2)
+        }
+    }
+
+    @MainActor
     func testChatDiscoveryAndPermissionRevocation() async throws {
         try await withServer { base in
             let data = try ChatFixture()

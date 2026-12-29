@@ -25,8 +25,9 @@ final class ChatTitleBarTests: XCTestCase {
             try await data.wait {
                 frame.layoutSubtreeIfNeeded()
                 let controls = window.toolbar?.visibleItems?.compactMap(\.view) ?? []
-                // Sidebar, model, role, new chat, generation settings and (with the sidebar) clear history.
-                return controls.count == (sidebar ? 6 : 5) &&
+                // Sidebar, model, role, new chat and (with the sidebar) clear history.
+                // Settings stay in the sidebar and the app menu.
+                return controls.count == (sidebar ? 5 : 4) &&
                     controls.allSatisfy { $0.window === window && !$0.isHiddenOrHasHiddenAncestor }
             }
             XCTAssertFalse(window.isVisible)

@@ -113,10 +113,10 @@ func runDesktopModelSmoke() async throws {
     try providerReload.saveProvider(profile, newKey: nil)
     try expectModel(keys.isEmpty && !providerReload.isRemote, "Changing endpoints clears the old credential and selection")
 
-    let known = ModelFile.gigaChatLightning.last
+    let known = ModelFile.knownModels.last { $0.family == .gigachat }
     try expectModel(known?.family == .gigachat && known?.isLiteRT == false,
                     "Curated GigaChat Q6 uses GGUF")
-    let recommendations = configured.recommendations
+    let recommendations = RecommendedModels.current.sections.flatMap(\.models)
     let sizes = recommendations.map(\.downloadSize)
     XCTAssertEqual(sizes, sizes.sorted())
     XCTAssertEqual(Set(recommendations.map(\.id)).count, recommendations.count)
@@ -168,10 +168,9 @@ private func checkDesktopModelCatalogue() async throws {
     let repos = try await HuggingFace.search("synthetic", session: session)
     try expectModel(repos == ["test/synthetic"], "HF search filters and deduplicates results")
     let models = try await HuggingFace.files("test/synthetic", session: session)
-    do {
-        _ = try await HuggingFace.files("test/unsupported", session: session)
-        XCTFail("Repositories with unsupported GGUF architectures should fail before the download")
-    } catch LocalEngineError.unsupported {}
+    let unlisted = try await HuggingFace.files("test/unlisted", session: session)
+    try expectModel(unlisted.count == 1 && unlisted.first?.family == .auto,
+                    "Unlisted GGUF families must reach per-file template inspection")
     try expectModel(models.count == 1 && models[0].file == "model-Q4_K_M.gguf",
                     "HF catalog includes single-file GGUF with published checksums")
     let range = HTTPURLResponse(url: models[0].downloadURL, statusCode: 206, httpVersion: nil,
@@ -194,8 +193,9 @@ private final class ModelCatalogueFixtures: URLProtocol, @unchecked Sendable {
         switch url.path {
         case "/api/models":
             body = #"[{"id":"test/synthetic"},{"id":"test/synthetic"},{"id":"test/.."}]"#
-        case "/api/models/test/unsupported":
-            body = #"{"gguf":{"architecture":"unsupported"},"siblings":[]}"#
+        case "/api/models/test/unlisted":
+            let sha = String(repeating: "b", count: 64)
+            body = #"{"gguf":{"architecture":"llama"},"siblings":[{"rfilename":"new.gguf","lfs":{"sha256":"\#(sha)","size":128}}]}"#
         case "/api/models/test/synthetic":
             let sha = String(repeating: "a", count: 64)
             let files = ["model-Q4_K_M.gguf", "model-00001-of-00002.gguf", "../unrelated.gguf", "model.litertlm"]

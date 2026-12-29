@@ -21,6 +21,7 @@ struct DesktopCloudModelsSection: View {
     }
 
     @ObservedObject var catalog: ModelCatalog
+    let selection: ChatModelSelection
     @State private var browsing: UUID?
     @State private var editing: Edit?
     @State private var removing: SavedProvider?
@@ -151,8 +152,7 @@ struct DesktopCloudModelsSection: View {
                 let selected = catalog.isRemote && catalog.activeProviderID == provider.id
                     && catalog.remoteProfile.model == profile.model
                 Button {
-                    do { try catalog.selectRemote(profile, providerID: provider.id) }
-                    catch { catalog.error = error.localizedDescription }
+                    selection.remote(profile, provider: provider.id)
                 } label: {
                     HStack(spacing: 10) {
                         Text(profile.displayName).lineLimit(2).truncationMode(.middle)

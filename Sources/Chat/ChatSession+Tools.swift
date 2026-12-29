@@ -1,0 +1,233 @@
+import Foundation
+
+extension ChatSession {
+    func loadSkill(_ id: String) throws -> ActiveSkill {
+        try skills.activate(ToolCall(name: SkillLibrary.activationName, arguments: ["name": id]))
+    }
+
+    // Explicit local preview from the picker. It never submits a prompt,
+    // changes the selected tool or registers a skill server.
+    func openCard(_ id: String) async throws -> Artifact {
+        guard skills.canOpenCard(id) else { throw SuperGemError("Карточка недоступна без параметров.") }
+        let skill = try loadSkill(id)
+        let deck = try await quizDeck(for: skill, arguments: [:])
+        try Task.checkCancellation()
+        return try skill.render([:], quiz: deck)
+    }
+
+    private func quizDeck(for skill: ActiveSkill, arguments: [String: Any], onRead: () -> Void = {}) async throws -> QuizDeck? {
+        guard skill.builtInCard == .quiz else { return nil }
+        if skill.isAuthored && !skill.requestedTools.contains("kiwix_search") {
+            return QuizDeck(notice: "В навыке не выбран Kiwix.")
+        }
+        guard hub.kiwixEnabled else { return QuizDeck(notice: "Kiwix выключен.") }
+        if hub.kiwix.enabledCount > 0 { onRead() }
+        return try await hub.kiwix.quiz(topic: arguments["topic"] as? String ?? "")
+    }
+
+    func updateActiveServers() {
+        hub.setSkillServers(active.values.flatMap(\.servers), generic: active.values.flatMap(\.genericServers))
+    }
+
+    func activate(_ skill: ActiveSkill, callID: String? = nil, continuing: Bool = false,
+                          voice: VoiceSources? = nil) throws {
+        if let voice {
+            guard let info = availableSkills.first(where: { $0.id == skill.id }), !voice.excludes(info),
+                  skill.servers.isEmpty else { throw SuperGemError("Навык недоступен в голосовом режиме.") }
+        }
+        try SkillRuntime.check(skill)
+        if let tool = skill.renderer, tool.name == ChatToolCatalog.toolName || hub.specs().contains(where: { $0.name == tool.name }) {
+            throw SuperGemError("Имя инструмента навыка совпадает со встроенным.")
+        }
+        let previous = active
+        var updated = skill.isAuthored ? [:] : previous
+        updated[skill.id] = skill
+        setActiveSkills(updated)
+        do {
+            try checkSources(for: skill, tools: voice?.tools(in: runtime) ?? availableTools, voice: voice)
+        } catch {
+            setActiveSkills(previous)
+            throw error
+        }
+        if !continuing && skill.standaloneCard {
+            self[response: items.count - 1].recentCard = .init(skillID: skill.id, callID: callID)
+        }
+    }
+
+    func checkSources(for skill: ActiveSkill, tools: [ToolSpec], voice: VoiceSources? = nil) throws {
+        if let source = skill.source, !tools.contains(where: source.includes) {
+            throw SuperGemError("Источник «\(source.rawValue)» недоступен. Проверьте настройки.")
+        }
+        guard skill.servers.isEmpty || hub.mcpEnabled && skill.servers.allSatisfy(hub.isApproved) else {
+            throw SuperGemError("Включите MCP и разрешите серверы навыка в настройках «Серверы MCP».")
+        }
+        let names = Set(tools.map(\.name))
+        // A memory-backed workflow needs the read capability, never editing in voice.
+        let required = voice != nil && skill.source == .facts
+            ? skill.requestedTools.subtracting(["fact_add", "fact_delete", "fact_update"]) : skill.requestedTools
+        if let missing = required.sorted().first(where: { !names.contains($0) }) {
+            throw SuperGemError("Инструмент «\(missing)» недоступен. Проверьте разрешения и включённые навыки.")
+        }
+    }
+
+    func execute(_ call: ToolCall, remote: Bool, limit: Int, preceding: [Turn], voice: VoiceSources?) async throws -> String {
+        let row = items.count - 1
+        let idx = items[row].activities.count
+        let binding = runtime.binding(call.name)
+        let renderer = active.values.first(where: { $0.renderer?.name == call.name })
+        let permission = hub.permissionRevision
+        let mcpCall = binding == nil && renderer == nil ? try hub.proposal(for: call) : nil
+        let detail = Self.json(mcpCall?.arguments ?? call.arguments)
+        let mcpTitle = mcpCall.map { $0.command.route.server + " · " + $0.command.name }
+        let title = mcpTitle ?? binding?.title ?? availableSkills.first { $0.artifactTool == call.name }?.title ?? ToolActivity.label(call.name)
+        self[response: row].status = nil
+        let readsPersonalData = mcpCall != nil || binding?.destination != nil ||
+            (binding?.privateRead ?? (call.name.hasPrefix("library_") || ["fact_search", "kiwix_search"].contains(call.name)))
+        self[response: row].activities.append(.init(name: title, detail: detail, privateRead: readsPersonalData))
+        var announced = false
+        func beganReading() {
+            guard voice != nil, let source = VoiceCue(tool: call.name) else { return }
+            announced = true
+            voiceLookup.send((items[row].id, .started(source)))
+        }
+        defer {
+            if announced {
+                voiceLookup.send((items[row].id, .finished(failed: items[row].activities[idx].failed)))
+            }
+        }
+        do {
+            let mutates = binding?.mutates ?? ["fact_add", "fact_delete", "fact_update", "mcp_call"].contains(call.name)
+            let privateRead = remote && readsPersonalData
+            let outbound = binding?.network ?? ToolGroup.web.toolNames.contains(call.name)
+            let searchProvider = hub.webSearchProvider
+            let trusted = active.values.allSatisfy { skills.isBundled($0.id) }
+            let weather = trusted && binding.map { hub.isBuiltInWeather($0, skills: skills) } == true
+            let voiceRead = voice.map { sources in
+                binding.map { sources.permits($0, runtime: runtime) } ?? sources.permitsRead(call.name)
+            } ?? false
+            if mcpCall != nil || binding?.destination != nil || mutates ||
+                ((privateRead || outbound) && !weather && !voiceRead) {
+                // No invisible approval prompt while the user is talking. Refuse any
+                // newly introduced action outside the spoken read-only menu.
+                guard voice == nil else { throw SuperGemError("Это действие доступно только в чате.") }
+                var explanation = privateRead ? "Результат получит внешний сервер модели.\n\n" : ""
+                if let destination = mcpCall?.destination {
+                    explanation += "MCP · \(destination)\n\n"
+                } else if let server = binding?.declaration.server, let tool = binding?.declaration.remoteName {
+                    explanation += "MCP · \(server.displayEndpoint) → \(tool)\n\n"
+                } else if call.name == "web_search" {
+                    explanation += "Запрос получит \(searchProvider.rawValue).\n\n"
+                } else if outbound { explanation += "Этот запрос будет отправлен в интернет.\n\n" }
+                if call.name == "fact_add", hub.facts.count == ToolHub.factLimit, let oldest = hub.facts.last {
+                    explanation += "Память заполнена. Новый факт заменит «\(oldest.text)».\n\n"
+                }
+                self[response: row].interruption = .approvalNotGranted
+                saveChat(changedFrom: row)
+                let approved = await requestApproval(title: title, detail: explanation + detail)
+                try Task.checkCancellation()
+                guard approved else { throw ToolApprovalDenied() }
+                self[response: row].interruption = nil
+                if call.name == "web_search", searchProvider != hub.webSearchProvider {
+                    throw SuperGemError("Поисковая система изменилась. Подтвердите новый запрос.")
+                }
+            }
+            try Task.checkCancellation()
+            let result: String
+            guard toolsEnabled else { throw SuperGemError("Инструменты выключены.") }
+            if let mcpCall {
+                result = try await hub.executeApproved(mcpCall)
+                try Task.checkCancellation()
+                guard toolsEnabled else { throw SuperGemError("Инструменты выключены.") }
+            } else if let binding {
+                guard (binding.destination == nil || permission == hub.permissionRevision), runtime.isCurrent(binding) else { throw SuperGemError("Инструмент навыка отключён.") }
+                beganReading()
+                let output = try await binding.invoke(call, hub: hub)
+                try Task.checkCancellation()
+                guard toolsEnabled, (binding.destination == nil || permission == hub.permissionRevision), runtime.isCurrent(binding) else { throw SuperGemError("Инструмент навыка отключён.") }
+                let response = runtime.present(output, via: binding)
+                if let card = response.card {
+                    self[response: row].artifacts.append(card)
+                    self[response: row].recordCard(output.text)
+                }
+                if let source = output.source, !items[row].sources.contains(where: { $0.url == source }) {
+                    self[response: row].sources.append(SearchPage(title: binding.title, url: source))
+                }
+                self[response: row].activities[idx].resolvedPlace = output.detail
+                result = response.text
+            } else if call.name == SkillDraft.creationTool.name {
+                stageSkillDraft(try SkillDraft.proposal(call))
+                result = "Черновик готов. Только пользователь может сохранить его в редакторе."
+            } else if call.name == SkillLibrary.listingName {
+                result = skills.catalog(call.arguments, excluding: Set(active.keys).union(excludedSkillIDs(voice: voice)))
+            } else if call.name == SkillLibrary.activationName {
+                let skill = try skills.activate(call)
+                try activate(skill, callID: call.id, voice: voice)
+                if skill.instant {
+                    result = "Открыта карточка «" + (call.arguments["name"] as? String ?? skill.id) + "»."
+                } else if let tool = skill.renderer {
+                    result = "Карточка ещё не показана. Для показа вызови " + tool.name + "."
+                } else {
+                    result = "Навык активен. Инструкции подключены."
+                }
+                if skill.instant {
+                    let artifact = try skill.render([:])
+                    self[response: row].artifacts.append(artifact)
+                    self[response: row].recordCard("Открыта карточка «" + artifact.title + "».")
+                }
+            } else if let skill = renderer {
+                let deck = voice?.knowledge == false ? nil : try await quizDeck(for: skill, arguments: call.arguments, onRead: beganReading)
+                try Task.checkCancellation()
+                guard toolsEnabled, active[skill.id]?.renderer?.name == call.name else {
+                    throw SuperGemError("Инструмент навыка отключён.")
+                }
+                let artifact = try skill.render(call.arguments, quiz: deck)
+                if skill.standaloneCard {
+                    let previous = items[row].recentCard
+                    self[response: row].recentCard = .init(skillID: skill.id,
+                                                  callID: previous?.skillID == skill.id ? previous?.callID : nil,
+                                                  rendered: true)
+                }
+                self[response: row].artifacts.append(artifact)
+                if let deck {
+                    let source = deck.questions.isEmpty ? "Встроенные вопросы. " + (deck.notice ?? "") :
+                        "Вопросов из Kiwix — \(deck.questions.count)."
+                    result = "Викторина открыта. " + source +
+                        " Вопросы и ответы доступны только игрокам внутри карточки. Предложи нажать «Начать игру»."
+                } else {
+                    let shown = "Карточка «" + artifact.title + "» показана в чате."
+                    result = shown + " " + (artifact.initialResult ?? "Дальнейшие действия в ней видит только пользователь.")
+                }
+                self[response: row].recordCard(skill.instant ? "Открыта карточка «" + title + "»." : detail)
+            } else {
+                guard availableTools.contains(where: { $0.name == call.name }) else {
+                    throw SuperGemError("Инструмент больше недоступен.")
+                }
+                let response = try await hub.execute(call, question: items[row - 1].text, contextLimit: limit, onRead: beganReading)
+                try Task.checkCancellation()
+                if call.name == "kiwix_search" {
+                    let match = try JSONDecoder().decode(KiwixResults.self, from: Data(response.utf8))
+                    let evidence = SearchEvidence(provider: "Kiwix", articles: match.results, unavailable: match.unavailable)
+                    self[response: row].activities[idx].search = evidence
+                    result = ContextMemory.searchResult(evidence, limit: limit, preceding: preceding)
+                    let seen = Set(items[row].references.map(\.id))
+                    self[response: row].references += match.results.filter { !seen.contains($0.id) }
+                } else if ToolGroup.web.toolNames.contains(call.name) {
+                    let evidence = try SearchEvidence.web(response)
+                    self[response: row].activities[idx].search = evidence
+                    result = ContextMemory.searchResult(evidence, limit: limit, preceding: preceding,
+                                                        readingPage: call.name == "web_read")
+                    let seen = Set(items[row].sources.map(\.url))
+                    self[response: row].sources += evidence.pages.filter { !seen.contains($0.url) }
+                } else {
+                    result = response
+                }
+            }
+            self[response: row].activities[idx].result = result
+            return result
+        } catch {
+            self[response: row].activities[idx].failed = true
+            self[response: row].activities[idx].result = error.localizedDescription
+            throw error
+        }
+    }
+}

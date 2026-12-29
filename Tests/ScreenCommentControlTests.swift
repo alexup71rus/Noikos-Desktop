@@ -4,6 +4,9 @@ import XCTest
 @MainActor
 final class ScreenCommentControlTests: XCTestCase {
     func testPauseDecisionAcceptsOnlyTheDefinedFormatAndRange() {
+        let config = ScreenCommentDefaults.current.classifier
+        XCTAssertTrue(config.instructions.contains("PAUSE \(config.defaultPauseMinutes)"))
+        XCTAssertFalse(config.instructions.contains("{{"))
         XCTAssertEqual(ScreenCommentControl.pauseMinutes("PAUSE"), 5)
         XCTAssertEqual(ScreenCommentControl.pauseMinutes("PAUSE 1"), 1)
         XCTAssertEqual(ScreenCommentControl.pauseMinutes("PAUSE 1440"), 1440)
@@ -11,6 +14,36 @@ final class ScreenCommentControlTests: XCTestCase {
         for invalid in ["NONE", "PAUSE 0", "PAUSE 1441", "PAUSE 1.5", "RESUME 5", "PAUSE now", "PAUSE\nRESUME"] {
             XCTAssertNil(ScreenCommentControl.pauseMinutes(invalid), invalid)
         }
+    }
+
+    func testCapabilityQuestionAndProhibitionCannotAuthorizeACapture() async throws {
+        for text in ["Ты можешь видеть экран?", "У тебя есть доступ к экрану?",
+                     "Не смотри на экран, просто ответь", "Как перевести фразу «посмотри на экран»?"] {
+            XCTAssertTrue(ScreenCommentControl.excludesCapture(text), text)
+        }
+        for text in ["Посмотри на экран и переведи", "Ты можешь посмотреть и перевести слайд?",
+                     "Сделай новый скриншот и переведи надпись"] {
+            XCTAssertFalse(ScreenCommentControl.excludesCapture(text), text)
+        }
+        let fixture = try ChatFixture()
+        defer { fixture.close() }
+        try await fixture.withModel()
+        let proposed = ToolCall(name: ScreenCommentControl.look.name, arguments: [:])
+        let engine = ScriptedEngine([
+            { _, _ in Reply(text: "", calls: [proposed]) },
+            { _, tools in
+                XCTAssertFalse(tools.contains { ScreenCommentControl.reserved($0.name) })
+                return Reply(text: "Да, по просьбе.")
+            }
+        ], decisions: ["LOOK"])
+        let chat = fixture.session(engine)
+        var control = ScreenCommentControl(isPaused: false) { _ in false }
+        control.inspect = { XCTFail("Permission question triggered capture"); throw CancellationError() }
+        chat.send(spokenText: "Ты можешь видеть экран?", screenControl: control)
+        try await fixture.wait { !chat.busy }
+        XCTAssertEqual(chat.items.last?.text, "Да, по просьбе.")
+        let attempts = await engine.decisionInputs
+        XCTAssertTrue(attempts.isEmpty)
     }
 
     func testVoicePauseAndResumeUseOnlyTheIsolatedDecision() async throws {

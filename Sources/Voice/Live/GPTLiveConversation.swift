@@ -145,11 +145,10 @@ final class GPTLiveConversation: LiveConversation {
         switch event {
         case .audio(let data):
             if held == nil {
-                if reply?.activity != nil, reply?.delegationStartedAt == nil {
-                    // Count newly received speech, not a queued progress phrase still reaching the speakers.
-                    var chunk = GPTLivePCMQueue()
-                    chunk.append(data)
-                    if chunk.hasAudibleSamples { reply?.heardAudio(at: ProcessInfo.processInfo.systemUptime) }
+                // Quiet speech can stay below the playback indicator's threshold.
+                // While a tool is running the progress phrase is not the final reply.
+                if let reply, reply.delegationStartedAt == nil, GPTLivePCMQueue.containsAudibleSamples(data) {
+                    self.reply?.heardAudio(at: ProcessInfo.processInfo.systemUptime)
                 }
                 audio?.play(data)
             }

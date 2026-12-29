@@ -1,0 +1,32 @@
+--- RemoteEngine.swift
++++ RemoteEngine.swift
+@@ -272,11 +272,19 @@
+         }
+         guard text.utf8.count + reasoning.utf8.count < 4_000_000 else { throw SuperGemError("Слишком большой ответ.") }
+-        for (offset, record) in ((delta["tool_calls"] as? [Object]) ?? []).enumerated() {
++        guard let rawCalls = delta["tool_calls"], !(rawCalls is NSNull) else { return }
++        guard let toolCalls = rawCalls as? [Object] else { throw LocalEngineError.invalidToolCall }
++        for (offset, record) in toolCalls.enumerated() {
+             let index = record["index"] as? Int ?? offset
+             var call = calls[index] ?? PartialCall()
+-            if let id = record["id"] as? String { call.id = id }
++            if let id = record["id"] as? String, !id.isEmpty {
++                guard call.id.isEmpty || call.id == id else { throw LocalEngineError.invalidToolCall }
++                call.id = id
++            }
+             if let function = record["function"] as? Object {
+                 call.name += function["name"] as? String ?? ""
+-                call.arguments += function["arguments"] as? String ?? ""
++                if let arguments = function["arguments"], !(arguments is NSNull) {
++                    guard let fragment = arguments as? String else { throw LocalEngineError.invalidToolCall }
++                    call.arguments += fragment
++                }
+             }
+             guard call.arguments.utf8.count < 300_000, index >= 0, index < 12 else { throw SuperGemError("Слишком большой запрос инструмента.") }
+@@ -295,5 +303,5 @@
+             return ToolCall(id: call.id, name: call.name, arguments: args)
+         }
+-        guard !text.isEmpty || !complete.isEmpty else { throw SuperGemError("Сервер вернул пустой ответ.") }
++        guard !text.isEmpty || !complete.isEmpty else { throw LocalEngineError.emptyReply }
+         return Reply(text: text, calls: complete, reasoning: reasoning)
+     }

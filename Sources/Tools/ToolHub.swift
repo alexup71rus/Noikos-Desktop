@@ -218,7 +218,7 @@ final class ToolHub: ObservableObject {
             skills.isBundled(binding.owner)
     }
 
-    func specs() -> [ToolSpec] {
+    func specs(excludingMCP server: String? = nil) -> [ToolSpec] {
         var tools: [ToolSpec] = []
         if webEnabled {
             tools.append(CoreToolSpecs.webSearch(hasSearchProvider: webSearchProvider != .wikipedia))
@@ -235,13 +235,13 @@ final class ToolHub: ObservableObject {
         }
         if mcpEnabled {
             let names = Set(mcp.enabledNames + skillServers.map(\.name))
-                .filter { genericMCPRoute($0) != nil }.sorted()
+                .filter { $0 != server && genericMCPRoute($0) != nil }.sorted()
             if !names.isEmpty { tools += CoreToolSpecs.mcp(serverNames: names) }
         }
         return tools
     }
 
-    func execute(_ call: ToolCall, question: String? = nil, contextLimit: Int = 4096,
+    func execute(_ call: ToolCall, question: String? = nil, contextLimit: Int = ContextWindow.fallback,
                  onRead: () -> Void = {}) async throws -> String {
         guard specs().contains(where: { $0.name == call.name }) else {
             throw SuperGemError("Инструмент недоступен.")

@@ -213,8 +213,8 @@ private struct MessageRow: View {
                 .padding(.leading, quick ? 0 : 40)
                 editedLabel
             } else {
-                if item.screenComment == true {
-                    Label("С экрана", systemImage: "macwindow").font(.caption.weight(.medium)).foregroundStyle(.secondary)
+                if item.screenComment == true || item.screenInspection == true {
+                    ScreenReplyLabel(automatic: item.screenComment == true, capture: item.screenCapture)
                 }
                 if item.isReasoning || !item.reasoning.isEmpty {
                     ReasoningPanel(text: item.reasoning, duration: item.reasoningDuration, running: item.isReasoning)
@@ -389,6 +389,21 @@ private struct MessageTextMenu: NSViewRepresentable {
 
         @objc private func editMessage() { actions?.edit() }
         @objc private func deleteMessage() { actions?.delete() }
+    }
+}
+
+struct ScreenReplyLabel: View {
+    let automatic: Bool
+    let capture: ScreenCaptureInfo?
+
+    var body: some View {
+        let area = capture?.scope.title ?? "С экрана"
+        let trigger = automatic ? "автоматически" : "по просьбе"
+        let time = capture.map { " · " + $0.capturedAt.formatted(date: .omitted, time: .standard) } ?? ""
+        Label(area + " · " + trigger + time, systemImage: capture?.scope == .window ? "macwindow" : "display")
+            .font(.caption.weight(.medium))
+            .foregroundStyle(.secondary)
+            .help("Время снимка может отличаться от времени ответа. В чате сохраняется только текст и отметка о снимке.")
     }
 }
 

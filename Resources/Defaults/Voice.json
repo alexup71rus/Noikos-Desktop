@@ -1,10 +1,17 @@
 {
   "defaultLanguage": "ru",
   "enabled": true,
+  "dialogue": {
+    "enabled": true,
+    "fastReplies": false,
+    "duckBackground": true,
+    "gptLive": false,
+    "recognizer": "TinyASR"
+  },
   "phraseLimit": 20,
   "characterLimit": 120,
   "preferredSileroSpeaker": 3,
-  "chatInstruction": "Это голосовой разговор. Отвечай естественно и коротко, без разметки, если собеседник не попросил подробностей.",
+  "chatInstruction": "Голосовой разговор. Отвечай кратко и естественно, без разметки.",
   "live": {
     "voice": "marin",
     "voices": [
@@ -17,7 +24,7 @@
     "backendModel": "gpt-6-luna",
     "backendReasoning": "none",
     "events": ["web", "screen"],
-    "conversation": "Have a natural voice conversation and answer in {{language}}. Keep spoken answers concise.\nDelegate requests for web lookup or current information, such as a weather forecast, to the backend with web search. Ask for the location if needed. Wait for the result before giving current facts, and say if the lookup could not verify them.\nFor web search, skip any unprompted progress announcement. When the application supplies a search progress update, say it once, briefly. If the result is already available, skip the update and give the result.",
+    "conversation": "You are SuperGem on macOS. Wait for the caller to speak. Have a natural conversation in {{language}}. Use the built-in web search for current information. If the app supplies a spoken progress update, say it once while waiting.",
     "preview": "This is a voice preview. Wait for the script. Read it once, then remain silent. Do not delegate or call tools.",
     "readSample": "Speak immediately. Read this exact line aloud once, then remain silent: {{sample}}"
   },

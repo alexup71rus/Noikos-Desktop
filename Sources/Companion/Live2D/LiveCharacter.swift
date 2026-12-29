@@ -282,7 +282,7 @@ final class LiveCharacter {
         defaultIdleMotionIDs = motionGroups[.idle]?.map(\.0) ?? []
         motionChoices = motionGroups.mapValues(LiveAnimationChoices.init)
         expressionChoices = expressionGroups.mapValues(LiveAnimationChoices.init)
-        scene = try LiveCharacterScene(rig: rig, textures: textures, painter: LiveCharacterPainter.shared.get())
+        scene = try LiveCharacterScene(rig: rig, textures: textures, painter: LiveCharacterPainter.shared.get(), blinkIDs: blinkIDs)
     }
 
     func configureAnimations(_ assignments: [String: Set<CompanionEvent>]) throws {

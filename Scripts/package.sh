@@ -101,6 +101,9 @@ if [[ $configuration == debug ]]; then
 fi
 exe="$contents/MacOS/SuperGemDesktop"
 cp "$bin/SuperGemDesktop" "$exe"
+renderer="$contents/MacOS/ChatTemplateRenderer"
+cp "$bin/ChatTemplateRenderer" "$renderer"
+codesign --force --sign "${SIGN_IDENTITY:--}" --timestamp=none "$renderer"
 if codesign --display "$exe" 2>/dev/null; then codesign --remove-signature "$exe"; fi
 # The package product comes with build-directory search paths, unnecessary in the standalone app.
 while IFS= read -r path; do
@@ -121,6 +124,8 @@ sed -i '' -e 's/фото или камера/фото/' -e 's/с фото или
 sed -i '' 's/на одном телефоне/на одном Mac/g' "$contents/Resources/Bundled/quiz/"{manifest.json,skill.md,card.html}
 ditto Vendor/SuperGem/Licenses "$contents/Resources/Licenses"
 cp LICENSE "$contents/Resources/Licenses/SuperGem.txt"
+cp .build/checkouts/swift-jinja/LICENSE "$contents/Resources/Licenses/SwiftJinja.txt"
+cp .build/checkouts/swift-collections/LICENSE.txt "$contents/Resources/Licenses/SwiftCollections.txt"
 cp PurismCore/LICENSE.txt "$contents/Resources/Licenses/PurismCore.txt"
 cp Resources/Live2D/Arch/LICENSE.md "$contents/Resources/Licenses/Arch-chan.md"
 ditto Resources/Live2D "$contents/Resources/Live2D"

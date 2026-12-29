@@ -23,7 +23,7 @@ struct InferenceBridge {
     }
 
     private var contextLimit: Int {
-        min(max(3072, options.contextLimit), 16384, capabilities.maxContext ?? 16384)
+        ContextWindow.limit(options.contextLimit, maximum: capabilities.maxContext)
     }
 
     private var projector: URL? { capabilities.vision ? options.projector ?? model.projectorURL : nil }
@@ -32,7 +32,7 @@ struct InferenceBridge {
         try Self.encode(["object": "list", "data": [[
             "id": modelID, "object": "model", "created": 0, "owned_by": "supergem",
             "name": model.displayName, "supports_chat_completions": true, "supports_streaming": true,
-            "supports_tools": model.family.supportsTools, "supports_vision": projector != nil, "supports_temperature": true,
+            "supports_tools": capabilities.supportsTools(for: model.family), "supports_vision": projector != nil, "supports_temperature": true,
             "thinking_support": capabilities.thinking.rawValue, "context_length": contextLimit
         ] as Object]])
     }
@@ -114,8 +114,9 @@ struct InferenceBridge {
             (capabilities.thinking != .none && (toggle ?? effort.map { $0 != "none" && $0 != "automatic" } ?? defaultThinking))
 
         let (tools, forceTool) = try Self.parseTools(json)
-        guard model.family.supportsTools || tools.isEmpty && !forceTool else {
-            throw Failure.invalid("JoyCaption does not support tools.")
+        guard capabilities.supportsTools(for: model.family) ||
+            (tools.isEmpty && !forceTool && !messages.contains { !$0.calls.isEmpty || $0.role == "tool" }) else {
+            throw Failure.invalid("This model's chat template does not support tools.")
         }
         return ChatRequest(stream: stream, includeUsage: includeUsage, messages: messages, tools: tools, thinking: thinking,
                            forceTool: forceTool, temperature: temperature?.floatValue, maxOutputTokens: limit?.intValue)

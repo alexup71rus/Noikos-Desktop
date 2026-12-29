@@ -27,7 +27,7 @@ private struct LiveScreenRow: View {
         VStack(alignment: .leading, spacing: 5) {
             Toggle("Смотреть на экран по просьбе", isOn: $settings.enabled)
                 .toggleStyle(.switch).accessibilityIdentifier("GPTLiveScreen")
-            Text("OpenAI проверит текст просьбы и получит один снимок всего дисплея с указателем мыши. Возможна дополнительная оплата.")
+            Text("OpenAI проверит текст просьбы и получит один снимок дисплея под указателем мыши, включая уведомления. Возможна дополнительная оплата.")
                 .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             if settings.enabled && !authorized {
                 ScreenPermissionButton { authorized = settings.hasAccess }

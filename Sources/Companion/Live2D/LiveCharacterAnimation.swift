@@ -18,6 +18,7 @@ struct LiveCharacterAnimation {
     private var speakingTime = 0.0
     private var weights = SIMD3<Float>.zero
     private var gaze = SIMD2<Float>.zero
+    private var gazeWeight: Float = 0
     private var mouth: Float = 0
     private var lipSyncWeight: Float = 0
     private var physicsWasActive = false
@@ -32,7 +33,7 @@ struct LiveCharacterAnimation {
     }
 
     mutating func parameters(delta: Double, phase: CompanionPhase, level: Double,
-                             cursor: SIMD2<Float>, reduceMotion: Bool, animateIdle: Bool = true,
+                             cursor: SIMD2<Float>?, reduceMotion: Bool, animateIdle: Bool = true,
                              physicsStrength: Float = 1, preview: CompanionPlayback? = nil,
                              eventRevision: UInt64 = 0, event: CompanionEvent? = nil,
                              speechActive: Bool = false) -> [String: Float] {
@@ -48,7 +49,11 @@ struct LiveCharacterAnimation {
         let response = Float(1 - exp(-step * 9))
         weights += (target - weights) * response
         attention += ((phase == .attention ? 1 : 0) - attention) * response
-        gaze += ((reduceMotion ? .zero : cursor) - gaze) * Float(1 - exp(-step * 8))
+        let gazeBlend = Float(1 - exp(-step * 8))
+        // A nil target leaves the idle clip in charge. A zero vector deliberately looks straight ahead.
+        let direction = reduceMotion || preview != nil ? nil : cursor
+        gaze += ((direction ?? .zero) - gaze) * gazeBlend
+        gazeWeight += ((direction == nil ? 0 : 1) - gazeWeight) * gazeBlend
         sadness += ((phase == .sad ? 1 : 0) - sadness) * response
         dance += ((phase == .dance ? 1 : 0) - dance) * response
         let speaking = event == .speaking || phase == .speaking || speechActive
@@ -74,6 +79,20 @@ struct LiveCharacterAnimation {
                 clip.apply(at: elapsed, weight: ambient, looping: single, to: &pose)
             }
         }
+        // An idle clip may already turn the head or move both pupils. Give the
+        // gaze priority on just these tracks, before explicit gestures and previews.
+        func softenIdle(_ id: String, by amount: Float) {
+            guard let baseline = rig.defaults[id], let current = pose[id] else { return }
+            pose[id] = current + (baseline - current) * amount * gazeWeight
+        }
+        if gazeWeight > 0.001 {
+            softenIdle("ParamEyeBallX", by: 1)
+            softenIdle("ParamEyeBallY", by: 1)
+            // Preserve the full authored head motion when looking straight ahead.
+            let turn = min(0.65, max(abs(gaze.x), abs(gaze.y)))
+            softenIdle("ParamAngleX", by: turn)
+            softenIdle("ParamAngleY", by: turn)
+        }
         func offset(_ id: String, _ amount: Float) {
             guard let baseline = pose[id] else { return }
             pose[id] = baseline + amount
@@ -91,7 +110,7 @@ struct LiveCharacterAnimation {
         let sway = sin(t * 0.71) * sin(t * 1.17)
         let curious = movement * attention
         let danceSway = movement * dance * sin(t * 11)
-        let glance = ambient * (1 - thinking) * (1 - listening) * max(0, sin(t * 0.86) - 0.72)
+        let glance = ambient * (1 - gazeWeight) * (1 - thinking) * (1 - listening) * max(0, sin(t * 0.86) - 0.72)
         offset("ParamAngleX", 19 * gaze.x + 2.1 * ambient * sin(t * 0.83) - 6 * movement * thinking + 5 * curious)
         offset("ParamAngleY", 15 * gaze.y + 1.8 * ambient * sin(t * 0.91) + movement * (8 * thinking + 5 * listening)
             - accent * (1.7 + 3.5 * nod) + movement * listening * 2.2 * sway + 4 * curious - 8 * movement * sadness)

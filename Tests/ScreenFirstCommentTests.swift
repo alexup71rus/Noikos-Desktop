@@ -9,7 +9,7 @@ final class ScreenFirstCommentTests: XCTestCase {
         try await addVision(to: data)
         let jpeg = Data([1, 2, 3])
         let comment = "Попробуй соседний вход."
-        let observation = Reply(text: #"{"detail":"Главные ворота закрыты","comment":"Попробуй соседний вход."}"#)
+        let observation = Reply(text: #"{"event":"action","detail":"Главные ворота закрыты","comment":"Попробуй соседний вход."}"#)
         let engine = ScriptedEngine([
             { turns, tools in
                 XCTAssertEqual(turns.map(\.role), ["system", "user"])
@@ -37,10 +37,11 @@ final class ScreenFirstCommentTests: XCTestCase {
         XCTAssertTrue(workspace.chat.items.isEmpty)
         XCTAssertTrue(workspace.conversations.isEmpty)
         XCTAssertTrue(workspace.chat.canCommentOnScreen)
-        let first = try await workspace.chat.describeWindow(jpeg, prompt: "", language: "ru")
+        let first = try await workspace.chat.describeScreen(jpeg, prompt: "", language: "ru")
         XCTAssertEqual(first.comment, comment)
         XCTAssertTrue(workspace.conversations.isEmpty)
-        XCTAssertTrue(workspace.appendScreenComment(try XCTUnwrap(first.comment)))
+        let info = ScreenCaptureInfo(scope: .display, capturedAt: Date(timeIntervalSince1970: 123456))
+        XCTAssertTrue(workspace.appendScreenComment(try XCTUnwrap(first.comment), capture: info))
         XCTAssertEqual(workspace.chat.items.map(\.user), [true, false])
         XCTAssertEqual(workspace.chat.items.first?.removed, true)
         XCTAssertEqual(workspace.chat.messages.map(\.text), [comment])
@@ -51,7 +52,9 @@ final class ScreenFirstCommentTests: XCTestCase {
         XCTAssertEqual(reopened.tab.id, workspace.tab.id)
         XCTAssertEqual(reopened.chat.messages.map(\.text), [comment])
         XCTAssertEqual(reopened.chat.messages.first?.screenComment, true)
-        let repeatResult = try await reopened.chat.describeWindow(jpeg, prompt: "", language: "ru")
+        XCTAssertEqual(reopened.chat.messages.first?.screenCapture, info)
+        XCTAssertNil(reopened.chat.lastScreenReply)
+        let repeatResult = try await reopened.chat.describeScreen(jpeg, prompt: "", language: "ru")
         XCTAssertEqual(repeatResult.comment, comment, "History is supplied to the model, not used as a filter")
         XCTAssertEqual(reopened.chat.messages.map(\.text), [comment])
 
@@ -96,12 +99,12 @@ final class ScreenFirstCommentTests: XCTestCase {
             { turns, _ in
                 XCTAssertFalse(turns.contains { $0.text.localizedCaseInsensitiveContains("provider") })
                 XCTAssertTrue(turns.last?.text.contains("Поднимись через двор.") == true)
-                return Reply(text: #"{"detail":"Лифт отключён","comment":"Остаётся лестница."}"#)
+                return Reply(text: #"{"event":"action","detail":"Лифт отключён","comment":"Остаётся лестница."}"#)
             }
         ])
         let chat = data.session(engine)
         XCTAssertTrue(chat.canCommentOnScreen)
-        let skipped = try await chat.describeWindow(Data([1]), prompt: "", language: "ru")
+        let skipped = try await chat.describeScreen(Data([1]), prompt: "", language: "ru")
         XCTAssertEqual(skipped.status, "Модель решила промолчать")
         await chat.saveForBackground()
         let unchanged = try XCTUnwrap(ChatStore(directory: directory).load())
@@ -111,7 +114,7 @@ final class ScreenFirstCommentTests: XCTestCase {
         XCTAssertEqual(unchanged.memory.summary, "Original provider recap")
 
         XCTAssertTrue(chat.appendScreenComment("Поднимись через двор."))
-        let next = try await chat.describeWindow(Data([2]), prompt: "", language: "ru")
+        let next = try await chat.describeScreen(Data([2]), prompt: "", language: "ru")
         XCTAssertEqual(next.comment, "Остаётся лестница.")
         await chat.saveForBackground()
         let updated = try XCTUnwrap(ChatStore(directory: directory).load())

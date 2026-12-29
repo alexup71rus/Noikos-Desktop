@@ -33,10 +33,10 @@ final class ChatFixture {
         models = ModelCatalog(defaults: defaults, directory: directory)
     }
 
-    func withModel() async throws {
+    func withModel(context: UInt32 = 32768) async throws {
         let path = root.appending(path: "Synthetic.gguf")
         try modelFixture(strings: ["general.architecture": "qwen35moe", "general.name": "Fixture"],
-                         integers: ["qwen35moe.context_length": 32768]).write(to: path)
+                         integers: ["qwen35moe.context_length": context]).write(to: path)
         try await models.importModel(path)
         try await wait { !self.models.checkingModel }
         XCTAssertNotNil(models.current)
@@ -67,4 +67,8 @@ final class ChatFixture {
             try await Task.sleep(for: .milliseconds(20))
         }
     }
+}
+
+extension AssistantRole {
+    static var assistant: Self { builtins.first { $0.id == "assistant" }! }
 }

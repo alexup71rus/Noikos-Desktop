@@ -9,6 +9,7 @@ struct GPTLiveScreenInstructions: Decodable {
     let disabled: String
     let backend: String
     let toolDescription: String
+    let verification: String
 
     var tool: [String: Any] {
         [

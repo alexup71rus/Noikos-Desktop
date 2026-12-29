@@ -523,11 +523,13 @@ final class DesktopCompanion: ObservableObject {
             panel.setClickThrough(clickThrough)
             panel.setAccessibilityLabel("Персонаж SuperGem")
             window = panel
-            let host = CompanionHost(rootView: CompanionPortrait(companion: self, pointer: { [weak panel] in
-                guard let panel, panel.isVisible, (panel.contentView as? CompanionHost)?.isDragging != true
+            var gaze = CompanionGaze()
+            let host = CompanionHost(rootView: CompanionPortrait(companion: self, pointer: { [weak panel, weak self] in
+                guard let self, let panel, panel.isVisible, let screen = panel.screen, !dragging
                 else { return .neutral }
                 // A global location keeps working when the panel passes mouse events through.
-                return CloudPointer(location: NSEvent.mouseLocation, frame: panel.frame)
+                return gaze.cloud(at: ProcessInfo.processInfo.systemUptime, pointer: followsPointer ? NSEvent.mouseLocation : nil,
+                                  frame: panel.frame, screen: screen.frame, animateIdle: animateIdle)
             }, panel: panel))
             host.wantsLayer = true
             host.sizingOptions = []
@@ -638,7 +640,7 @@ struct CompanionPortrait: View {
                                 hitRegion: region)
                 .id(companion.selection)
         } else {
-            GemCloud(phase: phase, level: level, pointer: companion.followsPointer ? pointer : nil,
+            GemCloud(phase: phase, level: level, pointer: companion.followsPointer || companion.animateIdle ? pointer : nil,
                      frameRate: companion.frameRate, animateIdle: companion.animateIdle, speechActive: speechActive,
                      hitRegion: region)
         }
@@ -648,7 +650,6 @@ struct CompanionPortrait: View {
 private final class CompanionHost: NSHostingView<CompanionPortrait> {
     private var origin: NSPoint?
     private var offset: NSPoint?
-    var isDragging: Bool { offset != nil && origin == nil && NSEvent.pressedMouseButtons & 1 != 0 }
     private var companion: DesktopCompanion { rootView.companion }
     override func hitTest(_ point: NSPoint) -> NSView? { self }
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }

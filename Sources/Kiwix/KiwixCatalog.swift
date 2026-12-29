@@ -52,15 +52,25 @@ struct KiwixDownload: Codable {
 }
 
 enum KiwixCatalog {
-    private static let base = URL(string: "https://library.kiwix.org/catalog/v2/")!
+    private static let base = URL(string: "https://opds.library.kiwix.org/catalog/v2/")!
 
     static func page(language: String, query: String = "", start: Int = 0) async throws -> KiwixPage {
-        var url = base.appending(path: "entries")
+        let url = try entriesURL(language: language, query: query, start: start)
+        return try parse(await fetch(url))
+    }
+
+    static func entriesURL(language: String, query: String, start: Int) throws -> URL {
+        let query = query.trimmingCharacters(in: .whitespacesAndNewlines)
         var items = [URLQueryItem(name: "count", value: "500"), URLQueryItem(name: "start", value: String(start))]
         if !language.isEmpty { items.append(.init(name: "lang", value: language)) }
         if !query.isEmpty { items.append(.init(name: "q", value: query)) }
-        url.append(queryItems: items)
-        return try parse(await fetch(url))
+        var parts = URLComponents(url: base.appending(path: "entries"), resolvingAgainstBaseURL: false)
+        parts?.queryItems = items
+        // OPDS decodes an unescaped plus as a space (e.g. C++).
+        let encoded = parts?.percentEncodedQuery?.replacingOccurrences(of: "+", with: "%2B")
+        parts?.percentEncodedQuery = encoded
+        guard let url = parts?.url else { throw SuperGemError("Не удалось составить запрос к каталогу Kiwix.") }
+        return url
     }
 
     static func languages() async throws -> [String: String] {
@@ -72,9 +82,21 @@ enum KiwixCatalog {
     }
 
     private static func fetch(_ url: URL) async throws -> Data {
-        var request = URLRequest(url: url, timeoutInterval: 30)
+        var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 30)
         request.setValue("SuperGemDesktop/1.0 (macOS)", forHTTPHeaderField: "User-Agent")
-        let (data, response) = try await URLSession.shared.data(for: request)
+        let data: Data, response: URLResponse
+        do {
+            (data, response) = try await URLSession.shared.data(for: request)
+        } catch let error as URLError where error.code != .cancelled {
+            switch error.code {
+            case .notConnectedToInternet, .networkConnectionLost, .dataNotAllowed:
+                throw SuperGemError("Проверьте подключение к интернету и повторите запрос.")
+            case .timedOut:
+                throw SuperGemError("Kiwix не успел ответить. Повторите запрос.")
+            default:
+                throw SuperGemError("Не удалось подключиться к Kiwix. Попробуйте позже.")
+            }
+        }
         guard let http = response as? HTTPURLResponse, http.statusCode == 200,
               data.count <= 12 * 1024 * 1024 else { throw SuperGemError("Kiwix не вернул данные каталога. Повторите позже.") }
         return data
@@ -84,28 +106,48 @@ enum KiwixCatalog {
         let reader = CatalogXML()
         try reader.read(data)
         guard reader.root == "feed" else { throw SuperGemError("Некорректный ответ каталога Kiwix.") }
+        if reader.page.books.isEmpty && reader.page.languages.isEmpty &&
+            (reader.entries > 0 || reader.page.next < reader.page.total) {
+            throw SuperGemError("Kiwix вернул каталог, но ссылки на архивы не удалось прочитать.")
+        }
         return reader.page
     }
 
-    // OPDS length is rounded to a multiple of 1 KiB. Only the Metalink has the
-    // exact length, SHA-256 of the entire archive and current HTTPS mirrors.
+    // Both formats identify the same release. Always fetch its Metalink first
+    // for the exact length, SHA-256 and mirrors, including for direct ZIM links.
+    static func metalinkURL(for href: String) -> URL? {
+        guard let url = URL(string: href), url.scheme?.lowercased() == "https",
+              let host = url.host?.lowercased(), ["lb.download.kiwix.org", "download.kiwix.org"].contains(host),
+              url.user == nil, url.password == nil, url.port == nil || url.port == 443,
+              !url.hasDirectoryPath else { return nil }
+        if url.lastPathComponent.hasSuffix(".zim.meta4") { return url }
+        if url.lastPathComponent.hasSuffix(".zim") { return url.appendingPathExtension("meta4") }
+        return nil
+    }
+
+    // Older OPDS feeds round the length to the nearest KiB.
     static func parseMetalink(_ data: Data, book: KiwixBook) throws -> KiwixDownload {
         let reader = CatalogXML()
         try reader.read(data)
         let expected = book.metalink.deletingPathExtension().lastPathComponent
-        guard reader.root == "metalink", reader.fileName == expected, reader.size > 0,
+        guard reader.root == "metalink", reader.fileName == expected, reader.size > 0, book.size > 0,
               abs(reader.size - book.size) < 1024, reader.digest.utf8.count == 64,
-              reader.digest.allSatisfy(\.isHexDigit) else {
+              reader.digest.allSatisfy({ $0.isASCII && $0.isHexDigit }) else {
             throw SuperGemError("Не удалось проверить сведения о выпуске. Обновите каталог Kiwix.")
         }
-        let mirrors = reader.mirrors.filter { $0.lastPathComponent == expected }
         let fallback = book.metalink.deletingPathExtension()
+        var seen: Set<URL> = [fallback]
+        let mirrors = reader.mirrors.filter { $0.lastPathComponent == expected && seen.insert($0).inserted }
         return KiwixDownload(book: book, size: reader.size, digest: reader.digest, mirrors: Array(mirrors.prefix(3)) + [fallback])
     }
 }
 
 private final class CatalogXML: NSObject, XMLParserDelegate {
     var page = KiwixPage()
+    private(set) var entries = 0
+    private var acquisition: (url: URL, length: Int64)?
+    private var isSubsection = false
+    private var bookIDs = Set<String>()
     var root = ""
     var fileName = ""
     var size: Int64 = 0
@@ -127,12 +169,29 @@ private final class CatalogXML: NSObject, XMLParserDelegate {
                 qualifiedName qName: String?, attributes attributeDict: [String: String]) {
         let key = elementName.split(separator: ":").last.map(String.init) ?? elementName
         if stack.isEmpty { root = key }
-        if stack == ["feed"], key == "entry" { fields = [:] }
-        if stack == ["feed", "entry"], key == "link", attributeDict["type"] == "application/x-zim" {
-            fields["href"] = attributeDict["href"]
-            fields["length"] = attributeDict["length"]
+        if stack == ["feed"], key == "entry" {
+            fields = [:]
+            acquisition = nil
+            isSubsection = false
         }
-        if stack == ["metalink"], key == "file" { fileName = attributeDict["name"] ?? "" }
+        if stack == ["feed", "entry"], key == "link", attributeDict["rel"] == "subsection" {
+            isSubsection = true
+        }
+        if stack == ["feed", "entry"], key == "link", acquisition == nil,
+           let type = attributeDict["type"]?.split(separator: ";").first?.trimmingCharacters(in: .whitespaces).lowercased(),
+           type == "application/x-zim" || type == "application/metalink4+xml",
+           let href = attributeDict["href"], let url = KiwixCatalog.metalinkURL(for: href),
+           let length = Int64(attributeDict["length"] ?? ""), length > 0 {
+            acquisition = (url, length)
+        }
+        if stack == ["metalink"], key == "file" {
+            // Never mix the name, hash and mirrors of different releases.
+            guard fileName.isEmpty, let name = attributeDict["name"], !name.isEmpty else {
+                parser.abortParsing()
+                return
+            }
+            fileName = name
+        }
         stack.append(key)
         attributes = attributeDict
         value = ""
@@ -147,13 +206,18 @@ private final class CatalogXML: NSObject, XMLParserDelegate {
         if stack == ["feed", "entry"] { fields[key] = text }
         if stack == ["feed"] {
             switch key {
-            case "totalResults": page.total = Int(text) ?? 0
-            case "startIndex": page.next = Int(text) ?? 0
+            case "totalResults": page.total = max(Int(text) ?? 0, 0)
+            case "startIndex": page.next = max(Int(text) ?? 0, 0)
             case "entry":
-                page.next += 1
+                entries += 1
                 addEntry()
             default: break
             }
+        }
+        if stack.isEmpty, key == "feed" {
+            guard page.next <= Int.max - entries else { parser.abortParsing(); return }
+            page.next += entries
+            if page.total == 0 { page.total = page.next }
         }
         if stack == ["metalink", "file"] {
             switch key {
@@ -169,10 +233,13 @@ private final class CatalogXML: NSObject, XMLParserDelegate {
 
     private func addEntry() {
         guard let title = fields["title"], !title.isEmpty else { return }
-        if fields["href"] == nil, let code = fields["language"] { page.languages[code] = title; return }
-        guard let name = fields["name"], !name.isEmpty, let path = fields["href"], let url = URL(string: path),
-              url.scheme == "https", ["lb.download.kiwix.org", "download.kiwix.org"].contains(url.host),
-              url.path.hasSuffix(".zim.meta4"), let length = Int64(fields["length"] ?? ""), length > 0 else { return }
+        if fields["name"] == nil, acquisition == nil, isSubsection || fields["link"] == nil,
+           let code = fields["language"], !code.isEmpty {
+            page.languages[code] = title
+            return
+        }
+        guard let name = fields["name"], !name.isEmpty, let (url, length) = acquisition,
+              bookIDs.insert(url.lastPathComponent).inserted else { return }
         page.books.append(KiwixBook(title: title, summary: fields["summary"] ?? "", name: name,
                                     flavour: fields["flavour"] ?? "", language: fields["language"] ?? "",
                                     category: fields["category"] ?? "", date: String((fields["updated"] ?? "").prefix(7)),

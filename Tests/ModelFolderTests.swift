@@ -275,7 +275,7 @@ final class ModelFolderTests: XCTestCase {
         data.models.refreshDirectories()
         try await Task.sleep(for: .milliseconds(350))
         XCTAssertFalse(FileManager.default.fileExists(atPath: folder.path))
-        XCTAssertTrue(session.studioAdapters.isEmpty)
+        XCTAssertTrue(session.adapters.available.isEmpty)
         XCTAssertEqual(data.models.adapterDirectory.path, folder.path)
     }
 

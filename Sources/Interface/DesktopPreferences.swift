@@ -39,6 +39,7 @@ enum PreferencesPage: String, CaseIterable, Identifiable {
 struct DesktopPreferences: View {
     @EnvironmentObject private var app: ApplicationController
     @ObservedObject var workspace: DesktopWorkspace
+    @State private var modelChange: ContextChangeConfirmation?
 
     var body: some View {
         NavigationSplitView {
@@ -51,10 +52,14 @@ struct DesktopPreferences: View {
                 }
                 Group {
                     switch app.preferences {
-                    case .general: GeneralPreferences(settings: app.generalSettings, roles: workspace.roles)
+                    case .general: GeneralPreferences(settings: app.generalSettings, chat: workspace.chat)
                     case .models:
-                        DesktopModelsSettings(catalog: workspace.models, source: $app.modelSource)
+                        DesktopModelsSettings(catalog: workspace.models, source: $app.modelSource,
+                            selection: ChatModelSelection(chat: workspace.chat, pending: $modelChange) {
+                                workspace.models.error = $0
+                            })
                             .disabled(workspace.generating)
+                            .confirmContextChange($modelChange)
                     case .server:
                         LocalServerSettings(server: app.localServer, catalog: workspace.models)
                     case .generation:
@@ -121,7 +126,11 @@ private struct PreferencesSidebar: View {
         let shape = RoundedRectangle(cornerRadius: 9, style: .continuous)
         return Button {
             selection = page
-            focused = page
+            // Return from keyboard navigation without leaving a focus ring
+            // on the previously focused row. Preserve Tab, arrows and Space.
+            if let event = NSApp.currentEvent, event.type == .leftMouseDown || event.type == .leftMouseUp {
+                focused = nil
+            }
         } label: {
             HStack(spacing: 9) {
                 Image(systemName: page.icon)
@@ -159,13 +168,21 @@ private struct GenerationPreferences: View {
     @State private var busy = false
     @State private var info: String?
     @State private var removal: ModelStudioAdapter?
+    @State private var contextChange: ContextChangeConfirmation?
 
     var body: some View {
         Form {
             Section {
-                Picker("Окно контекста", selection: $chat.settings.contextLimit) {
-                    ForEach(GenerationSettings.windows, id: \.self) { limit in
-                        Text("\(limit) токенов").tag(limit)
+                Picker("Окно контекста", selection: Binding(get: { chat.settings.contextLimit }, set: {
+                    chat.changeContextLimit($0, confirmIn: $contextChange)
+                })) {
+                    ForEach(chat.settings.windowChoices(for: chat.capabilities), id: \.self) { choice in
+                        let limit = ContextWindow.limit(choice, maximum: chat.capabilities.maxContext)
+                        if limit.isMultiple(of: 1024) {
+                            Text("\(limit / 1024)K · \(limit) токенов").tag(choice)
+                        } else {
+                            Text("\(limit) токенов").tag(choice)
+                        }
                     }
                 }
                 Toggle("Сжимать длинные диалоги", isOn: $chat.settings.autoCompact)
@@ -198,14 +215,18 @@ private struct GenerationPreferences: View {
                 Text(models.activeName)
             } footer: {
                 if models.hasSelection {
-                    Text("Параметры ответа сохраняются отдельно для каждой модели.")
+                    if models.isRemote {
+                        Text("Окно задаёт объём истории для этой модели. У провайдера может быть свой предел.")
+                    } else {
+                        Text("Параметры сохраняются для каждой модели. Длинные диалоги требуют больше памяти.")
+                    }
                 }
             }
             .disabled(!models.hasSelection)
             if let model = models.current {
                 let mode = chat.computeMode(for: model)
                 Section {
-                    ComputeModePicker(chat: chat, model: model)
+                    ComputeModePicker(chat: chat, model: model, contextChange: $contextChange)
                     if mode.usesCPUThreads {
                         CPUThreadPicker(chat: chat, model: model)
                     }
@@ -293,7 +314,7 @@ private struct GenerationPreferences: View {
             busy = true
             Task {
                 defer { busy = false }
-                do { info = try await chat.importAdapter(response.get()) }
+                do { info = try await chat.adapters.importAdapter(response.get()) }
                 catch { info = error.localizedDescription }
             }
         }
@@ -301,10 +322,11 @@ private struct GenerationPreferences: View {
                presenting: removal) { adapter in
             Button("Отмена", role: .cancel) {}
             Button("Удалить", role: .destructive) {
-                do { try chat.removeStudioAdapter(adapter); info = nil }
+                do { try chat.adapters.remove(adapter); info = nil }
                 catch { info = error.localizedDescription }
             }
         } message: { adapter in Text(adapter.title) }
+        .confirmContextChange($contextChange)
     }
 
     private var modelStatus: String {
@@ -325,14 +347,14 @@ private struct GenerationPreferences: View {
 
     private var adapterControls: some View {
         Section("Адаптеры LoRA") {
-            if !chat.studioAdapters.isEmpty {
-                Picker("Адаптер", selection: Binding(get: { chat.selectedStudioAdapter?.id }, set: chat.selectStudioAdapter)) {
+            if !chat.adapters.available.isEmpty {
+                Picker("Адаптер", selection: Binding(get: { chat.adapters.selected?.id }, set: chat.adapters.select)) {
                     Text("Без адаптера").tag(nil as String?)
-                    ForEach(chat.studioAdapters) { Text($0.title).tag(Optional($0.id)) }
+                    ForEach(chat.adapters.available) { Text($0.title).tag(Optional($0.id)) }
                 }
-                if let adapter = chat.selectedStudioAdapter {
-                    let strength = Binding(get: { chat.studioAdapterStrength(adapter.id) },
-                                           set: { chat.updateStudioAdapter(adapter.id, strength: $0) })
+                if let adapter = chat.adapters.selected {
+                    let strength = Binding(get: { chat.adapters.strength(adapter.id) },
+                                           set: { chat.adapters.update(adapter.id, strength: $0) })
                     HStack {
                         Text("Влияние")
                         Slider(value: strength, in: 0...2, step: 0.05)
@@ -340,13 +362,17 @@ private struct GenerationPreferences: View {
                     }
                     Button("Удалить «\(adapter.title)»…", role: .destructive) { removal = adapter }
                 }
+                if chat.hasLocalContext && (chat.adapters.selected != nil || chat.showAdapterChangeAdvice) {
+                    Text("После смены активного адаптера или его влияния модель заново прочитает историю.")
+                        .font(.callout).foregroundStyle(.secondary)
+                }
             }
             HStack {
                 Button("Импортировать LoRA…") { adapterImport = true }
                 if busy { ProgressView().controlSize(.small) }
             }
             if let info { Text(info).font(.callout).foregroundStyle(.secondary) }
-        }.disabled(chat.studioAdapterControlsDisabled || busy)
+        }.disabled(chat.localGenerationActive || busy)
     }
 }
 

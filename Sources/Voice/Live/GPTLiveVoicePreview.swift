@@ -127,9 +127,7 @@ final class GPTLiveVoicePreview: GPTLivePreviewing {
     private func receive(_ event: GPTLiveEvent) {
         switch event {
         case .audio(let data):
-            var chunk = GPTLivePCMQueue()
-            chunk.append(data)
-            let audible = chunk.hasAudibleSamples
+            let audible = GPTLivePCMQueue.containsAudibleSamples(data)
             if audible {
                 reply.heardAudio(at: ProcessInfo.processInfo.systemUptime)
             }

@@ -94,7 +94,7 @@ final class GeneralSettings: ObservableObject {
 
 struct GeneralPreferences: View {
     @ObservedObject var settings: GeneralSettings
-    let roles: AssistantRoles
+    @ObservedObject var chat: ChatSession
 
     var body: some View {
         Form {
@@ -113,7 +113,7 @@ struct GeneralPreferences: View {
                         .font(.callout).foregroundStyle(Color.errorText)
                 }
             }
-            RolePreferences(roles: roles)
+            RolePreferences(roles: chat.roles, chat: chat)
         }
         .formStyle(.grouped)
         .onAppear(perform: settings.refreshLoginItem)

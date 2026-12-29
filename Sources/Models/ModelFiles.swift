@@ -118,92 +118,15 @@ struct ModelFile: Identifiable, Codable, Hashable, Sendable {
 
     var isLiteRT: Bool { weight.format == .litertlm }
     var displayName: String {
-        if file == "gemma-4-E4B-it-Q8_0.gguf" { return title + " Q8" }
-        return title
+        title + RecommendedModels.current.displaySuffix(for: file)
     }
-    static let featured = [
-        ModelFile(title: "Gemma 4 · E2B", repo: "unsloth/gemma-4-E2B-it-GGUF", file: "gemma-4-E2B-it-Q4_K_M.gguf", size: 3106738272, sha256: "740185b21d22ceb83a11c3aa62ad5842ef32c70f6096d756bbee85a1e4ec34b8", family: .gemma4,
-                  projector: .init(file: "mmproj-F16.gguf", size: 985654080, sha256: "140be8d7849741f88c50757d529b84373ee8e27052cc2236855b537f4a8215fa")),
-        ModelFile(title: "LFM 3 VL · 2B", repo: "LiquidAI/LFM3-VL-2B-GGUF", file: "LFM3-VL-2B-Q4_K_M.gguf", size: 1099627808, sha256: "56dac2e192ff0d9ab8507f4f1aeb4aed0463449bbbefaac79497f041c95f21eb", family: .lfm3,
-                  projector: .init(file: "mmproj-LFM3-VL-2B-Q8_0.gguf", size: 203031872, sha256: "c5c5b58d544a18da919172d2d0368090ea1a4a351b6feb7f8a326a264a5918ab")),
-        ModelFile(title: "Qwen 3.5 · 4B", repo: "unsloth/Qwen3.5-4B-GGUF",
-                  file: "Qwen3.5-4B-Q4_K_M.gguf", size: 2740937888,
-                  sha256: "00fe7986ff5f6b463e62455821146049db6f9313603938a70800d1fb69ef11a4", family: .qwen35,
-                  projector: .init(file: "mmproj-F16.gguf", size: 672423616,
-                                   sha256: "cd88edcf8d031894960bb0c9c5b9b7e1fea6ebee02b9f7ce925a00d12891f864")),
-        ModelFile(title: "Gemma 4 · E4B", repo: "unsloth/gemma-4-E4B-it-GGUF", file: "gemma-4-E4B-it-Q4_K_M.gguf", size: 4977171584, sha256: "85a896a047553e842f25297ee5b031d64ff30147d9c4af17b1e4b394cd1fab87", family: .gemma4,
-                  projector: .init(file: "mmproj-F16.gguf", size: 990372672, sha256: "ddf46c21d7078e95338cfc22306b19b276a29a5ad089023449dd54d4b6170a51")),
-        ModelFile(title: "Qwen 3.5 · 9B", repo: "unsloth/Qwen3.5-9B-GGUF",
-                  file: "Qwen3.5-9B-Q4_K_S.gguf", size: 5394097376,
-                  sha256: "023713a5240bf58a84d2890a30deb2e0485abb5b9b9c33ba67596e9248b35f80", family: .qwen35,
-                  projector: .init(file: "mmproj-F16.gguf", size: 918166080,
-                                   sha256: "f70dc3509053962b0d0d3ee8a7eacebf5d60aa560cad78254ae8698516ae029f")),
-        ModelFile(title: "JoyCaption Beta One · Q4_K",
-                  repo: "concedo/llama-joycaption-beta-one-hf-llava-mmproj-gguf",
-                  file: "Llama-Joycaption-Beta-One-Hf-Llava-Q4_K.gguf", size: 4_920_735_936,
-                  sha256: "e8ae55dd07e61d541ab741d6ed63e7810192cea65d7ef8cda69b2a99fb06dc15", family: .joyCaption,
-                  projector: .init(file: "llama-joycaption-beta-one-llava-mmproj-model-f16.gguf", size: 877_771_808,
-                                   sha256: "94002cb5c354c7c9e538e64f37d593db9eceeca2e94573bae6cd3b2bd8bb1952")),
-        ModelFile(title: "Gemma 4 · E4B", repo: "unsloth/gemma-4-E4B-it-GGUF",
-                  file: "gemma-4-E4B-it-Q8_0.gguf", size: 8192953472,
-                  sha256: "f8854aa4480df62585a279e7ca0a881554fc18a41c59c4f62642d16a2ae47012", family: .gemma4),
-        ModelFile(title: "LFM 3 · 1.7B", repo: "LiquidAI/LFM3-1.7B-GGUF", file: "LFM3-1.7B-Q4_K_M.gguf", size: 1099627808, sha256: "3793e1e6e2266919d6e015287221b41100175a98eddaba92e111aed3b05c93c4", family: .lfm3),
-        ModelFile(title: "LFM 2.5 · 1.2B", repo: "LiquidAI/LFM2.5-1.2B-Instruct-GGUF", file: "LFM2.5-1.2B-Instruct-Q4_K_M.gguf", size: 730895168, sha256: "b1b3de114215d9507409a662a501a631095a479a419584e8a2ded6304b19b4f5", family: .lfm),
-        ModelFile(title: "Qwen 3 · 1.7B", repo: "unsloth/Qwen3-1.7B-GGUF", file: "Qwen3-1.7B-Q4_K_M.gguf", size: 1107409472, sha256: "b139949c5bd74937ad8ed8c8cf3d9ffb1e99c866c823204dc42c0d91fa181897", family: .qwen3),
-        ModelFile(title: "Gemma 3 · 1B", repo: "unsloth/gemma-3-1b-it-GGUF", file: "gemma-3-1b-it-Q4_K_M.gguf", size: 806058272, sha256: "8270790f3ab69fdfe860b7b64008d9a19986d8df7e407bb018184caa08798ebd", family: .gemma3),
-        ModelFile(title: "LFM 2.5 · 350M", repo: "LiquidAI/LFM2.5-350M-GGUF", file: "LFM2.5-350M-Q4_K_M.gguf", size: 229312224, sha256: "7e6f72643caafc9a68256686638c4d7916f2cec76d1df478d4c3ddcd95a6aed4", family: .lfm),
-        ModelFile(title: "Qwen 3.5 · 0.8B", repo: "unsloth/Qwen3.5-0.8B-GGUF",
-                  file: "Qwen3.5-0.8B-Q4_K_M.gguf", size: 532_517_120,
-                  sha256: "bd258782e35f7f458f8aced1adc053e6e92e89bc735ba3be89d38a06121dc517", family: .qwen35,
-                  projector: .init(file: "mmproj-F16.gguf", size: 204_987_232,
-                                   sha256: "56e4c6cfe73b0c82e3e82bc518d7591997e61d81f723fc41a586f4fa69ea2453")),
-        ModelFile(title: "Qwen 3.5 · 2B", repo: "unsloth/Qwen3.5-2B-GGUF",
-                  file: "Qwen3.5-2B-Q4_K_M.gguf", size: 1_280_835_840,
-                  sha256: "aaf42c8b7c3cab2bf3d69c355048d4a0ee9973d48f16c731c0520ee914699223", family: .qwen35,
-                  projector: .init(file: "mmproj-F16.gguf", size: 668_227_264,
-                                   sha256: "7035e9cb8d7c6a9681d07eef9a364783e86ea4cd73faab2eabb4f43a101830c7")),
-        ModelFile(title: "LFM 2.5 Thinking · 1.2B", repo: "LiquidAI/LFM2.5-1.2B-Thinking-GGUF",
-                  file: "LFM2.5-1.2B-Thinking-Q4_K_M.gguf", size: 730_899_072,
-                  sha256: "4a1e1824f71091f368137b6966094461019f6af3a5aadd96033bee59fc9eaeea", family: .lfm),
-        ModelFile(title: "Qwen 3 Instruct · 4B", repo: "unsloth/Qwen3-4B-Instruct-2507-GGUF",
-                  file: "Qwen3-4B-Instruct-2507-Q4_K_M.gguf", size: 2_497_281_120,
-                  sha256: "3605803b982cb64aead44f6c1b2ae36e3acdb41d8e46c8a94c6533bc4c67e597", family: .qwen3),
-        ModelFile(title: "Qwen 3.5 · 27B", repo: "unsloth/Qwen3.5-27B-GGUF",
-                  file: "Qwen3.5-27B-Q4_K_M.gguf", size: 16_740_812_704,
-                  sha256: "84b5f7f112156d63836a01a69dc3f11a6ba63b10a23b8ca7a7efaf52d5a2d806", family: .qwen35,
-                  projector: .init(file: "mmproj-F16.gguf", size: 927_607_040,
-                                   sha256: "458bc46d8f275866fde5d88c9c554d9d462a6e8e3a028090d9850e17ab6a1217")),
-        ModelFile(title: "Gemma 4 · 26B A4B", repo: "unsloth/gemma-4-26B-A4B-it-GGUF",
-                  file: "gemma-4-26B-A4B-it-UD-Q4_K_M.gguf", size: 16_947_541_728,
-                  sha256: "f2c28b3dc4776931ac6f879e11f203dec637ea0f14267a86ec8f6165f63f293f", family: .gemma4,
-                  projector: .init(file: "mmproj-F16.gguf", size: 1_193_058_784,
-                                   sha256: "418a6d8723067cd712235facbbc5cba6c8fbbd413fc1292d2aace5a027d5a42f"))
-    ]
 
-    static let gigaChatLightning = [
-        ModelFile(title: "GigaChat 3.1 Lightning · Q4_K_M", repo: "ai-sage/GigaChat3.1-10B-A1.8B-GGUF",
-                  file: "GigaChat3.1-10B-A1.8B-q4_K_M.gguf", size: 6_474_702_976,
-                  sha256: "68a8732fb5cee04f83ebffd7924e15c534d4442c5a43d2ba9e2041fe310b8deb", family: .gigachat),
-        ModelFile(title: "GigaChat 3.1 Lightning · Q6_K", repo: "ai-sage/GigaChat3.1-10B-A1.8B-GGUF",
-                  file: "GigaChat3.1-10B-A1.8B-q6_K.gguf", size: 8_782_243_456,
-                  sha256: "26da505491dae300f6521c669e2de582f576957eff355b534b8dae387d2ac9cc", family: .gigachat)
-    ]
-
-    static let knownModels = featured + gigaChatLightning
-
-    static func guess(_ name: String) -> ModelFamily {
-        if ModelFamily.isJoyCaptionName(name) { return .joyCaption }
-        let compact = name.lowercased().filter { $0.isLetter || $0.isNumber }
-        if compact.contains("lfm3") { return .lfm3 }
-        if compact.contains("lfm2") { return .lfm }
-        if compact.contains("gemma4") { return .gemma4 }
-        if compact.contains("gemma3") { return .gemma3 }
-        if compact.contains("qwen35") { return .qwen35 }
-        if compact.contains("qwen3vl") { return .qwen3vl }
-        if compact.contains("qwen3") { return .qwen3 }
-        if compact.contains("gigachat3110ba18b") || compact.contains("gigachat31lightning") { return .gigachat }
-        return .auto
+    func contentDescription(vision: Bool) -> String {
+        RecommendedModels.current.contentDescription(vision: vision, family: family)
     }
+
+    static let featured = RecommendedModels.current.featured
+    static let knownModels = RecommendedModels.current.models
 }
 
 struct ReferencedGGUF: Codable, Hashable, Sendable {

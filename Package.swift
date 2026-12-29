@@ -9,23 +9,30 @@ let package = Package(
     name: "SuperGemDesktop",
     platforms: [.macOS("15.0")],
     dependencies: [
-        .package(url: "https://github.com/weichsel/ZIPFoundation.git", exact: "0.9.21")
+        .package(url: "https://github.com/weichsel/ZIPFoundation.git", exact: "0.9.21"),
+        .package(url: "https://github.com/huggingface/swift-jinja.git", exact: "3.5.1")
     ],
     targets: [
         .target(name: "PurismCore", path: "PurismCore", exclude: ["LICENSE.txt"]),
         .binaryTarget(name: "llama", path: "Vendor/llama.xcframework"),
+        .target(name: "TokenizerBridge", dependencies: ["llama"], path: "TokenizerBridge"),
+        .executableTarget(
+            name: "ChatTemplateRenderer",
+            dependencies: [.product(name: "Jinja", package: "swift-jinja")],
+            path: "ChatTemplateRenderer"
+        ),
         .target(
             name: "KiwixBridge", path: "Bridge",
             cxxSettings: [.unsafeFlags(["-I", kiwix + "/Headers", "-I", xml, "-fobjc-arc"])],
             linkerSettings: [.unsafeFlags([kiwix + "/merged.a"]), .linkedLibrary("xml2"), .linkedLibrary("z")]
         ),
         .executableTarget(
-            name: "SuperGemDesktop", dependencies: ["llama", "PurismCore", "KiwixBridge", "ZIPFoundation"],
+            name: "SuperGemDesktop", dependencies: ["llama", "TokenizerBridge", "PurismCore", "KiwixBridge", "ZIPFoundation"],
             path: "Sources",
             swiftSettings: [.unsafeFlags(["-Xcc", "-I" + xml])],
             linkerSettings: [.unsafeFlags(["-Xlinker", "-rpath", "-Xlinker", "@executable_path/../Frameworks"])]
         ),
-        .testTarget(name: "DesktopTests", dependencies: ["SuperGemDesktop"], path: "Tests", resources: [.copy("MCPHTTPFixture.py")],
+        .testTarget(name: "DesktopTests", dependencies: ["SuperGemDesktop", "ChatTemplateRenderer"], path: "Tests", resources: [.copy("MCPHTTPFixture.py")],
                     swiftSettings: [.unsafeFlags(["-Xcc", "-I" + xml])])
     ],
     cxxLanguageStandard: .cxx17

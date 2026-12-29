@@ -18,6 +18,7 @@ struct DesktopModelsSettings: View {
     @State private var filePanel = FilePanelHost()
     @ObservedObject var catalog: ModelCatalog
     @Binding var source: ModelSource
+    let selection: ChatModelSelection
     @State private var confirmation: Confirmation?
 
     private enum Confirmation {
@@ -65,7 +66,7 @@ struct DesktopModelsSettings: View {
                     transfers
                     ModelFolderSettings(catalog: catalog)
                 case .cloud:
-                    DesktopCloudModelsSection(catalog: catalog)
+                    DesktopCloudModelsSection(catalog: catalog, selection: selection)
                 case .recommended:
                     transfers
                     if catalog.directoryOffline { ModelFolderSettings(catalog: catalog) }
@@ -73,7 +74,7 @@ struct DesktopModelsSettings: View {
                 case .download:
                     transfers
                     if catalog.directoryOffline { ModelFolderSettings(catalog: catalog) }
-                    DesktopHuggingFaceSection(catalog: catalog)
+                    DesktopHuggingFaceSection(catalog: catalog, selection: selection)
                     if !catalog.directoryOffline { ModelFolderSettings(catalog: catalog) }
                 }
             }
@@ -173,20 +174,11 @@ struct DesktopModelsSettings: View {
     }
 
     @ViewBuilder private var recommendedModels: some View {
-        let models = catalog.recommendations
-        Section("Лёгкие · до 2 ГБ") {
-            ForEach(models.filter { $0.downloadSize < 2_000_000_000 }) {
-                ModelDownloadRow(catalog: catalog, model: $0)
-            }
-        }
-        Section("Для повседневных задач") {
-            ForEach(models.filter { (2_000_000_000..<10_000_000_000).contains($0.downloadSize) }) {
-                ModelDownloadRow(catalog: catalog, model: $0)
-            }
-        }
-        Section("Для Mac с большим объёмом памяти") {
-            ForEach(models.filter { $0.downloadSize >= 10_000_000_000 }) {
-                ModelDownloadRow(catalog: catalog, model: $0)
+        ForEach(RecommendedModels.current.sections) { section in
+            Section(section.title) {
+                ForEach(section.models) { model in
+                    ModelDownloadRow(catalog: catalog, model: model, selection: selection)
+                }
             }
         }
     }
@@ -218,7 +210,7 @@ struct DesktopModelsSettings: View {
             HStack(spacing: 10) {
                 if catalog.canUse(model) {
                     Button {
-                        if !selected { catalog.selectLocal(model) }
+                        if !selected { selection.local(model) }
                     } label: {
                         modelSummary(model, selected: selected)
                             .contentShape(Rectangle())
@@ -326,8 +318,11 @@ struct DesktopModelsSettings: View {
         items.append(model.isDiscovered ? "Из папки" : model.isReferenced ? "Файл на диске" : "Папка загрузок")
         if model.isDiscovered && model.projector == nil && model.family == .qwen3vl { items.append("Только текст") }
         if let capabilities = catalog.installedCapabilities(model) {
+            if let tools = capabilities.templateTools {
+                items.append(tools ? "Шаблон GGUF" : "Шаблон GGUF без инструментов")
+            }
             if let context = capabilities.maxContext {
-                let limit = min(GenerationSettings.windows.last ?? 16384, context)
+                let limit = min(ContextWindow.maximum, context)
                 items.append("До " + limit.formatted(.number.locale(Locale(identifier: "ru_RU"))) + " токенов в чате")
             }
         }
@@ -375,6 +370,7 @@ struct DesktopModelsSettings: View {
 @MainActor
 private struct DesktopHuggingFaceSection: View {
     @ObservedObject var catalog: ModelCatalog
+    let selection: ChatModelSelection
     @State private var query = ""
     @State private var repositories: [String] = []
     @State private var selectedRepository = ""
@@ -414,7 +410,7 @@ private struct DesktopHuggingFaceSection: View {
                 }
             }
             if let status { Text(status).foregroundStyle(.secondary) }
-            ForEach(models) { ModelDownloadRow(catalog: catalog, model: $0) }
+            ForEach(models) { ModelDownloadRow(catalog: catalog, model: $0, selection: selection) }
         }
         .task(id: request) {
             if let request { await run(request) }
@@ -474,6 +470,7 @@ private struct DesktopHuggingFaceSection: View {
 private struct ModelDownloadRow: View {
     @ObservedObject var catalog: ModelCatalog
     let model: ModelFile
+    let selection: ChatModelSelection
 
     var body: some View {
         let installed = catalog.installed.first { $0.id == model.id && $0.isAvailable }
@@ -533,14 +530,7 @@ private struct ModelDownloadRow: View {
         } else {
             vision = model.projector != nil
         }
-        let purpose: String
-        if model.family == .joyCaption && vision {
-            purpose = "Подписи к изображениям"
-        } else if vision {
-            purpose = "Текст и изображения"
-        } else {
-            purpose = "Текст"
-        }
+        let purpose = model.contentDescription(vision: vision)
         guard let installed else { return model.formattedSize + " · " + purpose }
         return "На Mac · " + installed.formattedInstalledSize + " · " + purpose
     }
@@ -556,7 +546,7 @@ private struct ModelDownloadRow: View {
                 if catalog.selection == model.id {
                     Label("Выбрана", systemImage: "checkmark").font(.caption).foregroundStyle(.secondary)
                 } else {
-                    Button("Выбрать") { catalog.selectLocal(installed) }
+                    Button("Выбрать") { selection.local(installed) }
                 }
                 if let missingProjector, let size = missingProjector.formattedProjectorSize {
                     Button("Модуль зрения · " + size) { catalog.download(missingProjector) }

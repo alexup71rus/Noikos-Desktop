@@ -562,8 +562,10 @@ struct GPTLivePCMQueue {
         return normalizedLevel(power: power, count: count)
     }
 
-    var hasAudibleSamples: Bool {
-        let count = frameCount
+    var hasAudibleSamples: Bool { Self.containsAudibleSamples(bytes) }
+
+    static func containsAudibleSamples(_ bytes: Data) -> Bool {
+        let count = bytes.count / 2
         return bytes.withUnsafeBytes { raw in
             let windowFrames = Self.sampleRate / 50
             for start in stride(from: 0, to: count, by: windowFrames) {

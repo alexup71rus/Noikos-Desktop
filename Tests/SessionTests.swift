@@ -6,6 +6,7 @@ actor ScriptedEngine: ChatInference {
     var steps: [Step]
     private var decisions: [String]
     private(set) var decisionInputs = [[Turn]]()
+    private(set) var chatWindows = [(mode: LocalOptions.ChatMode, limit: Int)]()
     private(set) var sessions = 0
 
     init(_ steps: [Step], decisions: [String] = []) {
@@ -25,6 +26,7 @@ actor ScriptedEngine: ChatInference {
             decisionInputs.append(messages)
             return Reply(text: decisions.isEmpty ? "NONE" : decisions.removeFirst())
         }
+        if let mode = options.chatMode { chatWindows.append((mode, options.contextLimit)) }
         guard !steps.isEmpty else { throw SuperGemError("Unexpected generation") }
         let reply = try steps.removeFirst()(messages, tools)
         if !reply.text.isEmpty { onText(reply.text) }
@@ -234,6 +236,44 @@ final class SessionTests: XCTestCase {
         await session.saveForBackground()
     }
 
+    @MainActor func testDecliningSecondCallPreservesOnlyTheFirstResult() async throws {
+        let data = try ChatFixture()
+        defer { data.close() }
+        try await data.withModel()
+        let engine = ScriptedEngine([
+            { _, _ in Reply(text: "", calls: [
+                ToolCall(id: "a", name: "fact_add", arguments: ["text": "Blue"]),
+                ToolCall(id: "b", name: "fact_add", arguments: ["text": "Red"])
+            ]) },
+            { messages, _ in
+                XCTAssertEqual(messages.flatMap(\.calls).map(\.id), ["a"])
+                XCTAssertEqual(messages.compactMap(\.callID), ["a"])
+                return Reply(text: "Blue")
+            }
+        ])
+        let chat = data.session(engine)
+        chat.draft = "Store two facts"
+        chat.send()
+        try await data.wait { chat.approval != nil || !chat.busy }
+        let first = try XCTUnwrap(chat.approval)
+        chat.answer(true)
+        try await data.wait { chat.approval.map { $0.id != first.id } == true || !chat.busy }
+        XCTAssertNotNil(chat.approval)
+        await chat.saveForBackground()
+        let snapshot = data.session(engine)
+        let saved = try XCTUnwrap(snapshot.items.last)
+        XCTAssertEqual(saved.toolTurns.flatMap(\.calls).map(\.id), ["a"])
+        XCTAssertEqual(saved.toolTurns.compactMap(\.callID), ["a"])
+        XCTAssertNil(snapshot.approval)
+        chat.answer(false)
+        try await data.wait { !chat.busy }
+        chat.draft = "What did you store?"
+        chat.send()
+        try await data.wait { !chat.busy }
+        XCTAssertEqual(chat.items.last?.text, "Blue")
+        XCTAssertEqual(data.hub.facts.map(\.text), ["Blue"])
+    }
+
     @MainActor func testApprovalRequiredForFactAndRestoredHistoryNeverExecutes() async throws {
         let data = try ChatFixture()
         defer { data.close() }
@@ -263,5 +303,75 @@ final class SessionTests: XCTestCase {
         let reopened = data.session(engine)
         XCTAssertEqual(reopened.items.last?.text, "Saved")
         XCTAssertEqual(data.hub.facts.count, 1)
+    }
+
+    func testSavedResultsFollowCallOrderAndExcludeAmbiguousIDs() {
+        let first = ToolCall(id: "first", name: "fact_search", arguments: ["query": "one"])
+        let second = ToolCall(id: "second", name: "fact_search", arguments: ["query": "two"])
+        let ambiguous = ToolCall(id: "duplicate", name: "fact_search", arguments: ["query": "unsure"])
+        var answer = ChatItem(user: false, text: "Got two results.")
+        answer.toolTurns = [
+            Turn(role: "assistant", text: "", calls: [first, ambiguous, second, ambiguous]),
+            Turn(role: "tool", text: "two", callID: second.id),
+            Turn(role: "tool", text: "unclear", callID: ambiguous.id),
+            Turn(role: "tool", text: "one", callID: first.id)
+        ]
+        let items = [
+            ChatItem(user: true, text: "Search", context: "Search"),
+            answer,
+            ChatItem(user: true, text: "Follow-up"),
+            ChatItem(user: false)
+        ]
+        let history = ContextMemory().historicalTurns(items, vision: false).map { $0.1 }
+        XCTAssertEqual(history.flatMap(\.calls).map(\.id), [first.id, second.id])
+        XCTAssertEqual(history.filter { $0.role == "tool" }.map(\.text), ["one", "two"])
+    }
+
+    func testRemoteFragmentsAndToolRoundTrip() throws {
+        var stream = RemoteStream()
+        var received = ""
+        for delta: [String: Any] in [
+            ["content": "Проверяю "], ["content": "погоду"],
+            ["tool_calls": [["index": 0, "id": "test-call", "function": ["name": "weather", "arguments": "{\"ci"]]]],
+            ["tool_calls": [["index": 0, "function": ["arguments": "ty\":\"Тула\"}"]]]]
+        ] {
+            let frame = try JSONSerialization.data(withJSONObject: ["choices": [["delta": delta]]])
+            try stream.accept(frame) { received += $0 }
+        }
+        let reply = try stream.reply()
+        XCTAssertEqual(received, "Проверяю погоду")
+        XCTAssertEqual(reply.text, received)
+        let call = try XCTUnwrap(reply.calls.first)
+        XCTAssertEqual(call.arguments["city"] as? String, "Тула")
+        var profile = RemoteProfile()
+        profile.model = "model"
+        profile.reasoning = .high
+        let request = try RemoteEngine.request(profile: profile, key: nil, messages: [
+            Turn(role: "user", text: "Погода", images: [Data([1, 2, 3])]),
+            Turn(role: "assistant", text: reply.text, calls: reply.calls), Turn(role: "tool", text: "5 °C", callID: call.id)
+        ], tools: [])
+        let body = try XCTUnwrap(try JSONSerialization.jsonObject(with: request.httpBody!) as? [String: Any])
+        XCTAssertEqual(body["reasoning_effort"] as? String, "high")
+        let turns = try XCTUnwrap(body["messages"] as? [[String: Any]])
+        XCTAssertEqual(turns.first?["content"] as? String, "Погода")
+        XCTAssertEqual(turns.last?["tool_call_id"] as? String, "test-call")
+        XCTAssertTrue(request.url!.path.hasSuffix("/v1/chat/completions"))
+        XCTAssertNil(request.value(forHTTPHeaderField: "Authorization"))
+    }
+
+    func testRemoteRejectsMalformedArgumentsAndReassignedCallIDs() throws {
+        let start = #"{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"first","function":{"name":"fact_search"}}]}}]}"#
+        let invalidFrames = [
+            #"{"choices":[{"delta":{"tool_calls":{"id":"first"}}}]}"#,
+            #"{"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"arguments":{"query":"name"}}}]}}]}"#,
+            #"{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"second","function":{"arguments":"{}"}}]}}]}"#
+        ]
+        for frame in invalidFrames {
+            var stream = RemoteStream()
+            try stream.accept(Data(start.utf8)) { _ in }
+            XCTAssertThrowsError(try stream.accept(Data(frame.utf8)) { _ in }) {
+                guard case LocalEngineError.invalidToolCall = $0 else { return XCTFail("Unexpected error \($0)") }
+            }
+        }
     }
 }

@@ -4,6 +4,15 @@ import ScreenCaptureKit
 
 enum ScreenScope: String, Codable, Sendable {
     case display, window
+
+    var title: String { self == .display ? "Весь экран" : "Активное окно" }
+}
+
+// The transcript can distinguish a new observation from an ordinary answer
+// without keeping the image, window title, application or display identity.
+struct ScreenCaptureInfo: Codable, Equatable, Sendable {
+    let scope: ScreenScope
+    let capturedAt: Date
 }
 
 struct ScreenCaptureDefaults: Decodable, Sendable {
@@ -54,6 +63,7 @@ enum ScreenSnapshot {
     struct Result {
         let jpeg: Data
         let accessValid: @MainActor () -> Bool
+        var capturedAt = Date()
     }
 
     private enum Target {
@@ -114,10 +124,11 @@ enum ScreenSnapshot {
             configuration.showsCursor = false
             try requireAccess(target)
             let image = try await SCScreenshotManager.captureImage(contentFilter: filter, configuration: configuration)
+            let capturedAt = Date()
             try requireAccess(target)
             let jpeg = try await encode(image, purpose: purpose)
             try requireAccess(target)
-            return Result(jpeg: jpeg, accessValid: { (try? requireAccess(target)) != nil })
+            return Result(jpeg: jpeg, accessValid: { (try? requireAccess(target)) != nil }, capturedAt: capturedAt)
         } catch {
             try requireAccess(target)
             if (error as? SCStreamError)?.code == .userDeclined { throw Skip.unauthorized }
@@ -191,7 +202,14 @@ enum ScreenSnapshot {
     // Both NSScreen.frame and NSEvent.mouseLocation are in AppKit points, including
     // negative origins and mixed Retina scales. Do not silently use the main screen.
     static func displayID(at point: CGPoint, screens: [(CGDirectDisplayID, CGRect)]) -> CGDirectDisplayID? {
-        screens.first { $0.1.contains(point) }?.0
+        if let match = screens.first(where: { $0.1.contains(point) }) { return match.0 }
+        // AppKit can report the pointer exactly on the outer top/right edge.
+        // Prefer normal half-open frames at seams, and never bridge a display gap.
+        let edges = screens.filter { _, frame in
+            !frame.isEmpty && point.x >= frame.minX && point.x <= frame.maxX &&
+                point.y >= frame.minY && point.y <= frame.maxY
+        }
+        return edges.count == 1 ? edges.first?.0 : nil
     }
 
     private static func currentTarget(_ scope: ScreenScope) -> Target? {

@@ -2,12 +2,6 @@ import AppKit
 import Combine
 import SwiftUI
 
-// Each open menu owns its observation, including the companion's context menu.
-@MainActor
-private final class ScreenCommentsMenuItem: NSMenuItem {
-    var statusUpdates: AnyCancellable?
-}
-
 @main
 @MainActor
 enum SuperGemDesktopApplication {
@@ -16,9 +10,19 @@ enum SuperGemDesktopApplication {
         if CommandLine.arguments.dropFirst().elementsEqual(["--validate-defaults"]) {
             _ = VoiceDefaults.shared
             _ = HistoryDefaults.current
+            _ = ContextWindow.initial
+            _ = AssistantRole.standard
+            _ = RecommendedModels.current
+            _ = ChatDefaults.current
             _ = ScreenCommentDefaults.current
             _ = ScreenCaptureDefaults.current
+            _ = CompanionGaze.Settings.current
             _ = GPTLiveScreenInstructions.shared
+            // Exercise the signed companion executable at its actual bundle location.
+            guard (try? GGUFChatTemplate("{% for m in messages %}{{ m.role }}:{{ m.content }}{% endfor %}")) != nil else {
+                FileHandle.standardError.write(Data("Bundled GGUF chat renderer failed validation.\n".utf8))
+                exit(1)
+            }
             return
         }
         let application = NSApplication.shared
@@ -26,40 +30,6 @@ enum SuperGemDesktopApplication {
         application.setActivationPolicy(.accessory)
         application.delegate = controller
         withExtendedLifetime(controller) { application.run() }
-    }
-}
-
-enum QuickPanelLayout {
-    static let width: CGFloat = 394
-    static let top: CGFloat = 9
-    static let bottom: CGFloat = 12
-    static let side: CGFloat = 12
-    static let header: CGFloat = 32
-    static let gap: CGFloat = 6
-    static let initialControls: CGFloat = 41
-
-    static func size(available: CGSize, controls: CGFloat, transcript: CGFloat?) -> CGSize {
-        let body = transcript.map { $0 + gap } ?? 0
-        let height = top + header + gap + controls + bottom + body
-        return CGSize(width: min(available.width - 16, width),
-                      height: min(available.height - 16, 650, height))
-    }
-}
-
-final class QuickPanel: NSPanel {
-    override var canBecomeKey: Bool { true }
-    override var canBecomeMain: Bool { false }
-    var dismiss: (() -> Void)?
-
-    override func cancelOperation(_ sender: Any?) { dismiss?() }
-
-    func position(below button: NSStatusBarButton) {
-        guard let source = button.window, let screen = source.screen ?? NSScreen.main else { return }
-        let anchor = source.convertToScreen(button.convert(button.bounds, to: nil))
-        let visible = screen.visibleFrame.insetBy(dx: 8, dy: 8)
-        let x = min(max(visible.minX, anchor.midX - frame.width / 2), visible.maxX - frame.width)
-        let top = min(visible.maxY, anchor.minY - 5)
-        setFrameTopLeftPoint(NSPoint(x: x.rounded(), y: top.rounded()))
     }
 }
 
@@ -180,14 +150,7 @@ final class ApplicationController: NSObject, NSApplicationDelegate, ObservableOb
             guard event.type == .keyDown else { return event }
             guard let self, event.window?.attachedSheet == nil, !event.isARepeat,
                   event.modifierFlags.intersection(.deviceIndependentFlagsMask) == .command else { return event }
-            switch event.charactersIgnoringModifiers {
-            case ",": self.openSettings(self.preferences)
-            case "n": self.startChat()
-            case "w": self.closeActiveWindow()
-            case "q": NSApp.terminate(nil)
-            default: return event
-            }
-            return nil
+            return self.handleMenuShortcut(event.charactersIgnoringModifiers) ? nil : event
         }
         if !launchedAtLogin && !CommandLine.arguments.contains("--background") { showMain() }
     }
@@ -266,107 +229,6 @@ final class ApplicationController: NSObject, NSApplicationDelegate, ObservableOb
         }
         if panel?.isVisible == true { hidePanel(); return }
         showPanel()
-    }
-
-    func statusMenu() -> NSMenu {
-        let menu = NSMenu()
-        menu.addItem(action("Открыть SuperGem", #selector(showMain), ""))
-        menu.addItem(action("Новый чат", #selector(startChat), "n"))
-        menu.addItem(.separator())
-        let character = action("Показывать персонажа", #selector(setCompanionVisibility(_:)), "")
-        character.state = companion.enabled ? .on : .off
-        menu.addItem(character)
-        addConversationControls(to: menu)
-        menu.addItem(.separator())
-        menu.addItem(action("Настройки…", #selector(showSettings), ","))
-        menu.addItem(action("Завершить SuperGem", #selector(quit), "q"))
-        return menu
-    }
-
-    @objc private func setCompanionVisibility(_ sender: NSMenuItem) {
-        let desired = sender.state != .on
-        if companion.enabled != desired { companion.enabled = desired }
-    }
-
-    @objc private func setCompanionClickThrough(_ sender: NSMenuItem) {
-        guard companion.enabled else { return }
-        companion.clickThrough = sender.state != .on
-    }
-
-    func addLiveControl(to menu: NSMenu) {
-        guard dialogue.enabled else { return }
-        if dialogue.active {
-            menu.addItem(action("Завершить разговор", #selector(endLiveFromMenu), ""))
-        } else if workspace.blocked || (!dialogue.usesGPTLive && workspace.models.checkingModel) {
-            let item = menu.addItem(withTitle: "Начать Live", action: nil, keyEquivalent: "")
-            item.subtitle = "Дождитесь завершения текущей операции"
-        } else {
-            menu.addItem(action("Начать Live", #selector(startLiveFromMenu), ""))
-        }
-    }
-
-    func addConversationControls(to menu: NSMenu) {
-        if companion.enabled {
-            let clicks = action("Пропускать клики", #selector(setCompanionClickThrough(_:)), "")
-            clicks.state = companion.clickThrough ? .on : .off
-            clicks.toolTip = "Чтобы снова перемещать персонажа, снимите галочку в меню SuperGem."
-            menu.addItem(clicks)
-        }
-        addLiveControl(to: menu)
-        if dialogue.enabled && dialogue.usesGPTLive {
-            // Always show the destination before opting in to sending a full display to OpenAI.
-            let live = dialogue.liveScreen
-            let item = action("Просмотр экрана в GPT Live…", #selector(openVoiceSettings), "")
-            item.subtitle = !live.enabled ? "Выключен" : (live.hasAccess ? "По просьбе · OpenAI" : "Нет доступа к экрану")
-            menu.addItem(item)
-            return
-        }
-        let comments = dialogue.screenComments
-        comments.refreshAccess()
-        let item = ScreenCommentsMenuItem(title: "Комментарии к экрану", action: #selector(setScreenComments(_:)), keyEquivalent: "")
-        item.target = self
-        item.state = comments.enabled ? .on : .off
-        item.subtitle = screenCommentSubtitle()
-        item.statusUpdates = comments.objectWillChange
-            .merge(with: dialogue.$stage.dropFirst().map { _ in () })
-            .receive(on: DispatchQueue.main)
-            .sink { [weak self, weak item] in
-                guard let self, let item else { return }
-                let subtitle = self.screenCommentSubtitle()
-                if item.subtitle != subtitle { item.subtitle = subtitle }
-            }
-        menu.addItem(item)
-        if comments.isPaused {
-            menu.addItem(action("Возобновить комментарии", #selector(resumeScreenComments), ""))
-        }
-    }
-
-    private func screenCommentSubtitle() -> String {
-        let comments = dialogue.screenComments
-        let availability = ScreenCommentsAvailability(comments: comments, dialogue: dialogue, companion: companion,
-                                                      models: workspace.models, chat: workspace.chat)
-        if availability.issue == nil, comments.state == .waiting,
-           let last = comments.lastCheck, let next = comments.nextCheck {
-            return last + "  →  " + next.formatted(date: .omitted, time: .standard)
-        }
-        return availability.summary
-    }
-
-    // Apply the action the user saw. The state may change while AppKit tracks a menu.
-    @objc private func setScreenComments(_ sender: NSMenuItem) {
-        dialogue.screenComments.enabled = sender.state != .on
-    }
-
-    @objc private func resumeScreenComments() {
-        if dialogue.screenComments.isPaused { dialogue.screenComments.setPause(0) }
-    }
-
-    @objc private func startLiveFromMenu() {
-        if !dialogue.active && dialogue.enabled { beginConversation(.live) }
-    }
-
-    @objc private func endLiveFromMenu() {
-        if dialogue.active { dialogue.end() }
     }
 
     @objc func toggleDialogue() {
@@ -573,9 +435,6 @@ final class ApplicationController: NSObject, NSApplicationDelegate, ObservableOb
         workspace.focus += 1
     }
 
-    @objc private func showSettings() { openSettings(preferences) }
-    @objc private func openVoiceSettings() { openSettings(.voice) }
-
     func openSettings(_ page: PreferencesPage, source: ModelSource? = nil) {
         hidePanel()
         if let settingsWindow, settingsWindow.attachedSheet != nil {
@@ -637,7 +496,7 @@ final class ApplicationController: NSObject, NSApplicationDelegate, ObservableOb
         Task { await workspace.newChat() }
     }
 
-    @objc private func closeActiveWindow() {
+    @objc func closeActiveWindow() {
         if panel?.isKeyWindow == true { hidePanel() }
         else { NSApp.keyWindow?.performClose(nil) }
     }
@@ -676,36 +535,5 @@ final class ApplicationController: NSObject, NSApplicationDelegate, ObservableOb
             sender.reply(toApplicationShouldTerminate: true)
         }
         return .terminateLater
-    }
-
-    private func action(_ title: String, _ selector: Selector, _ key: String) -> NSMenuItem {
-        let item = NSMenuItem(title: title, action: selector, keyEquivalent: key)
-        item.target = self
-        return item
-    }
-
-    private func makeMenu() -> NSMenu {
-        let bar = NSMenu()
-        let app = NSMenu()
-        app.addItem(action("Настройки…", #selector(showSettings), ","))
-        app.addItem(.separator())
-        app.addItem(action("Завершить SuperGem", #selector(quit), "q"))
-        let file = NSMenu(title: "Файл")
-        file.addItem(action("Новый чат", #selector(startChat), "n"))
-        file.addItem(action("Закрыть окно", #selector(closeActiveWindow), "w"))
-        let edit = NSMenu(title: "Правка")
-        edit.addItem(withTitle: "Отменить", action: Selector(("undo:")), keyEquivalent: "z")
-        edit.addItem(withTitle: "Повторить", action: Selector(("redo:")), keyEquivalent: "Z")
-        edit.addItem(.separator())
-        edit.addItem(withTitle: "Вырезать", action: #selector(NSText.cut(_:)), keyEquivalent: "x")
-        edit.addItem(withTitle: "Скопировать", action: #selector(NSText.copy(_:)), keyEquivalent: "c")
-        edit.addItem(withTitle: "Вставить", action: #selector(NSText.paste(_:)), keyEquivalent: "v")
-        edit.addItem(withTitle: "Выбрать всё", action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
-        for submenu in [app, file, edit] {
-            let item = NSMenuItem()
-            item.submenu = submenu
-            bar.addItem(item)
-        }
-        return bar
     }
 }

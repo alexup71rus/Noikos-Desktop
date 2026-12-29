@@ -12,11 +12,13 @@ final class HistoryMaintenance {
     private var task: Task<Void, Never>?
     private var ticket = 0
     private var running: Trigger?
+    private var waitingForVoiceInput = false
     private var suspendedForVoice: Trigger?
 
     enum Trigger { case opened, answered, observation }
 
     func observe(_ workspace: DesktopWorkspace) {
+        waitingForVoiceInput = false
         interrupt()
         subscriptions.removeAll()
         self.workspace = workspace
@@ -47,13 +49,36 @@ final class HistoryMaintenance {
                 }
             }.store(in: &subscriptions)
         chat.$busy.removeDuplicates().dropFirst().sink { [weak self] busy in
-            if busy { self?.interrupt(prioritizingInput: true) }
-            else { self?.schedule(.answered) }
+            if busy {
+                self?.waitingForVoiceInput = false
+                self?.interrupt(prioritizingInput: true)
+            } else { self?.schedule(.answered) }
         }.store(in: &subscriptions)
-        chat.$settings.map { ($0.contextLimit, $0.autoCompact) }
+        chat.$settings.map { [weak chat] value in
+            (value.effectiveLimit(chat?.capabilities ?? .init()), value.autoCompact, value.thinking)
+        }
             .removeDuplicates(by: ==).dropFirst().sink { [weak self] _ in
                 self?.schedule(.opened)
             }.store(in: &subscriptions)
+        // A renamed role has the same prompt. Sampling settings and edits to
+        // other roles must leave an in-flight prefill or summary undisturbed.
+        chat.roles.$entries.combineLatest(chat.roles.$defaultID, chat.roles.$selection)
+            .map { entries, fallback, selected in
+                entries.first { $0.id == (selected ?? fallback) }?.instructions
+                    ?? entries.first { $0.id == fallback }?.instructions ?? AssistantRole.standard.instructions
+            }
+            .removeDuplicates().dropFirst().sink { [weak self] _ in
+                self?.schedule(.opened)
+            }.store(in: &subscriptions)
+        let sources = chat.hub.$webEnabled.combineLatest(chat.hub.$kiwixEnabled, chat.hub.$factsEnabled, chat.hub.$libraryEnabled)
+        chat.$toolsEnabled.combineLatest(sources, chat.hub.$mcpEnabled)
+            .map { enabled, sources, mcp in enabled ? [sources.0, sources.1, sources.2, sources.3, mcp] : [] }
+            .removeDuplicates().dropFirst().sink { [weak self] _ in
+                self?.schedule(.opened)
+            }.store(in: &subscriptions)
+        chat.adapters.selectionChanged
+            .debounce(for: .milliseconds(300), scheduler: DispatchQueue.main)
+            .sink { [weak self] in self?.schedule(.opened) }.store(in: &subscriptions)
         workspace.$switching.dropFirst().filter { $0 }
             .sink { [weak self] _ in self?.interrupt() }.store(in: &subscriptions)
         workspace.$changingMessage.dropFirst().sink { [weak self] changing in
@@ -66,14 +91,16 @@ final class HistoryMaintenance {
     func commentAdded() { schedule(.observation) }
 
     func voiceBegan() {
-        let prior = running
+        let prior = running ?? suspendedForVoice
         interrupt(prioritizingInput: true)
+        waitingForVoiceInput = true
         suspendedForVoice = prior
     }
 
     func voiceEnded() {
         // A submitted turn already superseded the job via $busy. Empty input
         // or a cancelled recording should not abandon it for the rest of the session.
+        waitingForVoiceInput = false
         if let prior = suspendedForVoice { schedule(prior) }
     }
 
@@ -100,6 +127,12 @@ final class HistoryMaintenance {
     }
 
     private func schedule(_ trigger: Trigger) {
+        // Settings and model-ready notifications can arrive during capture.
+        // Read their latest values once, only if the recording ends without a turn.
+        if waitingForVoiceInput {
+            suspendedForVoice = trigger
+            return
+        }
         interrupt()
         let id = ticket
         running = trigger

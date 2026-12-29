@@ -20,8 +20,6 @@ enum HuggingFace {
 
     private struct Repository: Decodable { let id: String }
     private struct Metadata: Decodable {
-        struct GGUF: Decodable { let architecture: String? }
-        let gguf: GGUF?
         struct Entry: Decodable {
             struct LFS: Decodable {
                 let sha256: String
@@ -61,11 +59,7 @@ enum HuggingFace {
             .appending(queryItems: [.init(name: "blobs", value: "true")])
         let metadata = try await fetch(Metadata.self, from: url, session: session)
         let knownRepository = ModelFile.featured.first { $0.repo.caseInsensitiveCompare(repository) == .orderedSame }
-        if let architecture = metadata.gguf?.architecture, !architecture.isEmpty,
-           architecture != "deepseek2", ModelFamily.localFamily(architecture: architecture) == nil,
-           !(architecture == "llama" && knownRepository?.family == .joyCaption) {
-            throw LocalEngineError.unsupported
-        }
+        // A repository can mix formats. Inspect each actual GGUF before using it.
         let candidates = metadata.siblings.filter { entry in
             let name = entry.rfilename.lowercased()
             return validAssetPath(name) && !name.contains("-of-") && !name.contains("lora")
@@ -82,7 +76,7 @@ enum HuggingFace {
                 return known.isLiteRT ? nil : known
             }
             let title = String((entry.rfilename as NSString).lastPathComponent.dropLast(5))
-            let family = ModelFile.guess(repository + "/" + name)
+            let family = RecommendedModels.current.suggestedFamily(for: repository + "/" + name)
             let projector = knownRepository?.projector ?? searchProjector(projectorEntries, repository: repository, family: family)
             return .init(title: title, repo: repository, file: entry.rfilename, size: lfs.size,
                          sha256: lfs.sha256.lowercased(), family: family, projector: projector)
@@ -93,11 +87,8 @@ enum HuggingFace {
     }
 
     private static func searchProjector(_ entries: [Metadata.Entry], repository: String, family: ModelFamily) -> ModelProjector? {
-        let repo = repository.lowercased()
-        guard (family == .lfm3 && repo.contains("lfm3-vl") || family == .gemma4 || family == .qwen35) else { return nil }
-        // Only choose recognized projector variants from a single-model repository.
-        let preferred = family == .lfm3 ? ["-q8_0.gguf", "-f16.gguf", "-bf16.gguf"] : ["-f16.gguf", "-bf16.gguf"]
-        for suffix in preferred {
+        // A filename hint is only useful when a single matching projector exists.
+        for suffix in RecommendedModels.current.projectorSuffixes(repository: repository, family: family) {
             let matching = entries.filter { $0.rfilename.lowercased().hasSuffix(suffix) }
             guard matching.count == 1, let entry = matching.first, let lfs = entry.lfs else { continue }
             return ModelProjector(file: entry.rfilename, size: lfs.size, sha256: lfs.sha256.lowercased())

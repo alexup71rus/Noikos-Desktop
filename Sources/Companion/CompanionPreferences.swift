@@ -144,12 +144,14 @@ struct CompanionPreferences: View {
                         Text(companion.opacity, format: .percent.precision(.fractionLength(0)))
                             .monospacedDigit().frame(minWidth: 48, alignment: .trailing)
                     }
-                    Toggle("Следить за курсором", isOn: $companion.followsPointer)
+                    Toggle("Следить за курсором вблизи", isOn: $companion.followsPointer)
                         .disabled(companion.sprite != nil)
+                        .help("Персонаж переводит взгляд на курсор, когда вы двигаете им рядом.")
                     if companion.sprite != nil {
                         Text("Доступно для облака и моделей Live2D.").font(.caption).foregroundStyle(.secondary)
                     }
                     Toggle("Движения в покое", isOn: $companion.animateIdle)
+                        .help("У облака и Live2D в покое взгляд плавно перемещается по центру экрана.")
                     Toggle("Поверх полноэкранных приложений", isOn: $companion.showInFullScreen)
                     Toggle("Пропускать клики", isOn: $companion.clickThrough)
                         .accessibilityIdentifier("CompanionClickThrough")

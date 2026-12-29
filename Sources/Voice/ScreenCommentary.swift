@@ -6,16 +6,17 @@ struct ScreenCommentSettings: Codable, Equatable {
     fileprivate static let previousPrompt = ScreenCommentDefaults.current.settings.previousPrompt
     var enabled = ScreenCommentDefaults.current.settings.enabled
     var requestsOnly: Bool?
-    // Older installs have no scope keys. Never widen their background captures.
     var highDetailOnMac: Bool?
+    // Both routes use the same display by default. Keep a narrower area
+    // only when the user has explicitly selected it in preferences.
     private var onDemand: ScreenScope?
     private var scheduled: ScreenScope?
     var requestScope: ScreenScope {
-        get { onDemand ?? ScreenCommentDefaults.current.settings.requestScope }
+        get { onDemand ?? ScreenCommentDefaults.current.settings.scope }
         set { onDemand = newValue }
     }
     var automaticScope: ScreenScope {
-        get { scheduled ?? ScreenCommentDefaults.current.settings.automaticScope }
+        get { scheduled ?? ScreenCommentDefaults.current.settings.scope }
         set { scheduled = newValue }
     }
     var minimum = ScreenCommentDefaults.current.settings.minimumIntervalSeconds
@@ -29,6 +30,13 @@ struct ScreenCommentSettings: Codable, Equatable {
 
     var modeTitle: String {
         requestsOnly == true ? "Только по просьбе" : "По просьбе и автоматически"
+    }
+
+    // Both local paths need the same detail to read a whole display. Keep the
+    // smaller, separately budgeted payload for periodic remote requests.
+    func captureProfile(remote: Bool, automatic: Bool) -> ScreenSnapshot.Purpose {
+        if remote { return automatic ? .automatic : .request }
+        return highDetailOnMac == true ? .request : .localRequest
     }
 
     mutating func normalize() {
@@ -253,7 +261,9 @@ final class ScreenCommentary: ObservableObject {
     }
 
     static func checkingVision(_ models: ModelCatalog) -> Bool {
-        !models.isRemote && (models.checkingModel || (models.scanningFolder && !models.capabilities.vision))
+        // A directory scan alone says nothing about a cleared or external selection.
+        guard !models.selection.isEmpty, models.selection != ModelCatalog.remote else { return false }
+        return models.checkingModel || (models.scanningFolder && !models.capabilities.vision)
     }
 
     private func resumeIfNeeded() {
@@ -310,8 +320,7 @@ final class ScreenCommentary: ObservableObject {
         control.language = dialogue.choice.language
         control.isCurrent = { [weak self] in self?.generation == id && self?.pending == true && self?.requestEligible == true }
         control.scope = settings.requestScope
-        let purpose: ScreenSnapshot.Purpose = workspace.models.isRemote || settings.highDetailOnMac == true
-            ? .request : .localRequest
+        let purpose = settings.captureProfile(remote: workspace.models.isRemote, automatic: false)
         control.imagePurpose = purpose
         control.automatic = settings.requestsOnly != true && companionVisible
         if let pin {
@@ -467,16 +476,19 @@ final class ScreenCommentary: ObservableObject {
         }
         defer { timeout.cancel() }
         do {
-            let frame = try await environment.prepare(settings.automaticScope)(.automatic)
+            let profile = settings.captureProfile(remote: workspace.models.isRemote, automatic: true)
+            let frame = try await environment.prepare(settings.automaticScope)(profile)
             try Task.checkCancellation()
             guard available, workspace.chat === chat, frame.accessValid() else { throw ScreenSnapshot.Skip.interrupted }
             // Every check supplies one fresh image. Only the model judges its relevance.
-            let result = try await chat.describeWindow(frame.jpeg, prompt: settings.effectivePrompt,
-                                                       language: dialogue.choice.language, scope: settings.automaticScope)
+            let result = try await chat.describeScreen(frame.jpeg, prompt: settings.effectivePrompt,
+                                                       language: dialogue.choice.language, scope: settings.automaticScope,
+                                                       imageProfile: profile)
             try Task.checkCancellation()
             guard available, workspace.chat === chat, frame.accessValid() else { throw ScreenSnapshot.Skip.interrupted }
             if let comment = result.comment {
-                guard workspace.appendScreenComment(comment) else { stop(); return }
+                let info = ScreenCaptureInfo(scope: settings.automaticScope, capturedAt: frame.capturedAt)
+                guard workspace.appendScreenComment(comment, capture: info) else { stop(); return }
                 record(result.status)
                 timer = nil
                 state = .waiting

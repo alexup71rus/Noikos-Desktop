@@ -7,11 +7,12 @@ struct ScreenCommentPrompt {
     let turns: [Turn]
 
     init(items: ArraySlice<ChatItem>, jpeg: Data, role: String, prompt: String, language: String,
-         scope: ScreenScope = .window, question: String? = nil) {
+         scope: ScreenScope = ScreenCommentDefaults.current.settings.scope, question: String? = nil,
+         recognizedText: [String] = []) {
         let defaults = ScreenCommentDefaults.current
         let role = String(role.prefix(defaults.settings.promptLimit))
         let area = defaults.context.area(scope)
-        var lines = [String]()
+        var recent = [(question: String, answer: String, automatic: Bool, inspection: Bool)]()
         var exchanges = 0, comments = 0
         var end = items.endIndex
         while end - 2 >= items.startIndex && exchanges < 3 {
@@ -21,38 +22,54 @@ struct ScreenCommentPrompt {
                   answer.problem == nil, !answer.text.isEmpty else { continue }
             if answer.screenComment == true {
                 guard comments < 3 else { continue }
-                lines.append(DefaultResources.render(defaults.history.screenComment,
-                    ["comment": String(answer.text.prefix(360))]))
+                recent.append((defaults.history.marker, String(answer.text.prefix(360)), true, false))
                 comments += 1
                 continue
             }
             guard question.removed != true, !question.text.isEmpty,
                   !answer.activities.contains(where: { $0.name == ScreenCommentControl.activityTitle }) else { continue }
-            let exchange = answer.screenInspection == true ? defaults.history.inspection : defaults.history.exchange
-            lines.append(DefaultResources.render(exchange,
-                ["question": String(question.text.prefix(360)), "answer": String(answer.text.prefix(440))]))
+            recent.append((String(question.text.prefix(360)), String(answer.text.prefix(440)), false,
+                           answer.screenInspection == true))
             exchanges += 1
         }
         privateInstruction = question == nil ? prompt : ""
-        let history = lines.reversed().joined(separator: "\n")
         if let question {
-            let instructions = DefaultResources.render(defaults.look.system.joined(separator: "\n"),
-                ["role": role, "language": language, "scope": area])
-            let input = history.isEmpty ? question : DefaultResources.render(defaults.look.inputWithHistory,
-                ["history": history, "question": question])
-            turns = [Turn(role: "system", text: instructions), Turn(role: "user", text: input, images: [jpeg])]
+            // Give the model an ordinary chat. Earlier text retains its speaker,
+            // and the sole image is attached directly to the new user request.
+            var instructions = DefaultResources.render(defaults.look.system.joined(separator: "\n"),
+                ["role": role, "language": VoiceDefaults.shared.language(language).name])
+            var input = question + "\n\n[" + defaults.look.attachedFrame + "]"
+            if !recognizedText.isEmpty, let data = try? JSONSerialization.data(withJSONObject: recognizedText) {
+                instructions += "\n" + defaults.look.recognizedTextInstruction
+                input += "\n" + defaults.look.recognizedTextLabel + ": " + String(decoding: data, as: UTF8.self)
+            }
+            var dialogue = [Turn(role: "system", text: instructions)]
+            for pair in recent.reversed() {
+                dialogue.append(Turn(role: "user", text: pair.question))
+                dialogue.append(Turn(role: "assistant", text: pair.answer))
+            }
+            dialogue.append(Turn(role: "user", text: input, images: [jpeg]))
+            turns = dialogue
             return
         }
+        let history = recent.reversed().map { pair in
+            if pair.automatic {
+                return DefaultResources.render(defaults.history.screenComment, ["comment": pair.answer])
+            }
+            let template = pair.inspection ? defaults.history.inspection : defaults.history.exchange
+            return DefaultResources.render(template, ["question": pair.question, "answer": pair.answer])
+        }.joined(separator: "\n")
         let automatic = defaults.automatic
-        let task = lines.isEmpty ? automatic.taskWithoutHistory : automatic.taskWithHistory
         let system = DefaultResources.render(automatic.system.joined(separator: "\n"),
-            ["role": role, "task": task, "prompt": prompt, "language": language])
+            ["role": role, "events": automatic.events.map(\.instruction).joined(separator: "\n"),
+             "prompt": prompt, "language": VoiceDefaults.shared.language(language).name])
         let input = DefaultResources.render(history.isEmpty ? automatic.inputWithoutHistory : automatic.inputWithHistory,
                                             ["scope": area, "history": history])
         turns = [Turn(role: "system", text: system), Turn(role: "user", text: input, images: [jpeg])]
     }
 
     private struct Observation: Decodable {
+        let event: String?
         let detail: String?
         let speak: Bool?
         let comment: String?
@@ -79,7 +96,13 @@ struct ScreenCommentPrompt {
         if result.speak == false || result.comment?.localizedCaseInsensitiveContains("[SKIP]") == true {
             return .skipped("Модель решила промолчать")
         }
-        guard let comment = result.comment, let detail = result.detail, detail.contains(where: { $0.isLetter || $0.isNumber })
+        // The model chooses one event in the same pass as the observation. Extra
+        // prose never turns a quiet or unknown event into an interruption.
+        guard let event = ScreenCommentDefaults.current.automatic.events.first(where: { $0.id == result.event })
+        else { return .skipped("Модель не соблюла формат ответа") }
+        guard event.speak else { return .skipped("Модель решила промолчать") }
+        guard let comment = result.comment, let detail = result.detail,
+              detail.contains(where: { $0.isLetter || $0.isNumber })
         else { return .skipped("Модель не соблюла формат ответа") }
         let text = comment.split(whereSeparator: \.isWhitespace).joined(separator: " ")
         guard (1...360).contains(text.count), text.contains(where: \.isLetter), !text.contains("<think>") else {

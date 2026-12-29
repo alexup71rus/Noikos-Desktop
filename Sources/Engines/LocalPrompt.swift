@@ -1,38 +1,5 @@
 import Foundation
 
-enum LocalEngineError: LocalizedError {
-    case load, unsupported, context, promptTooLong, generation, invalidToolCall, emptyReply, missingProjector, invalidProjector, invalidImage
-    case metalUnavailable, invalidToolArguments(String)
-
-    static func unavailableTool(_ name: String, tools: [ToolSpec]) -> Self {
-        // Only echo an identifier, never arbitrary generated text in a system message.
-        let safe = !name.isEmpty && name.utf8.count <= 64 && name.utf8.allSatisfy {
-            (65...90).contains($0) || (97...122).contains($0) || (48...57).contains($0) || $0 == 95 || $0 == 45
-        }
-        let identifier = safe ? " «" + name + "»" : ""
-        let available = tools.map(\.name).joined(separator: ", ")
-        return .invalidToolArguments("Инструмент отсутствует в списке доступных" + identifier + "." +
-                                     (available.isEmpty ? "" : " Доступны " + available + "."))
-    }
-
-    var errorDescription: String? {
-        switch self {
-        case .metalUnavailable: "Metal недоступен. Выберите CPU в меню модели."
-        case .load: "Не удалось загрузить модель. Проверьте файл GGUF и доступную память."
-        case .unsupported: "Архитектура модели не поддерживается локальным движком."
-        case .context: "Не удалось выделить память для локального контекста."
-        case .promptTooLong: "Последнее сообщение и инструкции не помещаются в контекст модели."
-        case .generation: "Локальная модель прервала генерацию из-за ошибки."
-        case .invalidToolCall: "Модель отправила некорректный запрос к инструменту."
-        case .invalidToolArguments(let reason): reason
-        case .emptyReply: "Модель не вернула текст ответа."
-        case .missingProjector: "Для изображения нужен совместимый файл mmproj."
-        case .invalidProjector: "Не удалось открыть vision-проектор. Проверьте, что файл mmproj подходит выбранной модели."
-        case .invalidImage: "Не удалось подготовить изображение для модели."
-        }
-    }
-}
-
 struct LocalPrompt {
     // A forced tool call starts with its own prefix, outside a reasoning block.
     static func shouldThink(requested: Bool, required: Bool, forcedTool: String?) -> Bool {
@@ -55,11 +22,8 @@ struct LocalPrompt {
     }
     var firstStringArgument: String?
     var gigaSystem: String? = nil
-
-    static let gigaMessageSeparatorToken = "<|message_sep|>"
-    static let gigaMessageSeparator = gigaMessageSeparatorToken + "\n\n"
-    private static let gigaRoleSeparator = "<|role_sep|>\n"
-    private static let gigaCallMarker = "<|function_call|>"
+    var embedded: GGUFChatTemplate?
+    var templateStartsInThought = false
 
     var forcedToolPrefix: String? {
         guard let forcedTool, !forcedTool.isEmpty,
@@ -70,9 +34,11 @@ struct LocalPrompt {
             return Self.gigaCallMarker + "{\"name\": \"\(forcedTool)\", \"arguments\": {"
         }
         if family == .lfm { return callMarkers.0 + "[" + forcedTool + "(" }
-        if (family == .lfm3 || family == .qwen35) && !thinking { return xmlToolCallStart(forcedTool) }
+        if (family == .lfm3 || family == .qwen35 || embedded?.toolFormat == .xml) && !thinking {
+            return xmlToolCallStart(forcedTool)
+        }
         if family == .gemma4 && !thinking { return callMarkers.0 + "call:" + forcedTool + "{" }
-        if family == .gemma3 || (family.usesQwen3ChatTemplate && !thinking) {
+        if family == .gemma3 || (family.usesQwen3ChatTemplate && !thinking) || embedded?.toolFormat == .json {
             let opening = callMarkers.0 + "\n{\"name\":\"\(forcedTool)\",\"arguments\":{"
             if family == .gemma3, let firstStringArgument, let key = try? Self.json(firstStringArgument) {
                 return opening + key + ":\""
@@ -96,13 +62,14 @@ struct LocalPrompt {
     }
 
     var startsInsideThought: Bool {
-        thinking && (family == .lfm3 || family.usesQwen3ChatTemplate || family == .qwen35 || (family == .gemma4 && continuesToolTurn))
+        if family == .template { return templateStartsInThought }
+        return thinking && (family == .lfm3 || family.usesQwen3ChatTemplate || family == .qwen35 || (family == .gemma4 && continuesToolTurn))
     }
 
-    static let joyCaptionSystem = "You are a helpful image captioner."
-    static let joyCaptionChatSystem = "You are a helpful assistant. Answer in the user's language unless they ask for another language."
-    static let joyCaptionRequest = "Write a detailed description for this image."
-    static let joyCaptionMultipleImagesRequest = "Describe each image in the order it appears."
+    static let joyCaptionSystem = ChatDefaults.current.caption.system
+    static let joyCaptionChatSystem = ChatDefaults.current.caption.chatSystem
+    static let joyCaptionRequest = ChatDefaults.current.caption.request
+    static let joyCaptionMultipleImagesRequest = ChatDefaults.current.caption.multipleImagesRequest
 
     // Render through the start of the next request. Ending on an assistant
     // instead would keep reasoning on some templates and open a second reply
@@ -119,6 +86,11 @@ struct LocalPrompt {
             return try renderJoyCaption(system: system, conversation: conversation)
         }
         let conversation = Turn.withTimeContext(conversation, preciseForLatest: tools.contains(where: \.needsMessageTimes), keepRequestTimes: true)
+        if family == .template {
+            guard let embedded else { throw LocalEngineError.chatTemplate }
+            return try embedded.render(system: system, conversation: conversation, tools: tools, thinking: thinking)
+                + (forcedToolPrefix ?? "")
+        }
         if family == .gigachat {
             return try renderGiga(system: system, conversation: conversation, tools: tools)
         }
@@ -220,7 +192,7 @@ struct LocalPrompt {
             return "<bos>" + messages.map {
                 "<start_of_turn>\($0.role == "assistant" ? "model" : $0.role)\n\($0.text)<end_of_turn>\n"
             }.joined() + "<start_of_turn>model\n" + (forcedToolPrefix ?? "")
-        case .lfm3, .gemma4, .qwen35, .gigachat, .joyCaption, .auto:
+        case .lfm3, .gemma4, .qwen35, .gigachat, .joyCaption, .template, .auto:
             throw LocalEngineError.unsupported
         }
     }
@@ -271,122 +243,6 @@ struct LocalPrompt {
             }
         }
         return prompt + "<|start_header_id|>assistant<|end_header_id|>\n\n"
-    }
-
-    private func renderGiga(system: [Turn], conversation: [Turn], tools: [ToolSpec]) throws -> String {
-        func message(_ role: String, _ text: String) -> String {
-            role + Self.gigaRoleSeparator + text + Self.gigaMessageSeparator
-        }
-        var prompt = "<s>" + message("developer system", Self.escapeGiga(gigaSystem ?? ""))
-        prompt += message("system", Self.escapeGiga(system.map(\.text).joined(separator: "\n\n")))
-        if !tools.isEmpty {
-            let declarations = try tools.map(Self.gigaToolDefinition).joined(separator: "\n\n")
-            prompt += message("function descriptions", Self.escapeGiga(
-                "namespace functions {\n" + declarations + "\n\n} // namespace functions\n\n"
-            ))
-        }
-        prompt += message("available functions", try Self.json(tools.map(\.name)))
-
-        var history = conversation[...]
-        while let turn = history.popFirst() {
-            let content = Self.escapeGiga(turn.text)
-            switch turn.role {
-            case "user":
-                prompt += message("user", content)
-            case "tool":
-                prompt += message("function result", content)
-            case "assistant":
-                if turn.calls.isEmpty {
-                    prompt += message("assistant", content)
-                    continue
-                }
-                // The native format has only one call per assistant message.
-                // Older turns from another model may contain parallel calls.
-                var results = Array(history.prefix { $0.role == "tool" })
-                history = history.dropFirst(results.count)
-                for (index, call) in turn.calls.enumerated() {
-                    let name = try Self.json(call.name)
-                    let arguments = try Self.json(call.arguments)
-                    let body = Self.gigaCallMarker + "{\"name\": \(name), \"arguments\": \(arguments)}"
-                    prompt += message("assistant", (index == 0 ? content : "") + body)
-                    if let result = results.firstIndex(where: { $0.callID == call.id }) {
-                        prompt += message("function result", Self.escapeGiga(results.remove(at: result).text))
-                    }
-                }
-                for result in results {
-                    prompt += message("function result", Self.escapeGiga(result.text))
-                }
-            default:
-                break
-            }
-        }
-        return prompt + "assistant" + Self.gigaRoleSeparator + (forcedToolPrefix ?? "")
-    }
-
-    private static func escapeGiga(_ text: String) -> String {
-        text.replacingOccurrences(of: "<|", with: "＜|")
-            .replacingOccurrences(of: "<s>", with: "＜s>")
-            .replacingOccurrences(of: "</s>", with: "＜/s>")
-    }
-
-    private static func gigaToolDefinition(_ tool: ToolSpec) throws -> String {
-        let notes = gigaComments(tool.summary, indent: "")
-        let parameters: String
-        if let properties = tool.schema["properties"] as? [String: Any], !properties.isEmpty {
-            parameters = try "_: " + gigaType(tool.schema, indent: "  ")
-        } else {
-            parameters = ""
-        }
-        return notes + "type \(tool.name) = (\(parameters)) => any;"
-    }
-
-    private static func gigaComments(_ description: String, indent: String) -> String {
-        description.split(whereSeparator: \.isNewline).filter { !$0.allSatisfy(\.isWhitespace) }
-            .map { indent + "// " + $0 + "\n" }.joined()
-    }
-
-    private static func gigaType(_ schema: [String: Any], indent: String) throws -> String {
-        switch schema["type"] as? String {
-        case "object":
-            let properties = schema["properties"] as? [String: [String: Any]] ?? [:]
-            let required = Set(schema["required"] as? [String] ?? [])
-            var result = "{\n"
-            for name in properties.keys.sorted() {
-                guard let rule = properties[name] else { continue }
-                result += gigaComments(rule["description"] as? String ?? "", indent: indent)
-                for key in ["format", "maxItems", "maximum", "minItems", "minimum", "pattern"] {
-                    if let value = rule[key] { result += try indent + "// \(key): " + json(value) + "\n" }
-                }
-                let plainName = name.range(of: #"^[a-zA-Z_$][a-zA-Z0-9_$]*$"#, options: .regularExpression) != nil
-                let key = try plainName ? name : json(name)
-                let type = try gigaType(rule, indent: indent + "  ")
-                result += indent + key + (required.contains(name) ? "" : "?") + ": " + type + ","
-                if let value = rule["default"] ?? rule["defalut_value"] {
-                    result += try " // default: " + json(value)
-                }
-                result += "\n"
-            }
-            if let additional = schema["additionalProperties"] as? [String: Any] {
-                result += try indent + "[key: string]: " + gigaType(additional, indent: indent + "  ") + "\n"
-            } else if schema["additionalProperties"] as? Bool == true {
-                result += indent + "[key: string]: any\n"
-            }
-            return result + indent.dropLast(2) + "}"
-        case "string", "number", "integer":
-            if let values = schema["enum"] as? [Any], !values.isEmpty {
-                return try values.map(json).joined(separator: " | ")
-            }
-            if schema["type"] as? String != "string" { return "number" }
-            return ["date-time", "date"].contains(schema["format"] as? String ?? "") ? "Date" : "string"
-        case "boolean":
-            return "boolean"
-        case "array":
-            guard let items = schema["items"] as? [String: Any] else { return "Array<any>" }
-            let type = try gigaType(items, indent: indent)
-            return type.contains(" | ") ? "(\(type))[]" : type + "[]"
-        default:
-            return "any"
-        }
     }
 
     private func renderLFM3(system: String, conversation: [Turn], tools: [ToolSpec]) throws -> String {

@@ -150,8 +150,8 @@ final class DesktopWorkspace: ObservableObject {
     }
 
     @discardableResult
-    func appendScreenComment(_ text: String) -> Bool {
-        guard !blocked, chat.appendScreenComment(text) else { return false }
+    func appendScreenComment(_ text: String, capture: ScreenCaptureInfo? = nil) -> Bool {
+        guard !blocked, chat.appendScreenComment(text, capture: capture) else { return false }
         indexCurrentConversation()
         historyMaintenance.commentAdded()
         return true
@@ -213,10 +213,12 @@ final class DesktopWorkspace: ObservableObject {
         let old = tab
         do { try await old.chat.pauseHistory(discarding: false) }
         catch { message = error.localizedDescription; return }
-        if !old.chat.draft.isEmpty || !old.chat.attachments.isEmpty {
+        let hasDraft = !old.chat.draft.isEmpty || !old.chat.attachments.isEmpty
+        let hasToolSelection = old.chat.selectedSkill != nil || old.chat.selectedGroup != nil
+        if hasDraft || (!old.chat.items.isEmpty && hasToolSelection) {
             drafts[old.id] = Draft(text: old.chat.draft, attachments: old.chat.attachments,
                                    skill: old.chat.selectedSkill, group: old.chat.selectedGroup)
-            if !conversations.contains(where: { $0.id == old.id }) {
+            if hasDraft && !conversations.contains(where: { $0.id == old.id }) {
                 let text = old.chat.draft.split(whereSeparator: \.isWhitespace).joined(separator: " ")
                 let preview = text.isEmpty ? old.chat.attachments.first?.name ?? "" : String(text.prefix(60))
                 let title = preview.isEmpty ? "Черновик" : "Черновик · " + preview
@@ -240,8 +242,12 @@ final class DesktopWorkspace: ObservableObject {
         if let draft = drafts.removeValue(forKey: id) {
             session.draft = draft.text
             session.attachments = draft.attachments
-            if let skill = draft.skill, session.isSkillAvailable(skill) { session.selectedSkill = skill }
-            session.selectedGroup = draft.group
+            if session.toolsEnabled {
+                if let skill = draft.skill, session.isSkillAvailable(skill) { session.selectedSkill = skill }
+                if let group = draft.group, session.availableTools.contains(where: group.includes) {
+                    session.selectedGroup = group
+                }
+            }
         }
         tab = Tab(id: id, chat: session)
         observeChat()

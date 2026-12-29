@@ -198,7 +198,7 @@ struct ScreenCommentsPreferences: View {
                     scope("Автоматически", \.automaticScope)
                         .accessibilityIdentifier("ScreenAutomaticScope")
                 }
-                Text("«Весь экран» включает все окна на дисплее с указателем мыши. «Активное окно» работает в других приложениях.")
+                Text("«Весь экран» снимает дисплей под указателем, включая уведомления. Сам указатель скрыт. «Активное окно» показывает одно окно другого приложения, даже его перекрытые части.")
                     .font(.callout).foregroundStyle(.secondary)
             }
 
@@ -230,7 +230,7 @@ struct ScreenCommentsPreferences: View {
         HStack(spacing: 10) {
             Text(title).frame(width: 108, alignment: .leading).accessibilityHidden(true)
             ChoiceBar(title: "Область снимка. \(title)", choices: [.display, .window], selection: binding(path), compact: true) { scope in
-                Text(scope == .display ? "Весь экран" : "Активное окно")
+                Text(scope.title)
             }
         }
     }
@@ -244,7 +244,7 @@ struct ScreenCommentsPreferences: View {
                 if !models.isRemote, chat.capabilities.vision {
                     Spacer()
                     let profiles = ScreenCaptureDefaults.current
-                    Picker("Детализация по просьбе", selection: Binding(
+                    Picker("Детализация снимков", selection: Binding(
                         get: { comments.settings.highDetailOnMac == true },
                         set: { value in comments.update { $0.highDetailOnMac = value } }
                     )) {
@@ -252,7 +252,7 @@ struct ScreenCommentsPreferences: View {
                         Text(verbatim: "Мелкий текст · \(profiles.request.maximumPixelSize) пкс").tag(true)
                     }
                     .labelsHidden().fixedSize()
-                    .help("Длинная сторона снимка по просьбе. Чем выше разрешение, тем дольше модель читает экран.")
+                    .help("Длинная сторона снимка для обоих режимов. Чем выше разрешение, тем дольше модель читает экран.")
                     .accessibilityIdentifier("LocalScreenDetail")
                 }
             }

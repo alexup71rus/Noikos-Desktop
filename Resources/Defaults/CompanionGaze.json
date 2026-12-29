@@ -1,0 +1,11 @@
+{
+  "targetHeightsFromTop": [0.4, 0.6, 0.8],
+  "stationaryAfter": 2.0,
+  "minimumPause": 2.5,
+  "maximumPause": 5.5,
+  "transitionDuration": 0.55,
+  "nearbyMargin": 0.5,
+  "minimumMargin": 48,
+  "maximumMargin": 110,
+  "exitPadding": 16
+}

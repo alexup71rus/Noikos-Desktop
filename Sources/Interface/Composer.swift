@@ -25,6 +25,7 @@ struct Composer: View {
     @State private var height: CGFloat = 23
     @State private var adding = false
     @State private var picking = false
+    @State private var contextChange: ContextChangeConfirmation?
 
     private var canSend: Bool {
         !workspace.blocked && !models.checkingModel &&
@@ -63,6 +64,7 @@ struct Composer: View {
             case .failure(let error): workspace.message = error.localizedDescription
             }
         }
+        .confirmContextChange($contextChange)
     }
 
     @ViewBuilder private var regularControls: some View {
@@ -122,7 +124,7 @@ struct Composer: View {
                     }
                     .buttonStyle(.plain).foregroundStyle(.secondary)
                     .disabled(workspace.blocked)
-                    .help("Включить навыки и инструменты")
+                    .help(chat.toolChangeAdvice ?? "Включить навыки и инструменты")
                     .accessibilityLabel("Включить инструменты")
                 }
                 thinkingControl
@@ -225,7 +227,7 @@ struct Composer: View {
                 }
             }
             if quick {
-                RoleMenu(roles: workspace.roles, compact: true)
+                RoleMenu(roles: workspace.roles, select: { chat.selectRole($0, confirmIn: $contextChange) }, compact: true)
             }
             Button { app.openSettings(.voice) } label: { Label("Настройки голоса…", systemImage: "waveform") }
             if chat.modelSupportsTools && chat.toolsEnabled {
@@ -253,6 +255,7 @@ struct Composer: View {
             if chat.modelSupportsTools {
                 Divider()
                 Toggle("Инструменты", isOn: $chat.toolsEnabled)
+                if let advice = chat.toolChangeAdvice { Text(advice) }
                 Button("Настроить инструменты…") { app.openSettings(.tools) }
             }
         } label: {

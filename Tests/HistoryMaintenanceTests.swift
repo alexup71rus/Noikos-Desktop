@@ -150,6 +150,60 @@ final class HistoryMaintenanceTests: XCTestCase {
         XCTAssertEqual(trace.fills.count, 3)
     }
 
+    func testRoleAndMenuChangesReplaceOldPrefillButSamplingDoesNot() async throws {
+        let data = try ChatFixture()
+        defer { data.close() }
+        try await data.withModel()
+        _ = try await seed(data)
+        let trace = HistoryEngine.Trace()
+        trace.pauseFill = true
+        let workspace = data.workspace(HistoryEngine(trace))
+        defer { workspace.modelMemory.stop() }
+        try await data.wait { trace.fills.count == 1 }
+        workspace.chat.settings.temperature = 0.3
+        var renamed = workspace.chat.roles.current
+        renamed.name = "Другое название"
+        try workspace.chat.roles.save(renamed)
+        await Task.yield()
+        XCTAssertEqual(trace.fills.count, 1)
+        XCTAssertEqual(trace.cancelled, 0)
+        workspace.chat.roles.select(AssistantRole.assistant.id)
+        try await data.wait { trace.fills.count == 2 && trace.cancelled == 1 }
+        XCTAssertTrue(trace.fills[1].first?.text.contains(AssistantRole.assistant.instructions) == true)
+        trace.pauseFill = false
+        workspace.chat.toolsEnabled = false
+        try await data.wait { trace.fills.count == 3 && trace.cancelled == 2 }
+        XCTAssertEqual(trace.menus[2], [])
+        XCTAssertEqual(trace.loads, 1)
+        XCTAssertTrue(trace.replies.isEmpty)
+    }
+
+    func testPreferenceChangesDuringVoiceCaptureWaitUntilRecordingEnds() async throws {
+        let data = try ChatFixture()
+        defer { data.close() }
+        try await data.withModel()
+        _ = try await seed(data)
+        let trace = HistoryEngine.Trace()
+        trace.pauseFill = true
+        let workspace = data.workspace(HistoryEngine(trace))
+        defer { workspace.modelMemory.stop() }
+        try await data.wait { trace.fills.count == 1 }
+        let history = workspace.historyMaintenance
+        history.voiceBegan()
+        try await data.wait { trace.cancelled == 1 }
+        trace.pauseFill = false
+        workspace.chat.roles.select(AssistantRole.assistant.id)
+        workspace.chat.toolsEnabled = false
+        await history.waitBeforeAutomaticCapture()
+        XCTAssertEqual(trace.fills.count, 1)
+        history.voiceEnded()
+        await history.waitBeforeAutomaticCapture()
+        XCTAssertEqual(trace.fills.count, 2)
+        XCTAssertTrue(trace.fills.last?.first?.text.contains(AssistantRole.assistant.instructions) == true)
+        XCTAssertEqual(trace.menus.last, [])
+        XCTAssertTrue(trace.replies.isEmpty)
+    }
+
     func testThresholdIsInclusiveAndCompletedRecapIsSavedBeforeAnotherQuestion() async throws {
         let data = try ChatFixture()
         defer { data.close() }
@@ -333,7 +387,7 @@ final class HistoryMaintenanceTests: XCTestCase {
     func testHistoryRenderingIsARealPrefixForEveryLocalTemplate() throws {
         let turns = [Turn(role: "user", text: "Назови число", sentAt: Date(timeIntervalSince1970: 1_700_000_000)),
                      Turn(role: "assistant", text: "Пять", reasoning: "Черновик")]
-        for family in ModelFamily.allCases where family != .auto {
+        for family in ModelFamily.allCases where family != .auto && family != .template {
             let template = LocalPrompt(family: family, thinking: false, lfmThinking: false)
             let prefix = try template.historyPrefix(system: [], conversation: turns, tools: [])
             let next = try template.render(system: [], conversation: turns + [Turn(role: "user", text: "Следующий вопрос")], tools: [])

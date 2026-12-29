@@ -1,0 +1,229 @@
+import Combine
+import XCTest
+@testable import SuperGemDesktop
+
+@MainActor
+final class KiwixTransferTests: XCTestCase {
+    func testReopeningThroughDirectoryAliasKeepsCurrentFileAndCleansOnlyAbandonedTransfers() async throws {
+        let fixture = try Fixture()
+        defer { fixture.close() }
+        let parent = fixture.directory.appending(path: "real", directoryHint: .isDirectory)
+        let directory = parent.appending(path: "archives", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let alias = fixture.directory.appending(path: "linked", directoryHint: .isDirectory)
+        try FileManager.default.createSymbolicLink(at: alias, withDestinationURL: parent)
+        let data = try Self.syntheticZIM()
+        let temp = directory.appending(path: "kept.part")
+        try data.write(to: temp)
+        let handle = try FileHandle(forReadingFrom: temp)
+        defer { try? handle.close() }
+        let archive = fixture.transfer(phase: "verifying").download
+        let transfer = PendingTransfer(download: KiwixDownload(
+            book: archive.book, size: Int64(data.count), digest: try handle.sha256FromStart(), mirrors: archive.mirrors
+        ), phase: "verifying")
+        let abandoned = directory.appending(path: UUID().uuidString + ".part")
+        let unrelated = directory.appending(path: UUID().uuidString + ".part", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: unrelated, withIntermediateDirectories: false)
+        try data.write(to: abandoned)
+        try data.write(to: directory.appending(path: transfer.id.uuidString + ".part"))
+        try fixture.persist(transfer)
+        let store = KiwixStore(directory: alias.appending(path: "archives", directoryHint: .isDirectory), defaults: fixture.defaults)
+        try await waitForIdle(store)
+        XCTAssertEqual(store.archives.map(\.id), [transfer.id])
+        XCTAssertNil(store.error)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: abandoned.path))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: unrelated.path))
+        XCTAssertEqual(try Data(contentsOf: temp), data)
+        XCTAssertNil(fixture.defaults.data(forKey: "kiwix.transfer"))
+    }
+
+    func testCorruptStagedDownloadTriesNextMirror() async throws {
+        let fixture = try Fixture()
+        defer { fixture.close() }
+        let transfer = fixture.transfer(phase: "verifying", mirrorCount: 2)
+        let staged = fixture.directory.appending(path: transfer.id.uuidString + ".part")
+        try Data("bad".utf8).write(to: staged)
+        try fixture.persist(transfer)
+
+        let store = fixture.open()
+        var stagedFileExistedAtRetry: Bool?
+        let observation = store.$status.sink { status in
+            if status == "Другое зеркало" {
+                stagedFileExistedAtRetry = FileManager.default.fileExists(atPath: staged.path)
+            }
+        }
+        defer { observation.cancel() }
+        try await waitForIdle(store)
+
+        XCTAssertEqual(stagedFileExistedAtRetry, false)
+        XCTAssertNotNil(store.error)
+        XCTAssertTrue(store.archives.isEmpty)
+        XCTAssertNil(fixture.defaults.data(forKey: "kiwix.transfer"))
+    }
+
+    func testPausedTransferIgnoresLateCallbackAndCanBeCancelled() throws {
+        let fixture = try Fixture()
+        defer { fixture.close() }
+        let transfer = fixture.transfer(phase: "paused")
+        try fixture.persist(transfer)
+        let store = fixture.open()
+        let session = URLSession(configuration: .ephemeral)
+        defer { session.invalidateAndCancel() }
+        let stale = session.downloadTask(with: try XCTUnwrap(transfer.download.mirrors.first))
+        stale.taskDescription = transfer.id.uuidString
+        let failure = NSError(domain: NSURLErrorDomain, code: NSURLErrorCancelled, userInfo: [
+            NSURLSessionDownloadTaskResumeData: Data("stale token".utf8)
+        ])
+
+        store.urlSession(session, task: stale, didCompleteWithError: failure)
+
+        XCTAssertTrue(store.canContinue)
+        XCTAssertFalse(store.canResume)
+        store.cancel(ifCurrent: transfer.id)
+        XCTAssertFalse(store.busy)
+        XCTAssertNil(fixture.defaults.data(forKey: "kiwix.transfer"))
+        XCTAssertTrue(store.archives.isEmpty)
+    }
+
+    func testImportedTitleOnlyArchiveCanBeSearchedAfterReenablingAndReopening() async throws {
+        let fixture = try Fixture()
+        defer { fixture.close() }
+        let source = fixture.directory.appending(path: "Synthetic.zim")
+        let original = try Self.syntheticZIM()
+        try original.write(to: source)
+
+        let store = fixture.open()
+        store.importArchive(source)
+        try await waitForIdle(store)
+        XCTAssertNil(store.error)
+        let archive = try XCTUnwrap(store.archives.first)
+        XCTAssertEqual(archive.title, "Synthetic Kiwix archive")
+        XCTAssertFalse(archive.indexed)
+        XCTAssertEqual(try Data(contentsOf: source), original)
+        let firstResult = try await store.search("zsig")
+        XCTAssertEqual(firstResult.results.map(\.title), ["ZSIG"])
+
+        store.setEnabled(false, for: archive.id)
+        let reopened = fixture.open()
+        XCTAssertEqual(reopened.enabledCount, 0)
+        do {
+            _ = try await reopened.search("zsig")
+            XCTFail("A disabled archive was searched")
+        } catch {
+            XCTAssertEqual(error.localizedDescription, "Включите справочник в разделе Kiwix.")
+        }
+
+        reopened.setEnabled(true, for: archive.id)
+        let result = try await fixture.open().search("zsig")
+        XCTAssertEqual(result.results.map(\.archive), ["Synthetic Kiwix archive"])
+        XCTAssertTrue(try XCTUnwrap(result.results.first).text.contains("Zircon Signal is a fictional experiment"))
+    }
+
+    func testAddingArchiveToAnOpenChatEnablesOfflineVoiceSearchAndRemovingItClearsSelection() async throws {
+        let fixture = try ChatFixture()
+        defer { fixture.close() }
+        try await fixture.withModel()
+        let archive = fixture.hub.kiwix
+        let chat = fixture.session(ScriptedEngine([
+            { _, tools in
+                XCTAssertEqual(tools.map(\.name), ["kiwix_search"])
+                return Reply(text: "", calls: [.init(name: "kiwix_search", arguments: ["query": "zsig"])])
+            },
+            { messages, _ in
+                let evidence = try XCTUnwrap(messages.last { $0.role == "tool" })
+                XCTAssertTrue(evidence.text.contains("Zircon Signal is a fictional experiment"))
+                return Reply(text: "Zircon Signal.")
+            }
+        ]))
+        defer { chat.stop() }
+        XCTAssertFalse(chat.availableTools.contains(where: ToolGroup.kiwix.includes))
+        let source = fixture.root.appending(path: "Example.zim")
+        try Self.syntheticZIM().write(to: source)
+        archive.importArchive(source)
+        try await waitForIdle(archive)
+        let item = try XCTUnwrap(archive.archives.first)
+        XCTAssertTrue(chat.availableTools.contains(where: ToolGroup.kiwix.includes))
+        chat.send(spokenText: "Что такое ZSIG?", fastVoice: true, voiceSources: VoiceSources())
+        try await fixture.wait { !chat.busy || chat.approval != nil }
+        XCTAssertNil(chat.approval)
+        XCTAssertEqual(chat.items.last?.text, "Zircon Signal.")
+        XCTAssertEqual(chat.items.last?.references.first?.title, "ZSIG")
+        chat.selectedGroup = .kiwix
+        archive.remove(item)
+        try await fixture.wait { chat.selectedGroup == nil }
+        XCTAssertFalse(chat.availableTools.contains(where: ToolGroup.kiwix.includes))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: source.path))
+    }
+
+    private func waitForIdle(_ store: KiwixStore) async throws {
+        let deadline = ContinuousClock.now.advanced(by: .seconds(6))
+        while store.busy {
+            guard ContinuousClock.now < deadline else { throw SuperGemError("Kiwix transfer timed out (\(store.status))") }
+            try await Task.sleep(for: .milliseconds(20))
+        }
+    }
+
+    private struct PendingTransfer: Encodable {
+        let id = UUID()
+        let download: KiwixDownload
+        let mirror = 0
+        let phase: String
+    }
+
+    @MainActor
+    private struct Fixture {
+        let suite = "KiwixTransferTests." + UUID().uuidString
+        let directory: URL
+        let defaults: UserDefaults
+
+        init() throws {
+            defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+            directory = FileManager.default.temporaryDirectory.appending(path: suite, directoryHint: .isDirectory)
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
+        }
+
+        func open() -> KiwixStore { KiwixStore(directory: directory, defaults: defaults) }
+
+        func transfer(phase: String, mirrorCount: Int = 1) -> PendingTransfer {
+            // The nonexistent file URLs keep fallback attempts local.
+            let mirrors = (0..<mirrorCount).map { directory.appending(path: "mirror-\($0).zim") }
+            let book = KiwixBook(title: "Synthetic", summary: "", name: "synthetic", flavour: "", language: "eng",
+                                 category: "", date: "2026-01", indexed: false, size: 3,
+                                 metalink: directory.appending(path: "synthetic.zim.meta4"))
+            let download = KiwixDownload(book: book, size: 3, digest: String(repeating: "0", count: 64), mirrors: mirrors)
+            return PendingTransfer(download: download, phase: phase)
+        }
+
+        func persist(_ transfer: PendingTransfer) throws {
+            defaults.set(try JSONEncoder().encode(transfer), forKey: "kiwix.transfer")
+        }
+
+        func close() {
+            defaults.removePersistentDomain(forName: suite)
+            try? FileManager.default.removeItem(at: directory)
+        }
+    }
+
+    private static func syntheticZIM() throws -> Data {
+        let packed = try XCTUnwrap(Data(base64Encoded: packedZIM, options: .ignoreUnknownCharacters))
+        return try (packed as NSData).decompressed(using: .zlib) as Data
+    }
+
+    // libzim Creator with configIndexing(false, "eng"), Title metadata and one
+    // FRONT_ARTICLE named ZSIG (text/plain), then compressed with NSData .zlib.
+    private static let packedZIM = """
+    7dy/axRBFAfwN3eXHySXH4ZAsJq18BcSL2ehkh9YpAhBg4EIhoC642bubnRv9tydSy5BSJqIllql
+    sRDBysLKOv4BSsqAIEkvaKNd0NnNxkTQCIKo8P3A29l5b97ebXVb7M3M+ESumbK0ce+sc+xt68Ou
+    F+H1/Orh+SYiytjofUCJL6nhdD5J3+cvpXlRq/nKE0YFuhB4Rpr+yIRSVE81RE0J/fP6oqr6KjJK
+    l8nIhinUfKH0vtMhryLCSJqRuin1nycAAAD4fazbHo7buGlD25ha0KYijfKci2peNRwRehU1J2dU
+    6AXamVJlLXxHRY5wSsqLf8btVDZqMlRVqY1TCkInKJV8paUTybj59N5v+EiR5e1H5JeJum10dUwn
+    DwXOmC+iKKfvuqPq49L40uorc+1GVFhhjPI5ambxc4h9GGG5nmaWTb51lnI99pCJq7m9zM6RUda2
+    ZH9wswAAAAAAAAAAAAAAAAAAAPAnMOJ9vI+O8m3+nr/jb/hz/oQ/4iu8zm/xq3ycD//qCgAAAAAA
+    AAAAAAAAAAAAAP8xty23GKkyY1Qk5rY3zeybdbcN1IJIaK8ShGmqNUObtqtIWbejiTYYsRbhhYFe
+    qLptdk7EcjNT42NuPkvrbK9m29bTCm+ntTnh12VUFTWjjC8HB4aMCMvSTApTGSy6HW205gtdrouy
+    lLrstjfT2m2lZ5PFbqedzQojSnXfjxvc5DYY8U2+SV18m3844G4BAAAAAAAAAAAAAAAAAADgH+G2
+    Z4iNFnbfLUhyjPg6X6dDyf//tw7uBwAAAAAAAAAAAAAAAAAAgL/BbW2JtyUgYhm3s2NvUwKbYO7O
+    kgzR6O5yZiN9O4DiPQfi4sRu0Z7TaFDXRtr27L5C7Eq8xUBygendC8Xhq8goXS4kOxBcDmdlKGcL
+    c8Wk5dvCWLKg0BA1JTTR8v2d7ON0fJmOr9PxczpS684QpOPJwgXx9M7WuTMrz3pPHPkkvwI=
+    """
+}

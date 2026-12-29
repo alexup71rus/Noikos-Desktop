@@ -3,6 +3,11 @@ import Foundation
 
 struct VoiceDefaults {
     struct Settings: Decodable {
+        struct Dialogue: Decodable {
+            let enabled, fastReplies, duckBackground, gptLive: Bool
+            let recognizer: VoiceRecognizer
+        }
+        let dialogue: Dialogue
         struct Timing: Decodable { let lookup, thinking, followUp, speechLimit: Double }
         struct Event: Decodable { let id: VoiceCue; let title: String }
         struct Live: Decodable {

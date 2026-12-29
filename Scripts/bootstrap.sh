@@ -29,6 +29,8 @@ for file in Core/{AdapterImport,ChatReplay} Engines/{CloudDiscovery,OpenAIRespon
             Skills/{SkillRuntime,SkillTools,SkillDraft,SkillSchema,NativeSkillTools,QuizDeck,WeatherSkillTool,CurrencySkillTool}; do
     cp -p "Vendor/SuperGem/$file.swift" Sources/Shared/
 done
+# Keep the stream parser aligned with the phone until the next shared-source pin.
+/usr/bin/patch -s -f Sources/Shared/RemoteEngine.swift < Scripts/RemoteStream.patch
 cp -p Vendor/SuperGem/Kiwix/ZIMBridge.h Bridge/include/
 cp -p Vendor/SuperGem/Kiwix/ZIMBridge.mm Bridge/Generated/
 

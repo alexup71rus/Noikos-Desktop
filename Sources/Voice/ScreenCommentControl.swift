@@ -9,7 +9,7 @@ struct ScreenCommentControl {
     var inspectionInterrupted: () -> Void = {}
     var isCurrent: @MainActor () -> Bool = { true }
     var automatic = true
-    var scope = ScreenCommentDefaults.current.settings.requestScope
+    var scope = ScreenCommentDefaults.current.settings.scope
     var imagePurpose = ScreenSnapshot.Purpose.request
     var language = VoiceDefaults.shared.primary.code
 
@@ -39,7 +39,7 @@ struct ScreenCommentControl {
 
     func pausePrompt(question: String, history: ArraySlice<ChatItem>, contextLimit: Int = decisionLimit) -> [Turn]? {
         let defaults = ScreenCommentDefaults.current.classifier
-        let system = defaults.system.joined(separator: "\n")
+        let system = defaults.instructions
         let state = isPaused ? defaults.pausedState : defaults.activeState
         // UTF-8 bytes conservatively bound ordinary text for byte-fallback tokenizers.
         // Leave headroom for the chat template, then let the local tokenizer enforce the limit.
@@ -60,10 +60,23 @@ struct ScreenCommentControl {
         let defaults = ScreenCommentDefaults.current.classifier
         let recent = history.suffix(6)
         var dialogue = [[String: String]]()
+        let lastControl = recent.lastIndex { !$0.user && $0.screenPauseMinutes != nil && $0.removed != true }
         for index in stride(from: recent.startIndex, to: recent.endIndex - 1, by: 2) {
             let user = recent[index], assistant = recent[index + 1]
             guard user.user, !assistant.user, assistant.removed != true, assistant.interruption == nil,
                   assistant.problem == nil, !assistant.failedToolResponse, !assistant.text.isEmpty else { continue }
+            // Supply only the confirmed state change, never the old voice command
+            // or text derived from a screen. A follow-up can change the duration.
+            if let minutes = assistant.screenPauseMinutes, user.removed != true {
+                if index + 1 == lastControl {
+                    dialogue.append(["событие": defaults.controlEvent(minutes: minutes)])
+                }
+                continue
+            }
+            if assistant.screenInspection == true, user.removed != true {
+                dialogue.append(["событие": defaults.inspectionEvent])
+                continue
+            }
             if assistant.screenComment == true {
                 dialogue.append(["событие": defaults.screenCommentEvent])
                 continue
@@ -83,9 +96,21 @@ struct ScreenCommentControl {
         return DefaultResources.render(defaults.inputWithHistory, ["history": excerpts, "question": question])
     }
 
-    nonisolated static func verificationPrompt(_ question: String) -> [Turn] {
-        [Turn(role: "system", text: ScreenCommentDefaults.current.look.standaloneVerification),
-         Turn(role: "user", text: question)]
+    // A false positive in the model must not turn a capability question,
+    // a prohibition or a quoted command into authorization. This can only veto.
+    nonisolated static func excludesCapture(_ utterance: String) -> Bool {
+        let text = utterance.trimmingCharacters(in: .whitespacesAndNewlines)
+        return text.isEmpty || ScreenCommentDefaults.current.look.neverCapture.contains {
+            text.range(of: $0, options: .regularExpression) != nil
+        }
+    }
+
+    nonisolated static func verificationPrompt(_ question: String, followUp: Bool = false,
+                                               includeControls: Bool = false) -> [Turn] {
+        let defaults = ScreenCommentDefaults.current
+        let base = followUp ? defaults.look.followUp : defaults.look.standaloneVerification
+        let policy = base + (includeControls ? "\n" + defaults.classifier.controlInstructions : "")
+        return [Turn(role: "system", text: policy), Turn(role: "user", text: question)]
     }
 
     nonisolated static func requestsLook(_ output: String) -> Bool {
@@ -97,7 +122,7 @@ struct ScreenCommentControl {
         if label == "RESUME" { return 0 }
         if label == "PAUSE" { return ScreenCommentDefaults.current.classifier.defaultPauseMinutes }
         guard label.hasPrefix("PAUSE "), let minutes = Int(label.dropFirst(6)),
-              (1...1440).contains(minutes), label == "PAUSE \(minutes)" else { return nil }
+              ScreenCommentDefaults.Classifier.durationRange.contains(minutes), label == "PAUSE \(minutes)" else { return nil }
         return minutes
     }
 

@@ -45,6 +45,7 @@ struct ToolsPreferences: View {
                 Toggle("Использовать инструменты и навыки", isOn: $chat.toolsEnabled)
             } footer: {
                 Text("Модель видит только включённые источники. Запуск программ и команд из чата недоступен.")
+                if let advice = chat.toolChangeAdvice { Text(advice) }
             }
             Section {
                 Toggle("Память", isOn: $hub.factsEnabled)

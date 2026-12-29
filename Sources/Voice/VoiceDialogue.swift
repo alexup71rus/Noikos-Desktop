@@ -11,13 +11,6 @@ protocol DialogueInput: AnyObject {
 }
 extension TinyASRInput: DialogueInput {}
 
-enum VoiceRecognizer: String, CaseIterable {
-    case tinyASR = "TinyASR"
-    case system = "macOS"
-
-    var symbol: String { self == .system ? "mic.fill" : "waveform" }
-}
-
 /// Only a final transcript from the current capture may submit a turn. In particular,
 /// cancellation, switching conversations and playing a voice preview cannot send a draft.
 @MainActor
@@ -40,7 +33,7 @@ final class VoiceDialogue: ObservableObject {
         var speechLimit: Duration = .seconds(VoiceDefaults.shared.settings.timingSeconds.speechLimit)
     }
 
-    private let defaults: UserDefaults
+    private let preferences: DialoguePreferences
     private let tinyASR: any DialogueInput
     private let system: any DialogueInput
     private var input: any DialogueInput { recognizer == .system ? system : tinyASR }
@@ -95,14 +88,14 @@ final class VoiceDialogue: ObservableObject {
     @Published private(set) var preparingPreview = false
     @Published var previewError: String?
     @Published var sources: VoiceSources {
-        didSet { sources.save(to: defaults) }
+        didSet { preferences.sources = sources }
     }
     @Published var fastReplies: Bool {
-        didSet { defaults.set(fastReplies, forKey: "dialogue.fastReplies") }
+        didSet { preferences.fastReplies = fastReplies }
     }
     @Published var duckBackground: Bool {
         didSet {
-            defaults.set(duckBackground, forKey: "dialogue.duckBackground")
+            preferences.duckBackground = duckBackground
             if !duckBackground { endDucking() }
             else if stage == .speaking && speechLevels.value != nil { beginDucking() }
         }
@@ -110,26 +103,26 @@ final class VoiceDialogue: ObservableObject {
     @Published var usesGPTLive: Bool {
         didSet {
             if oldValue != usesGPTLive { end(); previewError = nil }
-            defaults.set(usesGPTLive, forKey: "dialogue.gptLive")
+            preferences.usesGPTLive = usesGPTLive
             updateInput()
         }
     }
     @Published var liveVoice: String {
         didSet {
             if oldValue != liveVoice { stopPreview(); previewError = nil }
-            defaults.set(liveVoice, forKey: "dialogue.liveVoice")
+            preferences.liveVoice = liveVoice
         }
     }
     @Published var liveLanguage: String {
         didSet {
             if oldValue != liveLanguage { stopPreview(); previewError = nil }
-            defaults.set(liveLanguage, forKey: "dialogue.liveLanguage")
+            preferences.liveLanguage = liveLanguage
         }
     }
     @Published var liveProviderID: UUID? {
         didSet {
             if oldValue != liveProviderID && usesGPTLive { end(); previewError = nil }
-            defaults.set(liveProviderID?.uuidString, forKey: "dialogue.liveProvider")
+            preferences.liveProviderID = liveProviderID
         }
     }
     var automatic: Bool { activation == .live }
@@ -137,20 +130,20 @@ final class VoiceDialogue: ObservableObject {
     var symbol: String { usesGPTLive ? "waveform" : recognizer.symbol }
     @Published var microphoneUID: String {
         didSet {
-            defaults.set(microphoneUID, forKey: "dialogue.microphoneUID")
+            preferences.microphoneUID = microphoneUID
             updateInput()
         }
     }
     @Published var recognizer: VoiceRecognizer {
         willSet { if newValue != recognizer { end() } }
         didSet {
-            defaults.set(recognizer.rawValue, forKey: "dialogue.recognizer")
+            preferences.recognizer = recognizer
             updateInput()
         }
     }
     @Published var enabled: Bool {
         didSet {
-            defaults.set(enabled, forKey: "dialogue.enabled")
+            preferences.enabled = enabled
             if !enabled { end() }
             updateInput()
         }
@@ -159,7 +152,7 @@ final class VoiceDialogue: ObservableObject {
         didSet {
             if choice.language != oldValue.language { end() }
             else if choice != oldValue { stopPreview() }
-            defaults.set(try? JSONEncoder().encode(choice), forKey: "dialogue.choice")
+            preferences.choice = choice
         }
     }
     var active: Bool { stage != .off }
@@ -169,7 +162,9 @@ final class VoiceDialogue: ObservableObject {
          livePreview: (any GPTLivePreviewing)? = nil, timing: FeedbackTiming = FeedbackTiming(),
          screenEnvironment: ScreenCommentary.Environment = .init(), ducking: VoiceDucking? = nil) {
         self.ducking = ducking
-        duckBackground = defaults.object(forKey: "dialogue.duckBackground") as? Bool ?? true
+        let preferences = DialoguePreferences(defaults)
+        self.preferences = preferences
+        duckBackground = preferences.duckBackground
         screenComments = ScreenCommentary(defaults: defaults, environment: screenEnvironment)
         let liveScreen = GPTLiveScreenSettings(defaults: defaults, environment: screenEnvironment)
         self.liveScreen = liveScreen
@@ -179,23 +174,20 @@ final class VoiceDialogue: ObservableObject {
         cues = VoiceCueSettings(defaults: defaults)
         self.live = live ?? GPTLiveConversation(makeSocket: { GPTLiveSocket(cues: liveCues, screen: liveScreen) })
         self.livePreview = livePreview ?? GPTLiveVoicePreview()
-        sources = VoiceSources.load(from: defaults)
-        fastReplies = defaults.bool(forKey: "dialogue.fastReplies")
-        usesGPTLive = defaults.bool(forKey: "dialogue.gptLive")
-        let preferredVoice = VoiceDefaults.shared.settings.live.voice
-        let savedVoice = defaults.string(forKey: "dialogue.liveVoice") ?? preferredVoice
-        liveVoice = GPTLiveSocket.voices.contains(savedVoice) ? savedVoice : preferredVoice
-        liveProviderID = defaults.string(forKey: "dialogue.liveProvider").flatMap(UUID.init(uuidString:))
+        sources = preferences.sources
+        fastReplies = preferences.fastReplies
+        usesGPTLive = preferences.usesGPTLive
+        liveVoice = preferences.liveVoice
+        liveProviderID = preferences.liveProviderID
         self.tinyASR = input
         self.system = systemInput ?? SystemSpeechInput()
         self.output = output
-        self.defaults = defaults
-        microphoneUID = defaults.string(forKey: "dialogue.microphoneUID") ?? ""
-        enabled = defaults.object(forKey: "dialogue.enabled") as? Bool ?? true
-        recognizer = defaults.string(forKey: "dialogue.recognizer").flatMap(VoiceRecognizer.init) ?? .tinyASR
-        let savedChoice = defaults.data(forKey: "dialogue.choice").flatMap { try? JSONDecoder().decode(SpeechChoice.self, from: $0) } ?? .preferred()
+        microphoneUID = preferences.microphoneUID
+        enabled = preferences.enabled
+        recognizer = preferences.recognizer
+        let savedChoice = preferences.choice
         choice = savedChoice
-        liveLanguage = defaults.string(forKey: "dialogue.liveLanguage") ?? savedChoice.language
+        liveLanguage = preferences.liveLanguage ?? savedChoice.language
         updateInput()
     }
 

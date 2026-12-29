@@ -1,0 +1,13 @@
+{
+  "windows": [
+    4096,
+    6144,
+    8192,
+    16384,
+    32768,
+    65536
+  ],
+  "previousWindows": [3072, 10240, 12288, 14336],
+  "defaultWindow": 8192,
+  "fallbackWindow": 4096
+}

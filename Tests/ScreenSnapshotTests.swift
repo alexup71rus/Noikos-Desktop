@@ -16,6 +16,9 @@ final class ScreenSnapshotTests: XCTestCase {
         XCTAssertEqual(ScreenSnapshot.displayID(at: CGPoint(x: 0, y: 0), screens: screens), 1)
         XCTAssertEqual(ScreenSnapshot.displayID(at: CGPoint(x: 20, y: 900), screens: screens), 3)
         XCTAssertNil(ScreenSnapshot.displayID(at: CGPoint(x: -200, y: 800), screens: screens))
+        XCTAssertEqual(ScreenSnapshot.displayID(at: CGPoint(x: 12, y: 900), screens: [(1, display)]), 1)
+        XCTAssertEqual(ScreenSnapshot.displayID(at: CGPoint(x: 1440, y: 250), screens: screens), 1)
+        XCTAssertNil(ScreenSnapshot.displayID(at: CGPoint(x: 1440.1, y: 250), screens: screens))
     }
 
     func testUsesFirstVisibleNormalWindowOwnedByForegroundApplication() {

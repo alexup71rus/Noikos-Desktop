@@ -143,9 +143,11 @@ final class LiveCharacterScene {
     private let meshes: [Mesh]
     private let vertexBytes: Int
     private let center, extent: SIMD2<Float>
+    private let eyeOffset: SIMD2<Float>
+    private static let fit: Float = 0.88
     var aspect: Double { Double(extent.x / extent.y) }
 
-    init(rig: LiveCharacterRig, textures urls: [URL], painter: LiveCharacterPainter) throws {
+    init(rig: LiveCharacterRig, textures urls: [URL], painter: LiveCharacterPainter, blinkIDs: [String]) throws {
         self.rig = rig
         self.painter = painter
         var textureBytes = 256 * 1024 * 1024
@@ -203,8 +205,51 @@ final class LiveCharacterScene {
         }
         center = (high + low) * 0.5
         extent = high - low
+        eyeOffset = Self.eyeOffset(rig: rig, blinkIDs: blinkIDs, center: center, extent: extent)
         meshes = parts
         vertexBytes = bytes
+    }
+
+    func eyePosition(in frame: CGRect) -> CGPoint {
+        let scale = min(Float(frame.width) / extent.x, Float(frame.height) / extent.y) * Self.fit
+        return CGPoint(x: frame.midX + CGFloat(eyeOffset.x * scale), y: frame.midY + CGFloat(eyeOffset.y * scale))
+    }
+
+    // Locate the eye meshes once before first draw. Their names and the height of
+    // the face vary by model. No textures are read back and no probe pose is drawn.
+    private static func eyeOffset(rig: LiveCharacterRig, blinkIDs: [String],
+                                  center: SIMD2<Float>, extent: SIMD2<Float>) -> SIMD2<Float> {
+        let pupils = ["ParamEyeBallX", "ParamEyeBallY"].filter { rig.ranges[$0] != nil }
+        let ids = pupils.isEmpty ? blinkIDs : pupils
+        guard !ids.isEmpty else { return .zero }
+        var probe = rig.defaults
+        for id in ids {
+            guard let range = rig.ranges[id], let value = rig.defaults[id] else { continue }
+            probe[id] = value - range.lowerBound > range.upperBound - value ? range.lowerBound : range.upperBound
+        }
+        let model = rig.model
+        // Bound the temporary sample count even on very dense meshes.
+        let visible = (0..<Int(csmGetDrawableCount(model))).filter { csmGetDrawableOpacities(model)[$0] > 0 }
+        func samples(_ i: Int) -> [SIMD2<Float>] {
+            guard let vertices = csmGetDrawableVertexPositions(model)[i] else { return [] }
+            let count = Int(csmGetDrawableVertexCounts(model)[i])
+            return stride(from: 0, to: count, by: max(1, (count + 31) / 32)).map {
+                SIMD2(vertices[$0].X, vertices[$0].Y)
+            }
+        }
+        let original = visible.map(samples)
+        rig.update(probe)
+        defer { rig.update(rig.defaults) }
+        var low = SIMD2<Float>(repeating: .infinity), high = -low
+        let threshold = extent.max() * 0.0001
+        for (index, before) in zip(visible, original) {
+            for (p, q) in zip(before, samples(index)) where simd_distance(p, q) > threshold {
+                low = simd_min(low, p)
+                high = simd_max(high, p)
+            }
+        }
+        guard low.x <= high.x, low.y <= high.y else { return .zero }
+        return (low + high) * 0.5 - center
     }
 
     func makeMask(width: Int, height: Int) -> MTLTexture? {
@@ -220,7 +265,7 @@ final class LiveCharacterScene {
     func encode(to target: MTLTexture, mask: MTLTexture, buffer: MTLBuffer? = nil) -> MTLCommandBuffer? {
         let model = rig.model
         let w = Float(target.width), h = Float(target.height)
-        let scale = min(w / extent.x, h / extent.y) * 0.88
+        let scale = min(w / extent.x, h / extent.y) * Self.fit
         var transform = SIMD4(center.x, center.y, 2 * scale / w, 2 * scale / h)
         guard let command = painter.queue.makeCommandBuffer(),
               let vertices = buffer ?? makeVertexBuffer(), vertices.length >= vertexBytes else { return nil }

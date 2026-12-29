@@ -675,7 +675,7 @@ final class VoiceDialogueTests: XCTestCase {
         defer { data.close() }
         try await data.withModel()
         let engine = ScriptedEngine([{ turns, _ in
-            XCTAssertTrue(turns.first?.text.contains("голосовой разговор") == true)
+            XCTAssertTrue(turns.first?.text.contains(VoiceDefaults.shared.settings.chatInstruction) == true)
             XCTAssertEqual(turns.last?.text, "Слышишь?")
             return Reply(text: "Слышу.")
         }, { turns, _ in
