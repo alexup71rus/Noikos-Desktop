@@ -15,8 +15,8 @@ final class ScreenEncodingTests: XCTestCase {
         XCTAssertEqual(ScreenSnapshot.Purpose.localRequest.profile.jpegQuality, 0.95)
         XCTAssertEqual(request.width, 1920)
         XCTAssertEqual(request.height, 1200)
-        XCTAssertEqual(automatic.width, 1280)
-        XCTAssertEqual(automatic.height, 800)
+        XCTAssertEqual(automatic.width, 960)
+        XCTAssertEqual(automatic.height, 600)
 
         let small = try XCTUnwrap(ScreenSnapshot.pixelSize(points: CGSize(width: 240, height: 360),
                                                            scale: 2, purpose: .request))
@@ -29,7 +29,7 @@ final class ScreenEncodingTests: XCTestCase {
         let request = try await ScreenSnapshot.encode(image, purpose: .request)
         let automatic = try await ScreenSnapshot.encode(image, purpose: .automatic)
         try assertJPEG(request, width: 1536, height: 1920)
-        try assertJPEG(automatic, width: 1024, height: 1280)
+        try assertJPEG(automatic, width: 768, height: 960)
     }
 
     func testHigherQualityAlsoAppliesToSmallWindows() async throws {

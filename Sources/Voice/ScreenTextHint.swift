@@ -1,16 +1,20 @@
 import Foundation
 import Vision
 
-/// A short-lived reading of large text in a sparse, user-requested frame.
+/// Bounded macOS Vision OCR hint for user-requested screen captures.
+/// Preserves real dense UI/code text in reading order while keeping 8K token cost small.
 enum ScreenTextHint {
     struct Line {
         let text: String
         let confidence: Float
         let height: CGFloat
+        var box: CGRect = .zero
     }
 
     @MainActor private static var recognizing = false
-    private static let maximumObservations = 12
+    private static let maximumLines = 40
+    private static let maximumBytes = 1200
+    private static let maximumLineBytes = 180
 
     @MainActor
     static func read(_ jpeg: Data, timeout: Duration) async -> [String] {
@@ -42,34 +46,46 @@ enum ScreenTextHint {
     private static func recognize(_ jpeg: Data) async -> [String] {
         let request = VNRecognizeTextRequest()
         request.recognitionLevel = .accurate
-        request.minimumTextHeight = 0.015
+        request.minimumTextHeight = 0.01
         request.usesLanguageCorrection = false
         request.automaticallyDetectsLanguage = true
         let completed = await withTaskCancellationHandler {
             guard !Task.isCancelled else { return false }
             return (try? VNImageRequestHandler(data: jpeg).perform([request])) != nil
         } onCancel: { request.cancel() }
-        guard completed, !Task.isCancelled,
-              let observations = request.results, observations.count <= maximumObservations else { return [] }
-        let lines = observations.compactMap { observation -> Line? in
+        guard completed, !Task.isCancelled, let observations = request.results else { return [] }
+        let ordered = observations.sorted { lhs, rhs in
+            // Vision coordinates have origin at bottom-left; higher midY is higher on screen.
+            let yDiff = lhs.boundingBox.midY - rhs.boundingBox.midY
+            if abs(yDiff) > max(lhs.boundingBox.height, rhs.boundingBox.height) * 0.5 {
+                return yDiff > 0
+            }
+            return lhs.boundingBox.minX < rhs.boundingBox.minX
+        }
+        let lines = ordered.compactMap { observation -> Line? in
             guard let candidate = observation.topCandidates(1).first else { return nil }
-            return Line(text: candidate.string, confidence: candidate.confidence, height: observation.boundingBox.height)
+            return Line(text: candidate.string, confidence: candidate.confidence,
+                        height: observation.boundingBox.height, box: observation.boundingBox)
         }
         return select(lines)
     }
 
     static func select(_ lines: [Line]) -> [String] {
-        guard lines.count <= maximumObservations else { return [] }
-        // Do not insert text that could be interpreted as a template marker or role delimiter.
-        let delimiters = CharacterSet(charactersIn: "<>[]|").union(.controlCharacters)
-        let selected = lines.compactMap { line -> String? in
-            guard line.confidence >= 0.9, line.height >= 0.03 else { return nil }
-            let text = line.text.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !text.isEmpty, text.rangeOfCharacter(from: delimiters) == nil else { return nil }
-            return text
+        var selected = [String]()
+        var totalBytes = 0
+        for line in lines {
+            guard selected.count < maximumLines else { break }
+            guard line.confidence >= 0.75, line.height >= 0.01 else { continue }
+            let flattened = line.text.components(separatedBy: .controlCharacters).joined(separator: " ")
+                .split(whereSeparator: \.isWhitespace).joined(separator: " ")
+            guard !flattened.isEmpty else { continue }
+            let escaped = LocalPrompt.escape(flattened)
+            let bounded = escaped.utf8.count <= maximumLineBytes
+                ? escaped : ChatReplay.excerpt(escaped, bytes: maximumLineBytes - 3)
+            guard totalBytes + bounded.utf8.count <= maximumBytes else { break }
+            selected.append(bounded)
+            totalBytes += bounded.utf8.count
         }
-        guard selected.count <= 4, selected.allSatisfy({ $0.utf8.count <= 96 }),
-              selected.reduce(0, { $0 + $1.utf8.count }) <= 192 else { return [] }
         return selected
     }
 }

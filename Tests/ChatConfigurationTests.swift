@@ -216,4 +216,23 @@ final class ChatConfigurationTests: XCTestCase {
         restored.liveProviderID = nil
         XCTAssertNil(defaults.object(forKey: "dialogue.liveProvider"))
     }
+
+    func testHistoricalTurnsOmitOlderImagesToPreserve8KBudget() {
+        let jpeg = Data([0xFF, 0xD8, 0xFF, 0xD9])
+        let firstPhoto = Attachment(name: "old.jpg", text: "", jpeg: jpeg)
+        let recentPhoto = Attachment(name: "recent.jpg", text: "", jpeg: jpeg)
+        let items = [
+            ChatItem(user: true, text: "Первое фото", attachments: [firstPhoto], context: "Первое фото"),
+            ChatItem(user: false, text: "Ответ 1"),
+            ChatItem(user: true, text: "Второе фото", attachments: [recentPhoto], context: "Второе фото"),
+            ChatItem(user: false, text: "Ответ 2"),
+            ChatItem(user: true, text: "Текстовый вопрос", context: "Текстовый вопрос"),
+            ChatItem(user: false)
+        ]
+        let turns = ContextMemory().historicalTurns(items, vision: true, replayTools: false)
+        XCTAssertEqual(turns.count, 4)
+        XCTAssertTrue(turns[0].1.images.isEmpty, "Older completed turns must not re-encode raw JPEGs")
+        XCTAssertTrue(turns[0].1.text.contains("old.jpg"))
+        XCTAssertEqual(turns[2].1.images, [jpeg], "Immediately preceding turn keeps image for follow-ups")
+    }
 }

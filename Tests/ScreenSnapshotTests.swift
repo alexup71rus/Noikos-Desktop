@@ -74,15 +74,23 @@ final class ScreenSnapshotTests: XCTestCase {
 
     func testLimitsPixelSizeWithoutChangingAspectRatioOrUpscaling() throws {
         let wide = try XCTUnwrap(ScreenSnapshot.pixelSize(points: CGSize(width: 1280, height: 800), scale: 2))
-        XCTAssertEqual(wide.width, 1280)
-        XCTAssertEqual(wide.height, 800)
+        XCTAssertEqual(wide.width, 960)
+        XCTAssertEqual(wide.height, 600)
         let tall = try XCTUnwrap(ScreenSnapshot.pixelSize(points: CGSize(width: 500, height: 1000), scale: 2))
-        XCTAssertEqual(tall.width, 640)
-        XCTAssertEqual(tall.height, 1280)
+        XCTAssertEqual(tall.width, 480)
+        XCTAssertEqual(tall.height, 960)
         let small = try XCTUnwrap(ScreenSnapshot.pixelSize(points: CGSize(width: 200, height: 100), scale: 2))
         XCTAssertEqual(small.width, 400)
         XCTAssertEqual(small.height, 200)
         XCTAssertNil(ScreenSnapshot.pixelSize(points: .zero, scale: 2))
+    }
+
+    func testFrameSignatureDetectsStaticAndChangedScreens() {
+        let a = ScreenFrameSignature.compute(from: Data("frame-a".utf8))
+        let aCopy = ScreenFrameSignature.compute(from: Data("frame-a".utf8))
+        let b = ScreenFrameSignature.compute(from: Data("frame-b".utf8))
+        XCTAssertTrue(a.isUnchanged(from: aCopy))
+        XCTAssertFalse(a.isUnchanged(from: b))
     }
 
     func testCancelledCaptureStopsBeforeCheckingSystemAccess() async {

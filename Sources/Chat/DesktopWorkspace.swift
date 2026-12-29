@@ -150,8 +150,8 @@ final class DesktopWorkspace: ObservableObject {
     }
 
     @discardableResult
-    func appendScreenComment(_ text: String, capture: ScreenCaptureInfo? = nil) -> Bool {
-        guard !blocked, chat.appendScreenComment(text, capture: capture) else { return false }
+    func appendScreenComment(_ text: String, capture: ScreenCaptureInfo? = nil, frame: Data? = nil) -> Bool {
+        guard !blocked, chat.appendScreenComment(text, capture: capture, frame: frame) else { return false }
         indexCurrentConversation()
         historyMaintenance.commentAdded()
         return true

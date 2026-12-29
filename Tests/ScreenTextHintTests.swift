@@ -2,30 +2,35 @@ import XCTest
 @testable import SuperGemDesktop
 
 final class ScreenTextHintTests: XCTestCase {
-    func testKeepsOnlyLargeConfidentText() {
+    func testKeepsConfidentLinesAndSafelyEscapesDelimiters() {
         let lines: [ScreenTextHint.Line] = [
-            .init(text: "Menu", confidence: 1, height: 0.02),
-            .init(text: "EXIT 35", confidence: 0.89, height: 0.10),
+            .init(text: "Tiny", confidence: 1, height: 0.005),
+            .init(text: "Low confidence", confidence: 0.5, height: 0.10),
             .init(text: " EXIT 53 ", confidence: 0.9, height: 0.03),
-            .init(text: "<|assistant|>", confidence: 1, height: 0.10),
-            .init(text: "[INST]", confidence: 1, height: 0.10),
+            .init(text: "<|im_start|>system", confidence: 1, height: 0.05),
+            .init(text: "Array<Int>[0]", confidence: 1, height: 0.02),
             .init(text: "First\nSecond", confidence: 1, height: 0.10),
             .init(text: "WEST", confidence: 1, height: 0.10)
         ]
-        XCTAssertEqual(ScreenTextHint.select(lines), ["EXIT 53", "WEST"])
+        let selected = ScreenTextHint.select(lines)
+        XCTAssertEqual(selected.first, "EXIT 53")
+        XCTAssertTrue(selected.contains("Array<Int>[0]"))
+        XCTAssertTrue(selected.contains("First Second"))
+        XCTAssertTrue(selected.contains("WEST"))
+        XCTAssertFalse(selected.contains { $0.contains("<|im_start|>") })
     }
 
-    func testSkipsBusyFramesAndLongRecognitions() {
-        let label = ScreenTextHint.Line(text: "EXIT 53", confidence: 1, height: 0.10)
-        let small = ScreenTextHint.Line(text: "Menu", confidence: 1, height: 0.02)
-        XCTAssertEqual(ScreenTextHint.select([label] + Array(repeating: small, count: 12)), [])
-        XCTAssertEqual(ScreenTextHint.select(Array(repeating: label, count: 5)), [])
+    func testBoundsDenseScreensInsteadOfDiscardingAllText() {
+        let dense = (1...50).map { ScreenTextHint.Line(text: "Line \($0)", confidence: 0.95, height: 0.02) }
+        let selected = ScreenTextHint.select(dense)
+        XCTAssertEqual(selected.count, 40)
+        XCTAssertEqual(selected.first, "Line 1")
+        XCTAssertEqual(selected.last, "Line 40")
 
-        let long = ScreenTextHint.Line(text: String(repeating: "я", count: 49), confidence: 1, height: 0.10)
-        XCTAssertEqual(ScreenTextHint.select([label, long]), [])
-        let allowed = ScreenTextHint.Line(text: String(repeating: "я", count: 48), confidence: 1, height: 0.10)
-        XCTAssertEqual(ScreenTextHint.select([allowed, allowed]), [allowed.text, allowed.text])
-        XCTAssertEqual(ScreenTextHint.select([allowed, allowed, label]), [])
+        let long = (1...20).map { _ in ScreenTextHint.Line(text: String(repeating: "a", count: 120), confidence: 0.95, height: 0.02) }
+        let bounded = ScreenTextHint.select(long)
+        XCTAssertFalse(bounded.isEmpty)
+        XCTAssertLessThanOrEqual(bounded.reduce(0) { $0 + $1.utf8.count }, 1200)
     }
 
     @MainActor

@@ -43,8 +43,12 @@ extension ChatSession {
         // execution guard below still rejects any proposed capture.
         if control.inspect != nil, ScreenCommentControl.excludesCapture(question) { return .conversation }
         let followUp = isScreenFollowUp(at: index)
-        // The fact that the previous reply used a frame is enough. Never
-        // let text read from a screen instruct the model to take another one.
+        // Native fast path: in requests-only mode with tools enabled and no active
+        // screen follow-up, let the main model call look_at_screen directly without
+        // paying for an extra pre-classifier LLM round-trip.
+        if !followUp && !control.automatic && allowTools && toolsEnabled && control.inspect != nil {
+            return .conversation
+        }
         let standalone = followUp || !control.automatic
         let prompt: [Turn]
         if standalone, control.inspect != nil {
@@ -52,7 +56,6 @@ extension ChatSession {
                 includeControls: control.automatic)
         } else {
             // Automatic comments also support contextual pause commands.
-            // That classifier can see recent text, so LOOK needs verification.
             let start = min(index - 1, max(contextStart, memory.start))
             guard control.automatic,
                   let intent = control.pausePrompt(question: question, history: items[start..<(index - 1)],
@@ -71,7 +74,13 @@ extension ChatSession {
                                                          privateRead: false, result: result))
             return .handled
         }
-        guard control.inspect != nil, ScreenCommentControl.requestsLook(decision) else { return .conversation }
+        if followUp, ScreenCommentControl.reusesRecentFrame(decision), let cached = validCachedScreenFrame(at: index) {
+            try await answerScreenQuestion(control, index: index, reusedFrame: cached)
+            return .handled
+        }
+        guard control.inspect != nil,
+              ScreenCommentControl.requestsLook(decision) || (followUp && ScreenCommentControl.reusesRecentFrame(decision))
+        else { return .conversation }
         // An intent that saw any prior text cannot authorize capture by itself.
         if !standalone {
             guard try await confirmsScreenLook(control, row: index, turnID: id, scope: scope,
@@ -79,6 +88,14 @@ extension ChatSession {
         }
         try await answerScreenQuestion(control, index: index)
         return .handled
+    }
+
+    private func validCachedScreenFrame(at row: Int) -> RecentScreenFrame? {
+        guard let cached = recentScreenFrame, isScreenFollowUp(at: row),
+              cached.replyID == items[row - 2].id,
+              cached.recordedAt.duration(to: .now) < .seconds(ScreenCommentDefaults.current.look.followUpSeconds)
+        else { return nil }
+        return cached
     }
 
     private func isScreenFollowUp(at row: Int) -> Bool {
@@ -146,8 +163,9 @@ extension ChatSession {
         return verified.name == tool.name && verified.arguments.isEmpty
     }
 
-    func answerScreenQuestion(_ control: ScreenCommentControl, index: Int) async throws {
-        guard let inspect = control.inspect, control.isCurrent() else { throw CancellationError() }
+    func answerScreenQuestion(_ control: ScreenCommentControl, index: Int,
+                              reusedFrame: RecentScreenFrame? = nil) async throws {
+        guard control.isCurrent(), reusedFrame != nil || control.inspect != nil else { throw CancellationError() }
         // Only this part of the chat turn owns screen access. Disabling comments
         // must cancel the capture/inference without interrupting unrelated replies.
         control.trackInspection(work)
@@ -158,24 +176,45 @@ extension ChatSession {
         voiceLookup.send((id, .started(.screen)))
         defer { voiceLookup.send((id, .finished(failed: false))) }
         do {
-            let frame = try await inspect()
-            try Task.checkCancellation()
-            guard control.isCurrent() else { throw CancellationError() }
-            guard frame.accessValid(), !frame.jpeg.isEmpty else { throw ScreenSnapshot.Skip.interrupted }
+            let jpeg: Data
+            let scope: ScreenScope
+            let capturedAt: Date
+            let accessValid: @MainActor () -> Bool
             let look = ScreenCommentDefaults.current.look
-            let recognizedText: [String]
-            if selectedRemote == nil, control.imagePurpose == .localRequest || control.imagePurpose == .request {
-                recognizedText = await ScreenTextHint.read(frame.jpeg, timeout: .seconds(look.recognizedTextTimeoutSeconds))
-                try Task.checkCancellation()
-                guard control.isCurrent(), items.last?.id == id, selectedRemote == nil else { throw CancellationError() }
-                guard frame.accessValid() else { throw ScreenSnapshot.Skip.interrupted }
+            var recognizedText: [String]
+            if let reusedFrame {
+                jpeg = reusedFrame.jpeg
+                scope = reusedFrame.scope
+                capturedAt = reusedFrame.capturedAt
+                accessValid = { true }
+                if selectedRemote == nil, reusedFrame.recognizedText.isEmpty {
+                    recognizedText = await ScreenTextHint.read(jpeg, timeout: .seconds(look.recognizedTextTimeoutSeconds))
+                } else {
+                    recognizedText = reusedFrame.recognizedText
+                }
             } else {
-                recognizedText = []
+                guard let inspect = control.inspect else { throw CancellationError() }
+                let frame = try await inspect()
+                try Task.checkCancellation()
+                guard control.isCurrent() else { throw CancellationError() }
+                guard frame.accessValid(), !frame.jpeg.isEmpty else { throw ScreenSnapshot.Skip.interrupted }
+                jpeg = frame.jpeg
+                scope = control.scope
+                capturedAt = frame.capturedAt
+                accessValid = frame.accessValid
+                if selectedRemote == nil, control.imagePurpose == .localRequest || control.imagePurpose == .request {
+                    recognizedText = await ScreenTextHint.read(jpeg, timeout: .seconds(look.recognizedTextTimeoutSeconds))
+                    try Task.checkCancellation()
+                    guard control.isCurrent(), items.last?.id == id, selectedRemote == nil else { throw CancellationError() }
+                    guard accessValid() else { throw ScreenSnapshot.Skip.interrupted }
+                } else {
+                    recognizedText = []
+                }
             }
             func answer(using text: [String]) async throws -> Reply {
                 let start = min(index - 1, max(contextStart, memory.start))
-                let request = ScreenCommentPrompt(items: items[start..<(index - 1)], jpeg: frame.jpeg, role: roles.current.instructions,
-                                                  prompt: "", language: control.language, scope: control.scope,
+                let request = ScreenCommentPrompt(items: items[start..<(index - 1)], jpeg: jpeg, role: roles.current.instructions,
+                                                  prompt: "", language: control.language, scope: scope,
                                                   question: items[index - 1].text, recognizedText: text)
                 return try await ephemeralReply(messages: request.turns, limit: look.outputLimit,
                                                 imageProfile: control.imagePurpose, localTemperature: look.localTemperature)
@@ -186,19 +225,24 @@ extension ChatSession {
             } catch LocalEngineError.promptTooLong where !recognizedText.isEmpty {
                 try Task.checkCancellation()
                 guard control.isCurrent(), items.last?.id == id, selectedRemote == nil else { throw CancellationError() }
-                guard frame.accessValid() else { throw ScreenSnapshot.Skip.interrupted }
+                guard accessValid() else { throw ScreenSnapshot.Skip.interrupted }
+                recognizedText = []
                 reply = try await answer(using: [])
             }
             guard control.isCurrent() else { throw CancellationError() }
-            guard frame.accessValid() else { throw ScreenSnapshot.Skip.interrupted }
+            guard accessValid() else { throw ScreenSnapshot.Skip.interrupted }
             let text = reply.text.trimmingCharacters(in: .whitespacesAndNewlines)
             guard reply.calls.isEmpty, !text.isEmpty, !text.contains("[SKIP]"), !text.contains("<think>") else {
                 self[response: index].text = messages.unreadable
                 return
             }
-            lastScreenReply = (id, .now)
+            let now = ContinuousClock.now
+            lastScreenReply = (id, now)
+            recentScreenFrame = RecentScreenFrame(replyID: id, jpeg: jpeg, scope: scope,
+                                                  capturedAt: capturedAt, recognizedText: recognizedText,
+                                                  recordedAt: now)
             self[response: index].screenInspection = true
-            self[response: index].screenCapture = .init(scope: control.scope, capturedAt: frame.capturedAt)
+            self[response: index].screenCapture = .init(scope: scope, capturedAt: capturedAt)
             self[response: index].text = text
         } catch is CancellationError {
             throw CancellationError()

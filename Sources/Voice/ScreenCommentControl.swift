@@ -117,6 +117,10 @@ struct ScreenCommentControl {
         output.trimmingCharacters(in: .whitespacesAndNewlines) == "LOOK"
     }
 
+    nonisolated static func reusesRecentFrame(_ output: String) -> Bool {
+        output.trimmingCharacters(in: .whitespacesAndNewlines) == "SAME"
+    }
+
     static func pauseMinutes(_ output: String) -> Int? {
         let label = output.trimmingCharacters(in: .whitespacesAndNewlines)
         if label == "RESUME" { return 0 }

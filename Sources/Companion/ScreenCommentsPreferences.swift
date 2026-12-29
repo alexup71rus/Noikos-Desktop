@@ -252,7 +252,7 @@ struct ScreenCommentsPreferences: View {
                         Text(verbatim: "Мелкий текст · \(profiles.request.maximumPixelSize) пкс").tag(true)
                     }
                     .labelsHidden().fixedSize()
-                    .help("Длинная сторона снимка для обоих режимов. Чем выше разрешение, тем дольше модель читает экран.")
+                    .help("Длинная сторона снимка по просьбе. Фоновые проверки всегда используют компактный размер для скорости и экономии контекста.")
                     .accessibilityIdentifier("LocalScreenDetail")
                 }
             }

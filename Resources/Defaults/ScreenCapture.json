@@ -9,7 +9,7 @@
     "jpegQuality": 0.95
   },
   "automatic": {
-    "maximumPixelSize": 1280,
-    "jpegQuality": 0.8
+    "maximumPixelSize": 960,
+    "jpegQuality": 0.78
   }
 }

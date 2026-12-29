@@ -137,15 +137,22 @@ struct ToolApproval: Identifiable {
 
 
 extension ChatItem {
-    func turn(vision: Bool) -> Turn {
+    func turn(vision: Bool, omitImages: Bool = false) -> Turn {
         // A photo pinned to the QR scanner stays out of inference, including
         // historical replay after switching to a remote or vision model.
         let files = localQR == true ? attachments.filter { $0.jpeg == nil } : attachments
-        let data = files.filter { !vision || $0.jpeg == nil }.map { "\n\nФайл «\($0.name)» (данные):\n\($0.recognized)" }.joined()
+        let sendImages = vision && !omitImages
+        let data = files.compactMap { file -> String? in
+            if file.jpeg != nil {
+                if sendImages { return nil }
+                if omitImages { return "\n\n[Приложенное фото: «\(file.name)»]" }
+            }
+            return "\n\nФайл «\(file.name)» (данные):\n\(file.recognized)"
+        }.joined()
         // The composer localizes generated photo prompts. Keep the model's
         // native request in the initial turn and all follow-ups.
         let prompt = user && automaticPhotoRequest == true && !context.isEmpty ? context : text
-        return Turn(role: user ? "user" : "assistant", text: prompt + data, images: vision ? files.compactMap(\.jpeg) : [],
+        return Turn(role: user ? "user" : "assistant", text: prompt + data, images: sendImages ? files.compactMap(\.jpeg) : [],
                     sentAt: user ? createdAt : nil, utcOffset: user ? utcOffset : nil)
     }
 }

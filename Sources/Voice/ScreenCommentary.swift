@@ -32,10 +32,11 @@ struct ScreenCommentSettings: Codable, Equatable {
         requestsOnly == true ? "Только по просьбе" : "По просьбе и автоматически"
     }
 
-    // Both local paths need the same detail to read a whole display. Keep the
-    // smaller, separately budgeted payload for periodic remote requests.
+    // Background observations always use the compact automatic profile to save
+    // vision tokens and prefill time; explicit requests keep higher detail.
     func captureProfile(remote: Bool, automatic: Bool) -> ScreenSnapshot.Purpose {
-        if remote { return automatic ? .automatic : .request }
+        if automatic { return .automatic }
+        if remote { return .request }
         return highDetailOnMac == true ? .request : .localRequest
     }
 
@@ -98,6 +99,7 @@ final class ScreenCommentary: ObservableObject {
     private var target: Target?
     private var pending = false
     private var pinnedCapture: ScreenSnapshot.Capture?
+    private var lastObservedFrame: ScreenFrameSignature?
 
     var companionVisible = false {
         didSet {
@@ -378,6 +380,7 @@ final class ScreenCommentary: ObservableObject {
         pending = false
         target = nil
         pinnedCapture = nil
+        lastObservedFrame = nil
         nextCheck = nil
         inspection?.cancel()
         inspection = nil
@@ -480,15 +483,24 @@ final class ScreenCommentary: ObservableObject {
             let frame = try await environment.prepare(settings.automaticScope)(profile)
             try Task.checkCancellation()
             guard available, workspace.chat === chat, frame.accessValid() else { throw ScreenSnapshot.Skip.interrupted }
-            // Every check supplies one fresh image. Only the model judges its relevance.
+            // Cheap local pixel/hash pre-filter: skip unchanged screens before invoking VLM.
+            let signature = ScreenFrameSignature.compute(from: frame.jpeg)
+            if let previous = lastObservedFrame, signature.isUnchanged(from: previous) {
+                record("Экран не изменился")
+                if !Task.isCancelled && generation == id { schedule(from: due) }
+                return
+            }
             let result = try await chat.describeScreen(frame.jpeg, prompt: settings.effectivePrompt,
                                                        language: dialogue.choice.language, scope: settings.automaticScope,
                                                        imageProfile: profile)
             try Task.checkCancellation()
             guard available, workspace.chat === chat, frame.accessValid() else { throw ScreenSnapshot.Skip.interrupted }
+            // Record the frame signature only after the model actually processed it,
+            // so transient inference failures or cancellations still retry.
+            lastObservedFrame = signature
             if let comment = result.comment {
                 let info = ScreenCaptureInfo(scope: settings.automaticScope, capturedAt: frame.capturedAt)
-                guard workspace.appendScreenComment(comment, capture: info) else { stop(); return }
+                guard workspace.appendScreenComment(comment, capture: info, frame: frame.jpeg) else { stop(); return }
                 record(result.status)
                 timer = nil
                 state = .waiting

@@ -34,14 +34,11 @@ enum LocalGeneration {
         let imageData = messages.filter { $0.role == "user" }.flatMap(\.images)
         let projector: VisionProjector?
         if imageData.isEmpty {
-            if history == nil { model.discardProjector() }
             projector = nil
         } else {
             projector = try model.projector(for: options.projector, use: options.contextUse, threads: threads,
                                             cancellation: cancellation, onLoad: options.onProjectorLoad)
         }
-        // The native projector retains image embeddings. Screen observations end with the request.
-        defer { if options.contextUse != .chat { model.discardProjector() } }
         var prompt = model.makePrompt(thinking: thinking, tool: single, mediaMarker: projector?.marker)
         let contextLimit = model.contextLimit(for: options.contextLimit)
         guard contextLimit >= minimumNativeContext else { throw LocalEngineError.context }

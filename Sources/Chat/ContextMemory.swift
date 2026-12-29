@@ -49,7 +49,8 @@ struct ContextMemory: Codable, Equatable {
                 continue
             }
             if answer.removed == true {
-                result.append((i, question.turn(vision: vision)))
+                let keepPhotos = vision && i >= end - 2
+                result.append((i, question.turn(vision: vision, omitImages: vision && !keepPhotos)))
                 result.append((i + 1, Turn(role: "assistant", text: "[Ответ удалён]")))
                 continue
             }
@@ -86,7 +87,11 @@ struct ContextMemory: Codable, Equatable {
             if text.isEmpty {
                 text = answer.artifacts.isEmpty ? "Вызов инструмента завершён." : "Карточка показана."
             }
-            result.append((i, question.turn(vision: vision)))
+            // Keep raw images only on the immediately preceding exchange so
+            // follow-up clarifications can inspect them without re-encoding old
+            // screenshots and wiping the KV cache on every turn in an 8K window.
+            let keepPhotos = vision && i >= end - 2
+            result.append((i, question.turn(vision: vision, omitImages: vision && !keepPhotos)))
             let count = toolTurns.count(where: { $0.role == "tool" })
             let briefTools = briefResults || i < (briefToolsBefore ?? 0)
             let briefSearch = briefSearchResults || i < (briefSearchBefore ?? 0)
@@ -174,7 +179,7 @@ struct ContextMemory: Codable, Equatable {
     static func estimatedTokens(_ messages: [Turn], tools: [ToolSpec] = []) -> Int {
         var total = 0
         for message in messages {
-            total += 8 + (message.text.utf8.count + message.reasoning.utf8.count) / 3 + message.images.count * 768
+            total += 8 + (message.text.utf8.count + message.reasoning.utf8.count) / 3 + message.images.count * 1200
             for call in message.calls {
                 total += 12 + ((try? JSONSerialization.data(withJSONObject: call.arguments).count) ?? 0) / 3
             }
