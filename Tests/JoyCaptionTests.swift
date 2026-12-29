@@ -1,6 +1,3 @@
-import CoreGraphics
-import ImageIO
-import UniformTypeIdentifiers
 import XCTest
 @testable import SuperGemDesktop
 
@@ -217,60 +214,6 @@ final class JoyCaptionTests: XCTestCase {
             XCTAssertEqual((error as? InferenceBridge.Failure)?.message,
                            "Image input requires a user message and a model with a projector.")
         }
-    }
-
-    func testRealPairSupportsTextAndTwoImages() async throws {
-        guard let path = ProcessInfo.processInfo.environment["SUPERGEM_TEST_JOYCAPTION"], path.hasPrefix("/") else {
-            throw XCTSkip("Set SUPERGEM_TEST_JOYCAPTION to the directory of the local JoyCaption GGUF pair")
-        }
-        let directory = URL(filePath: path, directoryHint: .isDirectory)
-        let model = try XCTUnwrap(ModelFile.featured.first { $0.family == .joyCaption })
-        XCTAssertTrue(model.assets.allSatisfy { $0.isInstalled(in: directory) })
-        let weight = model.weight.localURL(in: directory)
-        let projector = try XCTUnwrap(model.projectorURL(in: directory))
-        let engine = LocalEngine()
-        let initial = Turn(role: "user", text: "My test code is CEDAR. Reply only with OK.")
-        let options = LocalOptions(contextLimit: 4096, temperature: 0, maxOutputTokens: 24)
-        let first = try await engine.generate(file: weight, family: .joyCaption, messages: [initial], tools: [],
-                                              thinking: false, options: options, onText: { _ in })
-        XCTAssertTrue(first.text.uppercased().contains("OK"), first.text)
-        let second = try await engine.generate(file: weight, family: .joyCaption, messages: [
-            initial, Turn(role: "assistant", text: first.text),
-            Turn(role: "user", text: "What is my test code? Reply only with the code.")
-        ], tools: [], thinking: false, options: options, onText: { _ in })
-        XCTAssertTrue(second.text.uppercased().contains("CEDAR"), second.text)
-
-        let red = try solidImage(red: 1, blue: 0)
-        let blue = try solidImage(red: 0, blue: 1)
-        let question = "Identify the dominant color in each image. Answer first and second in order."
-        var visual = options
-        visual.projector = projector
-        for (images, expected) in [([red, blue], ["red", "blue"]), ([blue, red], ["blue", "red"])] {
-            let query = Turn(role: "user", text: question, images: images)
-            let comparison = try await engine.generate(file: weight, family: .joyCaption, messages: [query], tools: [],
-                                                       thinking: false, options: visual, onText: { _ in })
-            let colors = comparison.text.lowercased()
-            let firstColor = try XCTUnwrap(colors.range(of: "\\b" + expected[0] + "\\b", options: .regularExpression), comparison.text)
-            let secondColor = try XCTUnwrap(colors.range(of: "\\b" + expected[1] + "\\b", options: .regularExpression), comparison.text)
-            XCTAssertLessThan(firstColor.lowerBound, secondColor.lowerBound, comparison.text)
-            print("JoyCaption synthetic photo comparison: \(comparison.text)")
-        }
-        print("JoyCaption synthetic text and follow-up: \(first.text) · \(second.text)")
-        await engine.unload()
-    }
-
-    private func solidImage(red: CGFloat, blue: CGFloat) throws -> Data {
-        let context = try XCTUnwrap(CGContext(data: nil, width: 384, height: 384,
-                                              bitsPerComponent: 8, bytesPerRow: 0,
-                                              space: CGColorSpaceCreateDeviceRGB(),
-                                              bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue))
-        context.setFillColor(red: red, green: 0, blue: blue, alpha: 1)
-        context.fill(CGRect(x: 0, y: 0, width: 384, height: 384))
-        let png = NSMutableData()
-        let destination = try XCTUnwrap(CGImageDestinationCreateWithData(png, UTType.png.identifier as CFString, 1, nil))
-        CGImageDestinationAddImage(destination, try XCTUnwrap(context.makeImage()), nil)
-        XCTAssertTrue(CGImageDestinationFinalize(destination))
-        return png as Data
     }
 
     func testFeaturedDownloadContainsVerifiedPair() async throws {

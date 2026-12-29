@@ -132,42 +132,4 @@ final class ComputeModeTests: XCTestCase {
         let counts = await engine.threads
         XCTAssertEqual(counts, [Int32(legacy), Int32(legacy), 1])
     }
-
-    #if DEBUG
-    @MainActor func testThreadChangeOnLoadedCPUModel() async throws {
-        guard let path = ProcessInfo.processInfo.environment["SUPERGEM_TEST_CPU"], path.hasPrefix("/") else {
-            throw XCTSkip("Set SUPERGEM_TEST_CPU to test thread changes on a local GGUF")
-        }
-        let directory = URL(filePath: path, directoryHint: .isDirectory)
-        let file = try XCTUnwrap(ModelFile.knownModels.filter { $0.weight.isInstalled(in: directory) }
-            .min { $0.size < $1.size })
-        let data = try ChatFixture(weights: [file.weight.localURL(in: directory), file.projectorURL(in: directory)].compactMap { $0 })
-        defer { data.close() }
-        data.models.selectLocal(file)
-        try await data.wait { !data.models.checkingModel }
-        let model = try XCTUnwrap(data.models.current)
-        let engine = LocalEngine()
-        let chat = data.session(engine)
-        chat.setComputeMode(.cpu, for: model)
-        chat.settings.temperature = 0
-        chat.toolsEnabled = false
-        let picker = CPUThreadPicker(chat: chat, model: model)
-        for (index, count) in [DesktopCompute.defaultThreads, DesktopCompute.maximum, min(4, DesktopCompute.maximum)].enumerated() {
-            picker.selection.wrappedValue = count
-            chat.draft = "Сколько будет \(index + 2) + 2? Ответь только цифрой."
-            chat.send()
-            try await data.wait(seconds: 90) { !chat.busy }
-            XCTAssertNil(chat.error)
-            XCTAssertFalse(chat.items.last?.text.isEmpty ?? true)
-            let actual = await engine.textThreadCounts
-            let loads = await engine.weightLoadCount
-            let reuse = await engine.reusedTokenCount
-            print("CPU \(model.displayName) · decode/batch \(actual) · weight loads \(loads) · reused tokens \(reuse)")
-            XCTAssertEqual(actual, [Int32(count), Int32(count)])
-            XCTAssertEqual(loads, 1)
-            if index > 0 { XCTAssertGreaterThan(reuse, 0) }
-        }
-        await engine.unload()
-    }
-    #endif
 }

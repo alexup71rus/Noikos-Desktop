@@ -22,19 +22,14 @@ final class ScreenEncodingTests: XCTestCase {
     }
 
     func testEncodesAtRequestedDimensions() async throws {
-        let image = try makeImage(width: 1600, height: 2000)
-        let request = try await ScreenSnapshot.encode(image, purpose: .request)
-        let local = try await ScreenSnapshot.encode(image, purpose: .localRequest)
-        try assertJPEG(request, width: 1536, height: 1920)
-        try assertJPEG(local, width: 1152, height: 1440)
-    }
-
-    func testSmallWindowsKeepNativeDimensions() async throws {
-        let image = try makeImage(width: 96, height: 96)
-        let request = try await ScreenSnapshot.encode(image, purpose: .request)
-        let local = try await ScreenSnapshot.encode(image, purpose: .localRequest)
-        try assertJPEG(request, width: 96, height: 96)
-        try assertJPEG(local, width: 96, height: 96)
+        for (size, remoteSize, localSize) in [((1600, 2000), (1536, 1920), (1152, 1440)),
+                                              ((96, 96), (96, 96), (96, 96))] {
+            let image = try makeImage(width: size.0, height: size.1)
+            let request = try await ScreenSnapshot.encode(image, purpose: .request)
+            let local = try await ScreenSnapshot.encode(image, purpose: .localRequest)
+            try assertJPEG(request, width: remoteSize.0, height: remoteSize.1)
+            try assertJPEG(local, width: localSize.0, height: localSize.1)
+        }
     }
 
     func testDetailedLiveFrameFitsSocketAndKeepsQuality() async throws {

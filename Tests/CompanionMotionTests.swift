@@ -153,10 +153,55 @@ final class CompanionMotionTests: XCTestCase {
         }
     }
 
-    @MainActor func testPanelRoutesTransparentAreasAndKeepsPressAcrossPoseChanges() async throws {
+    func testSubtitleKeepsRequestedHeightAndDoesNotFlipNearThreshold() {
+        let shortScreen = CGRect(x: 0, y: 0, width: 440, height: 360)
+        let tallCompanion = CGRect(x: 100, y: 28, width: 240, height: 300)
+        let constrained = CompanionSubtitles.Placement.fit(companion: tallCompanion, visible: shortScreen, requiredHeight: 112)
+        XCTAssertTrue(shortScreen.contains(constrained.frame))
+        XCTAssertEqual(constrained.frame.height, 112)
+
+        let screen = CGRect(x: 0, y: 0, width: 600, height: 520)
+        let topThreshold = CGRect(x: 100, y: 252, width: 144, height: 144)
+        XCTAssertTrue(CompanionSubtitles.Placement.fit(companion: topThreshold, visible: screen, requiredHeight: 112).above)
+        XCTAssertFalse(CompanionSubtitles.Placement.fit(companion: topThreshold, visible: screen, requiredHeight: 112, wasAbove: false).above)
+        let movedDown = topThreshold.offsetBy(dx: 0, dy: -16)
+        XCTAssertTrue(CompanionSubtitles.Placement.fit(companion: movedDown, visible: screen, requiredHeight: 112, wasAbove: false).above)
+    }
+
+    @MainActor
+    func testMeasuredMultilineCaptionFitsNarrowDisplayWithLargeCompanion() async {
+        let screen = CGRect(x: -380, y: 120, width: 380, height: 620)
+        let model = CGRect(x: screen.minX, y: screen.minY + 60, width: 320, height: 560)
+        let content = CompanionSubtitleView()
+        content.setText(String(repeating: "Длинная фраза для проверки субтитров. ", count: 14), reply: true)
+        let width = CompanionSubtitles.Placement.captionWidth(in: screen)
+        let height = content.requiredHeight(for: width)
+        XCTAssertGreaterThan(height, 112)
+        XCTAssertLessThan(height, screen.height - 12)
+        let placement = CompanionSubtitles.Placement.fit(companion: model, visible: screen, requiredHeight: height)
+        XCTAssertEqual(placement.frame.height, height)
+        XCTAssertTrue(screen.contains(placement.frame))
+    }
+
+    func testCaptionMovesBesideLargeCompanionWhenNeitherVerticalEdgeHasRoom() {
+        let screen = CGRect(x: -1200, y: -200, width: 1200, height: 620)
+        let model = CGRect(x: -1050, y: -170, width: 300, height: 560)
+        let caption = CompanionSubtitles.Placement.fit(companion: model, visible: screen, requiredHeight: 160)
+        XCTAssertTrue(screen.contains(caption.frame))
+        XCTAssertFalse(model.intersects(caption.frame))
+        XCTAssertGreaterThan(caption.frame.minX, model.maxX)
+    }
+}
+
+#if SUPERGEM_INTEGRATION
+final class CompanionPanelTests: XCTestCase {
+    override func setUpWithError() throws {
         guard ProcessInfo.processInfo.environment["SUPERGEM_TEST_PANEL"] == "1" else {
-            throw XCTSkip("Set SUPERGEM_TEST_PANEL=1 to check desktop mouse routing")
+            throw SuperGemError("Set SUPERGEM_TEST_PANEL=1 to check mouse routing and capture the test panel.")
         }
+    }
+
+    @MainActor func testPanelRoutesTransparentAreasAndKeepsPressAcrossPoseChanges() async throws {
         _ = NSApplication.shared
         let data = try ChatFixture()
         defer { data.close() }
@@ -220,9 +265,6 @@ final class CompanionMotionTests: XCTestCase {
     }
 
     @MainActor func testLivePanelPresentsPixelsOnRestoreAndReshow() async throws {
-        guard ProcessInfo.processInfo.environment["SUPERGEM_TEST_PANEL"] == "1" else {
-            throw XCTSkip("Set SUPERGEM_TEST_PANEL=1 to capture the test panel in a Mac desktop session")
-        }
         _ = NSApplication.shared
         let data = try ChatFixture()
         defer { data.close() }
@@ -269,43 +311,5 @@ final class CompanionMotionTests: XCTestCase {
         model.resetPosition()
         try await checkImage()
     }
-
-    func testSubtitleKeepsRequestedHeightAndDoesNotFlipNearThreshold() {
-        let shortScreen = CGRect(x: 0, y: 0, width: 440, height: 360)
-        let tallCompanion = CGRect(x: 100, y: 28, width: 240, height: 300)
-        let constrained = CompanionSubtitles.Placement.fit(companion: tallCompanion, visible: shortScreen, requiredHeight: 112)
-        XCTAssertTrue(shortScreen.contains(constrained.frame))
-        XCTAssertEqual(constrained.frame.height, 112)
-
-        let screen = CGRect(x: 0, y: 0, width: 600, height: 520)
-        let topThreshold = CGRect(x: 100, y: 252, width: 144, height: 144)
-        XCTAssertTrue(CompanionSubtitles.Placement.fit(companion: topThreshold, visible: screen, requiredHeight: 112).above)
-        XCTAssertFalse(CompanionSubtitles.Placement.fit(companion: topThreshold, visible: screen, requiredHeight: 112, wasAbove: false).above)
-        let movedDown = topThreshold.offsetBy(dx: 0, dy: -16)
-        XCTAssertTrue(CompanionSubtitles.Placement.fit(companion: movedDown, visible: screen, requiredHeight: 112, wasAbove: false).above)
-    }
-
-    @MainActor
-    func testMeasuredMultilineCaptionFitsNarrowDisplayWithLargeCompanion() async {
-        let screen = CGRect(x: -380, y: 120, width: 380, height: 620)
-        let model = CGRect(x: screen.minX, y: screen.minY + 60, width: 320, height: 560)
-        let content = CompanionSubtitleView()
-        content.setText(String(repeating: "Длинная фраза для проверки субтитров. ", count: 14), reply: true)
-        let width = CompanionSubtitles.Placement.captionWidth(in: screen)
-        let height = content.requiredHeight(for: width)
-        XCTAssertGreaterThan(height, 112)
-        XCTAssertLessThan(height, screen.height - 12)
-        let placement = CompanionSubtitles.Placement.fit(companion: model, visible: screen, requiredHeight: height)
-        XCTAssertEqual(placement.frame.height, height)
-        XCTAssertTrue(screen.contains(placement.frame))
-    }
-
-    func testCaptionMovesBesideLargeCompanionWhenNeitherVerticalEdgeHasRoom() {
-        let screen = CGRect(x: -1200, y: -200, width: 1200, height: 620)
-        let model = CGRect(x: -1050, y: -170, width: 300, height: 560)
-        let caption = CompanionSubtitles.Placement.fit(companion: model, visible: screen, requiredHeight: 160)
-        XCTAssertTrue(screen.contains(caption.frame))
-        XCTAssertFalse(model.intersects(caption.frame))
-        XCTAssertGreaterThan(caption.frame.minX, model.maxX)
-    }
 }
+#endif

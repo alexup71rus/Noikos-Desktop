@@ -1,3 +1,4 @@
+#if SUPERGEM_INTEGRATION
 import Metal
 import XCTest
 @testable import SuperGemDesktop
@@ -14,7 +15,7 @@ final class MoEBenchmarkTests: XCTestCase {
         let env = ProcessInfo.processInfo.environment
         guard let path = env["SUPERGEM_TEST_MOE"], path.hasPrefix("/"),
               let mode = DesktopCompute.Mode(rawValue: env["SUPERGEM_TEST_MODE"] ?? "") else {
-            throw XCTSkip("Set SUPERGEM_TEST_MOE to a GGUF path and SUPERGEM_TEST_MODE to CPU, GPU or CPU + GPU")
+            throw SuperGemError("Set SUPERGEM_TEST_MOE to a GGUF path and SUPERGEM_TEST_MODE to CPU, GPU or CPU + GPU")
         }
         let url = URL(fileURLWithPath: path)
         let metadata = try ModelMetadata.inspect(weight: url, projector: nil)
@@ -67,3 +68,4 @@ final class MoEBenchmarkTests: XCTestCase {
         await engine.unload()
     }
 }
+#endif

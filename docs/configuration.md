@@ -32,21 +32,26 @@ swift test --filter PortableStorageTests
 swift test --filter ScreenViewingTests
 ```
 
-Опциональные интеграционные тесты на реальных локальных весах:
+### Отдельные проверки на Mac
+
+Обычный прогон не требует весов и не снимает изображение окна персонажа. Для проверок с реальными ресурсами добавьте `-Xswiftc -DSUPERGEM_INTEGRATION` и выберите нужный сценарий через `--filter`. Отсутствие запрошенных файлов или настроек завершает проверку с ошибкой.
+
+Для [проверок движка](../Tests/LiveModelsTests.swift) используйте отдельную папку с моделями из каталога. Сохраните имена файлов по SHA-256. Папка должна находиться на одном томе с временным каталогом macOS, поскольку тест создаёт жёсткие ссылки.
 
 ```sh
-# Проверка локального каталога моделей
-SUPERGEM_TEST_MODELS="$HOME/Library/Application Support/SuperGem Desktop/Models" make test
+# Загрузка, выгрузка и переключение CPU → Metal → CPU с одной моделью GGUF
+SUPERGEM_TEST_MODELS=/path/to/fixtures swift test -j 5 -Xswiftc -DSUPERGEM_INTEGRATION \
+  --filter LiveModelsTests/testPreloadReuseAndReleaseSelectedGGUF
 
-# Сравнение нативного вызова инструментов
-SUPERGEM_TEST_TOOL_MODEL="/path/to/model.gguf" swift test --filter ToolInterfaceExperimentTests
+# Замеры MoE для одного режима. Доступны CPU, GPU и CPU + GPU.
+SUPERGEM_TEST_MOE=/path/to/moe.gguf SUPERGEM_TEST_MODE="CPU + GPU" \
+  swift test -j 5 -Xswiftc -DSUPERGEM_INTEGRATION --filter MoEBenchmarkTests
 
-# Бенчмарк MoE (CPU / GPU / CPU + GPU)
-SUPERGEM_TEST_MOE="/path/to/moe.gguf" SUPERGEM_TEST_MODE="CPU + GPU" swift test --filter MoEBenchmarkTests
-
-# Проверка окна Live2D в графическом сеансе
-SUPERGEM_TEST_PANEL=1 make test
+# Проверка кликов и снимок тестового окна персонажа в графическом сеансе
+SUPERGEM_TEST_PANEL=1 swift test -j 5 -Xswiftc -DSUPERGEM_INTEGRATION --filter CompanionPanelTests
 ```
+
+Весь набор `--filter LiveModelsTests` также проверяет смену числа потоков CPU, кэш истории и обработку двух изображений. Для него нужны Qwen 3.5 и JoyCaption с соответствующими модулями зрения. Доступные методы можно посмотреть через `swift test -j 5 -Xswiftc -DSUPERGEM_INTEGRATION list`.
 
 ## Лицензии
 

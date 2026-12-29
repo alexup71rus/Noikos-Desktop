@@ -111,29 +111,4 @@ final class LocalHTTPTests: XCTestCase {
         XCTAssertEqual(correct.0, 200)
         XCTAssertTrue(String(decoding: correct.1, as: UTF8.self).contains("Готово"))
     }
-
-    @MainActor func testLocalModelOverHTTP() async throws {
-        guard let path = ProcessInfo.processInfo.environment["SUPERGEM_TEST_SERVER"], path.hasPrefix("/") else {
-            throw XCTSkip("Set SUPERGEM_TEST_SERVER to an isolated local GGUF folder")
-        }
-        let files = URL(filePath: path, directoryHint: .isDirectory)
-        var model = try XCTUnwrap(ModelFile.knownModels.filter { $0.weight.isInstalled(in: files) }.min { $0.size < $1.size })
-        model.installedDirectory = files
-        let capabilities = try ModelMetadata.capabilities(weight: model.localURL, projector: model.projectorURL)
-        let compute: DesktopCompute.Mode = ProcessInfo.processInfo.environment["SUPERGEM_TEST_GPU"] == "1" ? .gpu : .cpu
-        let engine = LocalEngine()
-        let bridge = InferenceBridge(engine: engine, model: model, capabilities: capabilities,
-                                     options: LocalOptions(temperature: 0, compute: DesktopCompute(mode: compute)))
-        let (server, base) = try await start(bridge)
-        defer { server.stop() }
-        let models = try await CloudDiscovery.list(base: base, key: key)
-        let profile = try XCTUnwrap(models.first)
-        XCTAssertEqual(profile.thinkingSupport, capabilities.thinking)
-        XCTAssertEqual(profile.vision, capabilities.vision)
-        let request = try RemoteEngine.request(profile: profile, key: key,
-            messages: [Turn(role: "user", text: "Как называется столица Италии? Одним словом.")], tools: [])
-        let reply = try await RemoteEngine.send(request, configuration: .ephemeral, onText: { _ in })
-        XCTAssertTrue(reply.text.lowercased().contains("рим"))
-        await engine.unload()
-    }
 }
