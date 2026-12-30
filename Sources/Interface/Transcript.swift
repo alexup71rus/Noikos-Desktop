@@ -2,10 +2,12 @@ import SwiftUI
 
 struct Transcript: View {
     @EnvironmentObject private var app: ApplicationController
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @ObservedObject var workspace: DesktopWorkspace
     @ObservedObject var chat: ChatSession
     let quick: Bool
     let talking: Bool
+    @Binding var incomingMessages: Set<UUID>
     @State private var editing: ChatItem?
     @State private var deleting: ChatItem?
     @State private var follow = true
@@ -15,7 +17,8 @@ struct Transcript: View {
     @Namespace private var end
 
     var body: some View {
-        Group {
+        let arriving = incomingMessages
+        return Group {
             if quick { quickHistory }
             else { mainHistory }
         }
@@ -42,15 +45,31 @@ struct Transcript: View {
             nearEnd = true
             scrolling = false
         }
+        .task(id: arriving) {
+            guard !arriving.isEmpty else { return }
+            // A row outside the lazy stack's viewport may never appear during this send.
+            try? await Task.sleep(for: .milliseconds(550))
+            guard !Task.isCancelled else { return }
+            incomingMessages.subtract(arriving)
+        }
     }
 
     private func row(_ item: ChatItem) -> some View {
-        MessageRow(item: item, responding: chat.busy && chat.approval == nil && chat.items.last?.id == item.id,
+        let arriving = !reduceMotion && incomingMessages.contains(item.id)
+        let pop = Animation.spring(duration: 0.46, bounce: 0.32).delay(item.user ? 0 : 0.09)
+        return MessageRow(item: item, responding: chat.busy && chat.approval == nil && chat.items.last?.id == item.id,
                    awaitingApproval: chat.approval != nil && chat.items.last?.id == item.id, quick: quick,
                    locked: workspace.blocked || talking,
                    edit: { editing = item }, delete: { deleting = item })
+            .opacity(arriving ? 0 : 1)
+            .scaleEffect(arriving ? 0.78 : 1, anchor: item.user ? .bottomTrailing : .bottomLeading)
+            .offset(y: arriving ? 38 : 0)
+            .animation(reduceMotion ? nil : pop, value: arriving)
             .frame(maxWidth: 706, alignment: item.user ? .trailing : .leading)
             .frame(maxWidth: .infinity)
+            .onAppear {
+                if incomingMessages.contains(item.id) { incomingMessages.remove(item.id) }
+            }
     }
 
     private var quickHistory: some View {

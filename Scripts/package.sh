@@ -117,6 +117,7 @@ lipo "$framework/llama" -thin "$(uname -m)" -output "$stage/llama"
 mv "$stage/llama" "$framework/Versions/A/llama"
 assets=Vendor/SuperGem/Assets.xcassets
 cp "$assets/Prism.imageset/Prism.png" "$contents/Resources/"
+cp Resources/GemCloud.png "$contents/Resources/"
 ditto Vendor/SuperGem/Skills/Bundled "$contents/Resources/Bundled"
 # Desktop QR import uses a file picker instead of the phone camera.
 sed -i '' -e 's/фото или камера/фото/' -e 's/с фото или камеры/с фото/' \

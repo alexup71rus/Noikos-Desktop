@@ -17,6 +17,10 @@ enum SuperGemDesktopApplication {
             _ = ScreenRequestDefaults.current
             _ = ScreenCaptureDefaults.current
             _ = CompanionGaze.Settings.current
+            guard GemCloud.coat != nil else {
+                FileHandle.standardError.write(Data("Bundled GemCloud.png failed validation.\n".utf8))
+                exit(1)
+            }
             _ = GPTLiveScreenInstructions.shared
             // Exercise the signed companion executable at its actual bundle location.
             guard (try? GGUFChatTemplate("{% for m in messages %}{{ m.role }}:{{ m.content }}{% endfor %}")) != nil else {

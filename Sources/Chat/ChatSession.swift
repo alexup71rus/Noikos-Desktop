@@ -28,6 +28,7 @@ final class ChatSession: ObservableObject {
         return hasEmptySlots ? items.filter { $0.removed != true } : items
     }
     @Published private(set) var busy = false
+    let messageSent = PassthroughSubject<(user: UUID, answer: UUID), Never>()
     // Ephemeral, scoped to the assistant turn. Never put progress speech or tool arguments in history.
     let voiceLookup = PassthroughSubject<(turn: UUID, event: VoiceLookupEvent), Never>()
     @Published private(set) var hasUnavailableHistory = false
@@ -610,6 +611,7 @@ final class ChatSession: ObservableObject {
             lastChatMode = request.chatMode
         }
         items += [item, answer]
+        messageSent.send((user: item.id, answer: answer.id))
         if !spoken {
             draft = ""
             attachments = []

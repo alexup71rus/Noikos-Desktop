@@ -1,4 +1,5 @@
 import AppKit
+import SwiftUI
 import XCTest
 @testable import SuperGemDesktop
 
@@ -138,6 +139,23 @@ final class CompanionMotionTests: XCTestCase {
         restored.resetPosition()
         XCTAssertTrue(screen.visibleFrame.contains(try panel().frame))
         XCTAssertNil(data.defaults.object(forKey: "companion.positionOffset"))
+    }
+
+    @MainActor func testCloudKeepsTransparentCornersClickThroughAndJewelClickable() throws {
+        let coat = try XCTUnwrap(GemCloud.coat)
+        let frame = CGRect(x: 0, y: 0, width: 184, height: 184)
+        let jewel = CGPoint(x: 41, y: 33)
+        XCTAssertFalse(CompanionHitRegion.covers(jewel, in: frame, image: coat))
+        for side in [64.0, 98.0, 800.0] {
+            let region = CompanionHitRegion()
+            let view = GemCloud(phase: .idle, animateIdle: false, hitRegion: region)
+                .frame(width: side, height: side)
+            XCTAssertNotNil(ImageRenderer(content: view).cgImage)
+            XCTAssertTrue(region.contains(CGPoint(x: 0.5, y: 0.5)))
+            XCTAssertTrue(region.contains(CGPoint(x: jewel.x / frame.width, y: jewel.y / frame.height)))
+            XCTAssertFalse(region.contains(CGPoint(x: 0.04, y: 0.04)))
+            XCTAssertFalse(region.contains(CGPoint(x: 0.96, y: 0.96)))
+        }
     }
 
     @MainActor func testSpriteAlphaRespectsTransparentPixelsAndImageOrigin() throws {

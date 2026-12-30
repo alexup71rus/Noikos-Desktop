@@ -1,3 +1,4 @@
+import ImageIO
 import SwiftUI
 
 enum CompanionPhase: Equatable {
@@ -54,11 +55,25 @@ struct GemCloud: View {
         .accessibilityValue((speechActive ? CompanionPhase.speaking : phase).accessibilityValue)
     }
 
-    private let ink = Color(red: 0.085, green: 0.047, blue: 0.2)
-    private let violet = Color(red: 0.24, green: 0.13, blue: 0.50)
-    private let iris = Color(red: 0.41, green: 0.27, blue: 0.78)
-    private let lavender = Color(red: 0.67, green: 0.53, blue: 0.97)
-    private let lilac = Color(red: 0.83, green: 0.76, blue: 1)
+    private let ink = Color(red: 0.035, green: 0.015, blue: 0.115)
+    private let violet = Color(red: 0.22, green: 0.06, blue: 0.58)
+    private let iris = Color(red: 0.39, green: 0.21, blue: 0.94)
+    private let lavender = Color(red: 0.72, green: 0.53, blue: 1)
+    private let lilac = Color(red: 0.89, green: 0.84, blue: 1)
+    private let ice = Color(red: 0.47, green: 0.96, blue: 1)
+
+    // The fur is a transparent orthographic render. Reuse its decoded pixels
+    // for the gallery, the live portrait and the panel's click-through test.
+    static let coat: CGImage? = {
+        let url = Bundle.main.bundleURL.pathExtension == "app"
+            ? Bundle.main.url(forResource: "GemCloud", withExtension: "png")
+            : URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+                .deletingLastPathComponent().appending(path: "Resources/GemCloud.png")
+        guard let url, let source = CGImageSourceCreateWithURL(url as CFURL, nil) else { return nil }
+        return CGImageSourceCreateImageAtIndex(source, 0, [kCGImageSourceShouldCacheImmediately: true] as CFDictionary)
+    }()
+    private static let fur = coat.map { Image(decorative: $0, scale: 1).interpolation(.high) }
+    private static let coatBounds = CGRect(x: 13, y: 0, width: 184, height: 184)
 
     private func paint(_ c: inout GraphicsContext, pose: CloudPose, size: CGSize) {
         let t = pose.elapsed
@@ -69,7 +84,7 @@ struct GemCloud: View {
         let pulse = pose.speaking * pose.sound
         let dance = sin(t * 11) * pose.dance
         let lift = wave * 3.5 - pose.happy * (2.7 + wave) - pose.listening * pose.sound * 3
-            - abs(dance) * 9 + pose.sad * 7
+            - abs(dance) * 7.5 + pose.sad * 7
             - pose.ready * 1.3 - pose.attention * 3.8 - gaze.hover * 1.5
         let shadow = ellipse(105, 173, 47 + lift, 4)
         c.fill(shadow, with: .radialGradient(Gradient(colors: [ink.opacity(0.17), ink.opacity(0)]),
@@ -79,22 +94,17 @@ struct GemCloud: View {
                               - 3.5 * pose.attention + 7 * dance - 4 * pose.sad + sin(t * 1.83) * 2 * stillness + gaze.x * 4))
         c.concatenate(CGAffineTransform(a: 1 - abs(gaze.x) * 0.05, b: gaze.x * 0.032,
                                         c: gaze.y * 0.045, d: 1 - abs(gaze.y) * 0.04, tx: 0, ty: 0))
-        c.scaleBy(x: 1 - wave * 0.012 + gaze.hover * 0.026,
-                  y: 1 + wave * 0.014 + gaze.hover * 0.026)
+        // Keep the lifted jewel and the outer tufts inside the panel during a dance.
+        let bodyScale = 1 + gaze.hover * 0.026 - pose.dance * 0.055
+        c.scaleBy(x: bodyScale - wave * 0.012, y: bodyScale + wave * 0.014)
         c.translateBy(x: -105, y: -92)
 
-        let cloud = Self.silhouette
-        c.stroke(cloud, with: .color(ink.opacity(0.20)), lineWidth: 3)
-        c.fill(cloud, with: .linearGradient(Gradient(stops: [
-            .init(color: lilac, location: 0), .init(color: lavender, location: 0.34),
-            .init(color: iris, location: 0.78), .init(color: violet, location: 1)]),
-            startPoint: .init(x: 72, y: 22), endPoint: .init(x: 125, y: 164)))
-        c.fill(cloud, with: .radialGradient(Gradient(colors: [lilac.opacity(0.66 + gaze.hover * 0.06), .clear]),
-               center: .init(x: 108 + gaze.x * 7, y: 72 + gaze.y * 5), startRadius: 9, endRadius: 73))
-        c.fill(cloud, with: .radialGradient(Gradient(colors: [ink.opacity(0.28), .clear]),
-               center: .init(x: 181, y: 129), startRadius: 3, endRadius: 63))
-        c.stroke(cloud, with: .linearGradient(Gradient(colors: [.white, lavender, iris]),
-                 startPoint: .init(x: 80, y: 18), endPoint: .init(x: 115, y: 150)), lineWidth: 2.4)
+        if let fur = Self.fur {
+            c.draw(fur, in: Self.coatBounds)
+        } else {
+            c.fill(Self.silhouette, with: .linearGradient(Gradient(colors: [lilac, lavender, iris, violet]),
+                   startPoint: .init(x: 72, y: 22), endPoint: .init(x: 125, y: 164)))
+        }
 
         var face = c
         face.translateBy(x: 3 + pose.thinking * 5 + (1 - pose.thinking) * 2 * sin(t * 1.1) * stillness + gaze.x * 7.8,
@@ -105,18 +115,19 @@ struct GemCloud: View {
         let shine = CloudPointer.smoothstep((blink - 0.55) / 0.35)
         for side in [-1.0, 1.0] {
             let x = 105 + side * 17
+            let cheek = CGPoint(x: 105 + side * 31, y: 99 - pose.happy * 3)
+            let blush = Color(red: 1, green: 0.38, blue: 0.74)
+            face.fill(ellipse(cheek.x, cheek.y, 13, 11), with: .radialGradient(
+                Gradient(colors: [blush.opacity(0.27 + 0.36 * pose.happy + 0.10 * gaze.hover), .clear]),
+                center: cheek, startRadius: 1, endRadius: 11))
             if pose.happy < 1 {
-                var eyeContext = face
-                eyeContext.opacity *= 1 - pose.happy
-                let openness = 9.4 + pose.ready * 0.65 + pose.listening * 1.6 + pose.attention * 2.5 + gaze.hover * 0.6
+                var eye = face
+                eye.translateBy(x: x, y: 84 + pose.happy * 1.5)
+                eye.opacity *= 1 - pose.happy
+                let openness = 10.1 + pose.ready * 0.65 + pose.listening * 1.6 + pose.attention * 2.5 + gaze.hover * 0.6
                 let ry = openness * blink * (1 - pose.happy * 0.7 - pose.sad * 0.22)
-                let eye = ellipse(x, 84 + pose.happy * 1.5, 6.7, ry)
-                eyeContext.fill(eye, with: .linearGradient(Gradient(colors: [ink, violet]),
-                          startPoint: .init(x: x, y: 83), endPoint: .init(x: x, y: 95)))
-                eyeContext.fill(ellipse(x - 1.9 + gaze.x * 1.4, 84 + (-3.6 + gaze.y) * blink, 2.3, 2.6 * blink),
-                                with: .color(.white.opacity(shine * (1 - pose.happy))))
-                eyeContext.fill(ellipse(x + 2.1 + gaze.x * 1.4, 84 + (3.6 + gaze.y) * blink, 1.2, 1.2 * blink),
-                                with: .color(lilac.opacity(shine * (1 - pose.happy))))
+                eye.scaleBy(x: 1, y: ry / 10)
+                paintEye(&eye, gaze: gaze, shine: shine)
             }
             if pose.happy > 0 {
                 var smile = Path()
@@ -141,22 +152,23 @@ struct GemCloud: View {
             face.stroke(frown, with: .color(ink.opacity(pose.sad)), style: StrokeStyle(lineWidth: 3, lineCap: .round))
         }
         var jewel = c
-        jewel.translateBy(x: 68 + gaze.x * 2, y: 38 - wave * 1.2 + gaze.y * 1.6)
+        jewel.translateBy(x: 70 + gaze.x * 2, y: 41 - wave * 1.2 + gaze.y * 1.6)
         jewel.rotate(by: .degrees(-18 + wave * 4 + gaze.x * 2.5))
         if let hitRegion {
             let body = c.transform.inverted(), gem = jewel.transform.inverted()
-            hitRegion.update { [cloud, outline = Self.outline] unit in
+            hitRegion.update { [outline = Self.outline, coat = Self.coat, bounds = Self.coatBounds,
+                                silhouette = Self.silhouette] unit in
                 let point = CGPoint(x: unit.x * size.width, y: unit.y * size.height)
-                return cloud.contains(point.applying(body)) || outline.contains(point.applying(gem))
+                if outline.contains(point.applying(gem)) { return true }
+                let local = point.applying(body)
+                if let coat {
+                    return CompanionHitRegion.covers(local, in: bounds, image: coat)
+                }
+                return silhouette.contains(local)
             }
         }
-        let tones = [iris, violet, ink, iris, violet, lavender]
-        for (i, facet) in Self.facets.enumerated() {
-            jewel.fill(facet.path, with: .linearGradient(Gradient(colors: [tones[i], tones[(i + 1) % 6]]),
-                        startPoint: facet.start, endPoint: facet.end))
-        }
-        jewel.stroke(Self.outline, with: .color(lilac), lineWidth: 1.7)
-        let glow = 0.88 * pulse + 0.12 * pose.ready + 0.32 * pose.attention
+        paintJewel(&jewel)
+        let glow = 0.68 * pulse + 0.12 * pose.ready + 0.32 * pose.attention
         if glow > 0 {
             jewel.fill(ellipse(0, 0, 32, 32), with: .radialGradient(
                 Gradient(colors: [lilac.opacity(glow), .clear]), center: .zero, startRadius: 2, endRadius: 32))
@@ -171,6 +183,41 @@ struct GemCloud: View {
                 c.stroke(dot, with: .color(lilac.opacity(pose.thinking)), lineWidth: 1.5)
             }
         }
+    }
+
+    private func paintEye(_ c: inout GraphicsContext, gaze: CloudPointer, shine: Double) {
+        let eye = ellipse(0, 0, 7.3, 10)
+        c.fill(ellipse(0, 1, 12, 14), with: .radialGradient(
+            Gradient(colors: [ink.opacity(0.53), .clear]), center: .init(x: 0, y: 1), startRadius: 5, endRadius: 12))
+        c.fill(eye, with: .radialGradient(Gradient(stops: [
+            .init(color: ink, location: 0.0), .init(color: ink, location: 0.54),
+            .init(color: violet, location: 0.89), .init(color: iris, location: 1)]),
+            center: .init(x: -1, y: -4), startRadius: 0, endRadius: 15))
+        c.stroke(eye, with: .color(ink.opacity(0.83)), lineWidth: 0.85)
+        c.opacity *= shine
+        c.fill(ellipse(-0.5, -4.8, 5.3, 3.8), with: .linearGradient(Gradient(colors: [lilac.opacity(0.55), .clear]),
+               startPoint: .init(x: 0, y: -9), endPoint: .init(x: 0, y: -3)))
+        c.translateBy(x: gaze.x * 1.4, y: gaze.y)
+        c.fill(ellipse(-2.2, -4.2, 2.45, 2.65), with: .color(.white))
+        c.fill(ellipse(2.5, 3.6, 1.35, 1.35), with: .color(ice))
+    }
+
+    private func paintJewel(_ c: inout GraphicsContext) {
+        let shade = CGPoint(x: 2, y: 8)
+        c.fill(ellipse(shade.x, shade.y, 24, 24), with: .radialGradient(
+            Gradient(colors: [ink.opacity(0.68), .clear]), center: shade, startRadius: 12, endRadius: 24))
+        let outer = [ice, iris, violet, iris, lavender, ice]
+        let inner = [iris, violet, lavender, ink, violet, iris]
+        for (i, facet) in Self.facets.enumerated() {
+            c.fill(facet.path, with: .linearGradient(Gradient(colors: [inner[i], outer[i]]),
+                   startPoint: .zero, endPoint: facet.end))
+            c.fill(facet.edge, with: .linearGradient(Gradient(colors: [outer[i], outer[(i + 1) % outer.count]]),
+                   startPoint: facet.start, endPoint: facet.end))
+        }
+        c.stroke(Self.outline, with: .linearGradient(Gradient(colors: [.white, ice, lilac, lavender]),
+                 startPoint: .init(x: -11, y: -20), endPoint: .init(x: 11, y: 19)), lineWidth: 1.4)
+        c.fill(ellipse(0, 0, 16, 16), with: .radialGradient(
+            Gradient(colors: [lilac.opacity(0.62), .clear]), center: .zero, startRadius: 0, endRadius: 16))
     }
 
     private static let silhouette = Path { p in
@@ -193,7 +240,13 @@ struct GemCloud: View {
     private static let facets = jewelPoints.indices.map { i in
         let a = jewelPoints[i], b = jewelPoints[(i + 1) % jewelPoints.count]
         let path = Path { p in p.move(to: .zero); p.addLine(to: a); p.addLine(to: b); p.closeSubpath() }
-        return (path: path, start: a, end: b)
+        let edge = Path { p in
+            p.move(to: a)
+            p.addLine(to: b)
+            p.addLine(to: .init(x: a.x * 0.76, y: a.y * 0.76))
+            p.closeSubpath()
+        }
+        return (path: path, edge: edge, start: a, end: b)
     }
 
     private func ellipse(_ x: Double, _ y: Double, _ rx: Double, _ ry: Double) -> Path {

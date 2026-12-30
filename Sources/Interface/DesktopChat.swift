@@ -122,6 +122,7 @@ private struct ClearChatsButton: View {
 private struct MainConversation: View {
     @EnvironmentObject private var app: ApplicationController
     @State private var offerDirect = false
+    @State private var incomingMessages: Set<UUID> = []
     @ObservedObject var workspace: DesktopWorkspace
     @ObservedObject var chat: ChatSession
     @ObservedObject var models: ModelCatalog
@@ -165,7 +166,8 @@ private struct MainConversation: View {
                 }
                 Spacer().frame(height: 24)
             } else {
-                Transcript(workspace: workspace, chat: chat, quick: false, talking: talking)
+                Transcript(workspace: workspace, chat: chat, quick: false, talking: talking,
+                           incomingMessages: $incomingMessages)
             }
             VStack(spacing: 10) {
                 if let approval = chat.approval {
@@ -193,6 +195,9 @@ private struct MainConversation: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(Color(nsColor: .textBackgroundColor))
+        .onReceive(chat.messageSent) { turn in
+            if !direct { incomingMessages = [turn.user, turn.answer] }
+        }
         .onReceive(app.dialogue.$enabled.combineLatest(app.dialogue.$usesGPTLive).map { $0 && $1 }.removeDuplicates()) {
             offerDirect = $0
         }
@@ -267,23 +272,73 @@ struct QuickChat: View {
     @EnvironmentObject private var app: ApplicationController
     @ObservedObject var workspace: DesktopWorkspace
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @State private var talking = false
 
     var body: some View {
-        QuickContent(workspace: workspace, chat: workspace.chat)
-            .id(workspace.tab.id)
-            .padding(.horizontal, QuickPanelLayout.side)
-            .padding(.top, QuickPanelLayout.top)
-            .padding(.bottom, QuickPanelLayout.bottom)
-            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-            .desktopPalette()
-            .modifier(QuickSurface(solid: reduceTransparency))
-            .dropDestination(for: URL.self) { urls, _ in
-                guard !app.dialogue.active else { return false }
-                let files = urls.filter(\.isFileURL)
-                guard !files.isEmpty else { return false }
-                workspace.attach(files)
-                return true
+        let direct = talking && app.dialogue.usesGPTLive
+        VStack(spacing: QuickPanelLayout.gap) {
+            QuickHeader(workspace: workspace, chat: workspace.chat, talking: talking, direct: direct)
+            QuickContent(workspace: workspace, chat: workspace.chat, talking: talking, direct: direct)
+                .id(workspace.tab.id)
+        }
+        .padding(.horizontal, QuickPanelLayout.side)
+        .padding(.top, QuickPanelLayout.top)
+        .padding(.bottom, QuickPanelLayout.bottom)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+        .desktopPalette()
+        .modifier(QuickSurface(solid: reduceTransparency))
+        .onReceive(app.dialogue.$stage.map { $0 != .off }.removeDuplicates()) { talking = $0 }
+        .dropDestination(for: URL.self) { urls, _ in
+            guard !app.dialogue.active else { return false }
+            let files = urls.filter(\.isFileURL)
+            guard !files.isEmpty else { return false }
+            workspace.attach(files)
+            return true
+        }
+    }
+}
+
+private struct QuickHeader: View {
+    @EnvironmentObject private var app: ApplicationController
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @ObservedObject var workspace: DesktopWorkspace
+    @ObservedObject var chat: ChatSession
+    let talking: Bool
+    let direct: Bool
+
+    var body: some View {
+        let showsNewChat = chat.hasTranscript && !talking
+        let sideWidth: CGFloat = 66
+        HStack(spacing: 6) {
+            ZStack(alignment: .leading) {
+                RoundButton("square.and.pencil", "Новый чат") { app.startChat() }
+                    .disabled(!showsNewChat || workspace.navigationBlocked)
+                    .allowsHitTesting(showsNewChat)
+                    .accessibilityHidden(!showsNewChat)
+                    .opacity(showsNewChat ? 1 : 0)
+                    .animation(reduceMotion ? nil : .easeOut(duration: 0.12).delay(showsNewChat ? 0.1 : 0),
+                               value: showsNewChat)
+                RoundButton("gearshape", "Настройки") { app.openSettings(talking ? .voice : app.preferences) }
+                    .offset(x: showsNewChat ? 36 : 0)
+                    .animation(reduceMotion ? nil : .easeInOut(duration: 0.23), value: showsNewChat)
             }
+            .frame(width: sideWidth, alignment: .leading)
+            HStack(spacing: 7) {
+                Prism(size: 24)
+                if direct {
+                    Text("GPT Live · " + app.dialogue.liveVoice.capitalized).font(.headline).lineLimit(1)
+                } else {
+                    ModelMenu(models: workspace.models, chat: chat, memory: workspace.modelMemory, quick: true)
+                        .disabled(talking)
+                }
+            }
+            .frame(maxWidth: .infinity)
+            RoundButton("arrow.up.left.and.arrow.down.right", "Открыть полное окно") { app.showMain() }
+                .accessibilityIdentifier("OpenMain")
+                .frame(width: sideWidth, alignment: .trailing)
+        }
+        .frame(height: QuickPanelLayout.header)
+        .padding(.horizontal, 3)
     }
 }
 
@@ -314,33 +369,15 @@ private struct QuickContent: View {
     @EnvironmentObject private var app: ApplicationController
     @ObservedObject var workspace: DesktopWorkspace
     @ObservedObject var chat: ChatSession
-    @State private var talking = false
+    @State private var incomingMessages: Set<UUID> = []
+    let talking: Bool
+    let direct: Bool
 
     var body: some View {
-        let direct = talking && app.dialogue.usesGPTLive
         VStack(spacing: QuickPanelLayout.gap) {
-            HStack(spacing: 6) {
-                if !chat.hasTranscript || talking {
-                    RoundButton("gearshape", "Настройки") { app.openSettings(talking ? .voice : app.preferences) }
-                } else {
-                    RoundButton("square.and.pencil", "Новый чат") { app.startChat() }.disabled(workspace.navigationBlocked)
-                }
-                Spacer(minLength: 4)
-                HStack(spacing: 7) {
-                    Prism(size: 24)
-                    if direct {
-                        Text("GPT Live · " + app.dialogue.liveVoice.capitalized).font(.headline)
-                    } else {
-                        ModelMenu(models: workspace.models, chat: chat, memory: workspace.modelMemory, quick: true)
-                            .frame(maxWidth: 206, alignment: .leading).disabled(talking)
-                    }
-                }.fixedSize(horizontal: true, vertical: false)
-                Spacer(minLength: 4)
-                RoundButton("arrow.up.left.and.arrow.down.right", "Открыть полное окно") { app.showMain() }
-                    .accessibilityIdentifier("OpenMain")
-            }.frame(height: QuickPanelLayout.header).padding(.horizontal, 3)
             if !direct && chat.hasTranscript {
-                Transcript(workspace: workspace, chat: chat, quick: true, talking: talking)
+                Transcript(workspace: workspace, chat: chat, quick: true, talking: talking,
+                           incomingMessages: $incomingMessages)
             }
             VStack(spacing: 8) {
                 if let approval = chat.approval { ApprovalBar(approval: approval, chat: chat) }
@@ -354,7 +391,9 @@ private struct QuickContent: View {
                 app.fitQuickControls(height)
             }
         }
-        .onReceive(app.dialogue.$stage.map { $0 != .off }.removeDuplicates()) { talking = $0 }
+        .onReceive(chat.messageSent) { turn in
+            if !direct { incomingMessages = [turn.user, turn.answer] }
+        }
     }
 }
 
