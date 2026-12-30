@@ -125,7 +125,6 @@ struct VoiceHoldButton: NSViewRepresentable {
         view.setAccessibilityIdentifier("StartDialogue")
         view.setAccessibilityLabel("Записать голосовое сообщение")
         view.setAccessibilityHelp("Удерживайте для записи. Потяните вверх для Live. Для выбора действия откройте меню.")
-        view.toolTip = "Удерживайте для записи. Потяните вверх для Live."
         return view
     }
 

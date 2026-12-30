@@ -1,0 +1,96 @@
+name: Noikos Desktop
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: desktop-${{ github.ref }}
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
+
+jobs:
+  mac:
+    name: macOS · Apple Silicon
+    runs-on: macos-26
+    timeout-minutes: 45
+    env:
+      SIGN_IDENTITY: '-'
+      JOBS: '3'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Check toolchain and Piper support
+        run: |
+          test "$(uname -m)" = arm64
+          xcodebuild -version
+          cargo --version
+          if ! arch -x86_64 /usr/bin/true; then
+            sudo softwareupdate --install-rosetta --agree-to-license
+          fi
+
+      - name: Build and verify the app
+        run: ./build.sh
+
+      - name: Run non-interactive regression checks
+        run: |
+          export SDKROOT="$(xcrun --sdk macosx --show-sdk-path)"
+          swift test -j "$JOBS" --disable-automatic-resolution \
+            --filter 'ChatConfigurationTests|ContextChangeTests|ContextGaugeTests|CompanionGazeTests|CompanionEmotionTests|VoiceRegressionTests/test(DefaultSpeech|SavedAidar)'
+
+      - name: Check version and validate unpacked archive
+        run: |
+          if [[ "$GITHUB_REF_TYPE" == tag ]]; then
+            ./Scripts/archive.sh "$GITHUB_REF_NAME"
+          else
+            ./Scripts/archive.sh
+          fi
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: Noikos-Desktop-macOS-arm64
+          path: |
+            dist/*.zip
+            dist/*.zip.sha256
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 14
+
+  release:
+    name: Publish Mac release
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    needs: mac
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: Noikos-Desktop-macOS-arm64
+      - name: Publish checked files
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          archive="Noikos-Desktop-${GITHUB_REF_NAME#v}-macOS-arm64.zip"
+          sha256sum --check "$archive.sha256"
+          cat > notes.md <<'END'
+          **Для Mac с Apple Silicon и macOS 15 или новее.**
+
+          Скачайте ZIP с пометкой `macOS-arm64` ниже, распакуйте и перенесите Noikos Desktop в «Программы».
+          Модель можно выбрать при первом запуске. Для озвучки Piper нужна Rosetta 2.
+
+          Сборка с подписью ad hoc, без нотариального заверения Apple.
+          [Установка и первый запуск](https://github.com/alexup71rus/Noikos-Desktop#как-начать)
+          END
+          gh release create "$GITHUB_REF_NAME" "$archive" "$archive.sha256" \
+            --repo "$GITHUB_REPOSITORY" --verify-tag --title "Noikos Desktop ${GITHUB_REF_NAME#v}" \
+            --notes-file notes.md

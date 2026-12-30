@@ -8,7 +8,10 @@ extension ChatSession {
                           streamReasoning: Bool = true) async throws -> Reply {
         try Task.checkCancellation()
         setEarlyVoiceStreaming(tools.isEmpty && streamText)
-        defer { setEarlyVoiceStreaming(false) }
+        defer {
+            setEarlyVoiceStreaming(false)
+            if writingReply.value { writingReply.send(false) }
+        }
         let row = items.count - 1
         self[response: row].status = request.remote == nil ? "Обрабатываю запрос…" : "Жду ответ сервера…"
         let initialText = items[row].text
@@ -39,11 +42,13 @@ extension ChatSession {
                     loading = true
                     self[response: row].status = "Загружаю модуль зрения…"
                 case let .text(value):
+                    if !value.isEmpty && !writingReply.value { writingReply.send(true) }
                     finishThought()
                     self[response: row].status = nil
                     self[response: row].text += value
                 case let .reasoning(value):
                     guard !value.isEmpty else { continue }
+                    if writingReply.value { writingReply.send(false) }
                     if !receivedThought && !self[response: row].reasoning.isEmpty { self[response: row].reasoning += "\n\n" }
                     receivedThought = true
                     if start == nil { start = Date() }

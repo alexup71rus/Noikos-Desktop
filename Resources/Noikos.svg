@@ -1,0 +1,20 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 100 100">
+  <title>Noikos</title>
+  <defs>
+    <linearGradient id="grape" x1=".3" y1="0" x2=".65" y2="1">
+      <stop stop-color="#ab87ff"/>
+      <stop offset=".34" stop-color="#8551ff"/>
+      <stop offset=".68" stop-color="#6222d7"/>
+      <stop offset="1" stop-color="#3c148b"/>
+    </linearGradient>
+  </defs>
+  <path fill="url(#grape)" d="M17 33 Q15 21 20 9 Q22 5 26 9 L40 21 Q43 14 53 9 Q56 8 55 11 L53 18 Q61 13 67 14 Q70 14 67 18 L63 23 Q74 22 89 26 Q94 27 91 31 L84 42 Q94 48 97 55 Q98 58 95 58 L89 58 Q95 64 95 72 Q95 75 92 74 L86 72 Q82 83 68 88 Q56 93 37 89 L34 93 Q32 96 30 93 L26 86 Q11 81 10 69 L5 71 Q1 72 3 67 L9 55 L4 54 Q1 53 3 50 Q8 39 17 33Z"/>
+  <g fill="#fff">
+    <circle cx="34" cy="55" r="12.9"/>
+    <circle cx="66" cy="55" r="12.9"/>
+  </g>
+  <g fill="#251344">
+    <circle cx="34" cy="55" r="6"/>
+    <circle cx="66" cy="55" r="6"/>
+  </g>
+</svg>

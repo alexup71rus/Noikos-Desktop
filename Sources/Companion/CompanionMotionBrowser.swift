@@ -173,7 +173,8 @@ struct CompanionMotionBrowser: View {
         Group {
             switch model {
             case .cloud:
-                GemCloud(phase: phase, level: level, frameRate: rate, animateIdle: idle, previewing: playback != nil)
+                NoikosCat(phase: phase, level: level, frameRate: rate, animateIdle: idle, previewing: playback != nil)
+                    .id(playback?.start)
             case .live(let character):
                 LiveCharacterView(character: character, phase: phase, level: level, frameRate: rate,
                                   followsPointer: false, animateIdle: idle && playback?.isReaction == true,

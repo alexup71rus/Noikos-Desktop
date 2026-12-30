@@ -10,7 +10,7 @@
   },
   "phraseLimit": 20,
   "characterLimit": 120,
-  "preferredSileroSpeaker": 3,
+  "preferredSileroSpeaker": 4,
   "chatInstruction": "Голосовой разговор. Отвечай кратко и естественно, без разметки.",
   "live": {
     "voice": "marin",

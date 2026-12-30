@@ -533,7 +533,7 @@ final class DesktopCompanion: ObservableObject {
             }, panel: panel))
             host.wantsLayer = true
             host.sizingOptions = []
-            host.toolTip = "Клик — анимация • Правая кнопка — меню"
+            host.setAccessibilityHelp("Нажатие запускает анимацию. Правой кнопкой открывается меню.")
             panel.contentView = host
         } else {
             resize()
@@ -611,7 +611,7 @@ final class DesktopCompanion: ObservableObject {
 
 struct CompanionPortrait: View {
     @ObservedObject var companion: DesktopCompanion
-    var pointer: (() -> CloudPointer)? = nil
+    var pointer: (() -> CompanionPointer)? = nil
     var speechPreview: Double? = nil
     weak var panel: CompanionPanel?
 
@@ -640,9 +640,10 @@ struct CompanionPortrait: View {
                                 hitRegion: region)
                 .id(companion.selection)
         } else {
-            GemCloud(phase: phase, level: level, pointer: companion.followsPointer || companion.animateIdle ? pointer : nil,
+            NoikosCat(phase: phase, level: level, pointer: companion.followsPointer || companion.animateIdle ? pointer : nil,
                      frameRate: companion.frameRate, animateIdle: companion.animateIdle, speechActive: speechActive,
-                     hitRegion: region)
+                     clicked: event == .click && phase == .happy, dragging: companion.dragging && phase == .idle,
+                     revision: companion.eventRevision, hitRegion: region)
         }
     }
 }

@@ -31,7 +31,7 @@ final class CompanionMotionTests: XCTestCase {
     }
 
     func testPhaseRetargetingKeepsBothPosesContinuous() {
-        let motion = GemCloudMotion()
+        let motion = CatMotion()
         let interval = 1.0 / 24
         var last = motion.advance(time: 0, phase: .idle, level: 0, pointer: .neutral)
         for frame in 1...30 {
@@ -52,9 +52,9 @@ final class CompanionMotionTests: XCTestCase {
 
     func testPointerApproachAndReleaseOnSecondaryDisplay() {
         let frame = CGRect(x: -720, y: 40, width: 144, height: 144)
-        let nearby = CloudPointer(location: CGPoint(x: -510, y: 146), frame: frame)
-        let close = CloudPointer(location: CGPoint(x: -606, y: 144), frame: frame)
-        let distant = CloudPointer(location: CGPoint(x: -200, y: 144), frame: frame)
+        let nearby = CompanionPointer(location: CGPoint(x: -510, y: 146), frame: frame)
+        let close = CompanionPointer(location: CGPoint(x: -606, y: 144), frame: frame)
+        let distant = CompanionPointer(location: CGPoint(x: -200, y: 144), frame: frame)
         XCTAssertGreaterThan(nearby.x, 0.25)
         XCTAssertGreaterThan(close.x, nearby.x)
         XCTAssertLessThan(close.y, 0)
@@ -62,9 +62,9 @@ final class CompanionMotionTests: XCTestCase {
         XCTAssertEqual(distant.x, 0)
         XCTAssertEqual(distant.hover, 0)
 
-        let motion = GemCloudMotion()
+        let motion = CatMotion()
         _ = motion.advance(time: 0, phase: .idle, level: 0, pointer: close)
-        var pose = CloudPose()
+        var pose = CatPose()
         for step in 1...18 {
             pose = motion.advance(time: Double(step) / 24, phase: .idle, level: 0, pointer: close)
         }
@@ -141,21 +141,147 @@ final class CompanionMotionTests: XCTestCase {
         XCTAssertNil(data.defaults.object(forKey: "companion.positionOffset"))
     }
 
-    @MainActor func testCloudKeepsTransparentCornersClickThroughAndJewelClickable() throws {
-        let coat = try XCTUnwrap(GemCloud.coat)
-        let frame = CGRect(x: 0, y: 0, width: 184, height: 184)
-        let jewel = CGPoint(x: 41, y: 33)
-        XCTAssertFalse(CompanionHitRegion.covers(jewel, in: frame, image: coat))
+    @MainActor func testCatCoatAndTransparentCornersAtBothDisplayScales() throws {
+        let coat = try XCTUnwrap(NoikosCat.coat)
+        XCTAssertEqual(coat.width, 1254)
+        XCTAssertEqual(coat.height, 1254)
         for side in [64.0, 98.0, 800.0] {
-            let region = CompanionHitRegion()
-            let view = GemCloud(phase: .idle, animateIdle: false, hitRegion: region)
-                .frame(width: side, height: side)
-            XCTAssertNotNil(ImageRenderer(content: view).cgImage)
-            XCTAssertTrue(region.contains(CGPoint(x: 0.5, y: 0.5)))
-            XCTAssertTrue(region.contains(CGPoint(x: jewel.x / frame.width, y: jewel.y / frame.height)))
-            XCTAssertFalse(region.contains(CGPoint(x: 0.04, y: 0.04)))
-            XCTAssertFalse(region.contains(CGPoint(x: 0.96, y: 0.96)))
+            for scale in [1.0, 2.0] {
+                let region = CompanionHitRegion()
+                let view = NoikosCat(phase: .idle, animateIdle: false, hitRegion: region)
+                    .frame(width: side, height: side)
+                let renderer = ImageRenderer(content: view)
+                renderer.scale = scale
+                let bitmap = try XCTUnwrap(renderer.cgImage)
+                XCTAssertEqual(bitmap.width, Int(side * scale))
+                XCTAssertEqual(bitmap.height, Int(side * scale))
+                XCTAssertTrue(region.contains(CGPoint(x: 0.5, y: 0.5)))
+                XCTAssertFalse(region.contains(CGPoint(x: 0.22, y: 0.18)))
+                XCTAssertFalse(region.contains(CGPoint(x: 0.04, y: 0.04)))
+                XCTAssertFalse(region.contains(CGPoint(x: 0.96, y: 0.96)))
+            }
         }
+    }
+
+    @MainActor func testCatHitMaskMovesWithRenderedPose() throws {
+        let size = 184.0
+        let region = CompanionHitRegion()
+        let cloud = NoikosCat(phase: .idle, hitRegion: region)
+        func render(_ pose: CatPose) throws -> Set<Int> {
+            let frame = cloud.portrait(pose: pose).frame(width: size, height: size)
+            XCTAssertNotNil(ImageRenderer(content: frame).cgImage)
+            let points = stride(from: 4, to: Int(size), by: 4).flatMap { x in
+                stride(from: 4, to: Int(size), by: 4).map { y in (x, y) }
+            }
+            return Set(points.compactMap { x, y in
+                region.contains(CGPoint(x: Double(x) / size, y: Double(y) / size)) ? x * Int(size) + y : nil
+            })
+        }
+        let resting = try render(CatPose(phase: .idle))
+        let motion = CatMotion()
+        var dancing = CatPose()
+        for frame in 0...16 {
+            dancing = motion.advance(time: Double(frame) / 30, phase: .dance, level: 0, pointer: .neutral)
+        }
+        let moving = try render(dancing)
+        XCTAssertTrue(resting.contains(92 * Int(size) + 92))
+        XCTAssertTrue(moving.contains(92 * Int(size) + 92))
+        XCTAssertFalse(resting.subtracting(moving).isEmpty)
+        XCTAssertFalse(moving.subtracting(resting).isEmpty)
+    }
+
+    func testRepeatedCatClicksCrouchJumpAndLandAtEveryFrameRate() {
+        for rate in CompanionFrameRate.allCases {
+            let motion = CatMotion()
+            var time = 0.0
+            var tilts = [Double]()
+            for revision: UInt64 in [1, 2] {
+                var samples = [CatGesture]()
+                for _ in 0..<rate.rawValue {
+                    let pose = motion.advance(time: time, phase: .happy, level: 0, pointer: .neutral,
+                                              animateIdle: false, clicked: true, revision: revision)
+                    samples.append(pose.gesture)
+                    time += rate.interval
+                }
+                let peak = samples.indices.max { samples[$0].lift < samples[$1].lift }!
+                XCTAssertGreaterThan(samples[peak].lift, 35)
+                XCTAssertGreaterThan(samples[..<peak].map(\.compression).max() ?? 0, 0.08)
+                XCTAssertGreaterThan(samples[peak...].map(\.compression).max() ?? 0, 0.06)
+                XCTAssertLessThan(abs(samples.last!.lift), 1)
+                tilts.append(samples.last!.tilt)
+            }
+            XCTAssertLessThan(tilts[0] * tilts[1], 0)
+        }
+    }
+
+    func testCatOnlyFidgetsWhenEnabledAndStillFollowsThePointer() {
+        let motion = CatMotion()
+        var flick = 0.0
+        for frame in 0...60 {
+            let pose = motion.advance(time: Double(frame) / 30, phase: .idle, level: 0, pointer: .neutral)
+            flick = max(flick, abs(pose.gesture.ear))
+        }
+        XCTAssertGreaterThan(flick, 10)
+        motion.reset()
+        for frame in 0...180 {
+            let pose = motion.advance(time: Double(frame) / 30, phase: .idle, level: 0,
+                                      pointer: .neutral, animateIdle: false)
+            XCTAssertEqual(pose.gesture.ear, 0)
+            XCTAssertEqual(pose.gesture.compression, 0)
+            XCTAssertEqual(pose.eyeOpening, 1)
+        }
+        var pointer = CompanionPointer()
+        pointer.hover = 1
+        pointer.x = 0.6
+        var pose = CatPose()
+        for frame in 181...204 {
+            pose = motion.advance(time: Double(frame) / 30, phase: .idle, level: 0,
+                                  pointer: pointer, animateIdle: false)
+        }
+        XCTAssertGreaterThan(pose.gesture.lean, 20)
+        XCTAssertGreaterThan(pose.gesture.pupil, 0.25)
+        XCTAssertGreaterThan(pose.gesture.tilt, 5)
+    }
+
+    func testCatSettlesAfterDropAndKeepsReactingToSpeech() {
+        let motion = CatMotion()
+        var landing = 0.0
+        var pose = CatPose()
+        for frame in 0...60 {
+            pose = motion.advance(time: Double(frame) / 30, phase: .idle, level: 0, pointer: .neutral,
+                                  animateIdle: false, dragging: frame < 24)
+            if frame >= 24 { landing = max(landing, pose.gesture.compression) }
+        }
+        XCTAssertGreaterThan(landing, 0.08)
+        XCTAssertEqual(pose.gesture.compression, 0, accuracy: 0.001)
+        for frame in 61...90 {
+            pose = motion.advance(time: Double(frame) / 30, phase: .sad, level: 0.85,
+                                  pointer: .neutral, speechActive: true)
+        }
+        XCTAssertGreaterThan(pose.gesture.lift, 15)
+        XCTAssertGreaterThan(pose.gesture.compression, 0.06)
+    }
+
+    func testCatBlinkClosesHoldsAndReleasesWithoutSquashingTheEye() {
+        XCTAssertEqual(NoikosBlink.opening(0), 1)
+        XCTAssertEqual(NoikosBlink.opening(0.044), 0.5, accuracy: 1e-8)
+        XCTAssertEqual(NoikosBlink.opening(0.088), 0, accuracy: 1e-8)
+        XCTAssertEqual(NoikosBlink.opening(0.105), 0)
+        XCTAssertEqual(NoikosBlink.opening(0.120), 0, accuracy: 1e-8)
+        XCTAssertEqual(NoikosBlink.opening(0.192), 0.6875, accuracy: 1e-8)
+        XCTAssertEqual(NoikosBlink.opening(0.264), 1, accuracy: 1e-8)
+    }
+
+    func testCatGazeCentersOnEyesInAppKitCoordinates() {
+        let frame = CGRect(x: -512, y: 190, width: 64, height: 64)
+        let eyes = CGPoint(x: frame.minX + frame.width * 0.493, y: frame.maxY - frame.height * 0.553)
+        let neutral = CompanionPointer(location: eyes, frame: frame)
+        XCTAssertEqual(neutral.x, 0, accuracy: 1e-8)
+        XCTAssertEqual(neutral.y, 0, accuracy: 1e-8)
+        let other = CompanionPointer(location: CGPoint(x: eyes.x + 12, y: eyes.y + 16), frame: frame)
+        let travel = tanh(20 / (frame.width * 0.46 + 12))
+        XCTAssertEqual(other.x, 0.6 * travel, accuracy: 1e-8)
+        XCTAssertEqual(other.y, -0.8 * travel, accuracy: 1e-8)
     }
 
     @MainActor func testSpriteAlphaRespectsTransparentPixelsAndImageOrigin() throws {

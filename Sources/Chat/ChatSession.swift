@@ -28,6 +28,9 @@ final class ChatSession: ObservableObject {
         return hasEmptySlots ? items.filter { $0.removed != true } : items
     }
     @Published private(set) var busy = false
+    // Only the active generation round can be writing. History loads and tool
+    // results can also change the last row, but should never trigger this signal.
+    let writingReply = CurrentValueSubject<Bool, Never>(false)
     let messageSent = PassthroughSubject<(user: UUID, answer: UUID), Never>()
     // Ephemeral, scoped to the assistant turn. Never put progress speech or tool arguments in history.
     let voiceLookup = PassthroughSubject<(turn: UUID, event: VoiceLookupEvent), Never>()

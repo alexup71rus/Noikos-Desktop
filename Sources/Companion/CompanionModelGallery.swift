@@ -13,7 +13,7 @@ enum CompanionGalleryFilter: String, CaseIterable {
 
     var hint: String {
         switch self {
-        case .all: "Все персонажи, включая облако"
+        case .all: "Все персонажи, включая Нойкоса"
         case .live2D: "Модели с подвижными частями. Могут следить за курсором и двигать губами в такт речи."
         case .frames: "Готовые последовательности кадров и спрайты. Без слежения за курсором."
         }
@@ -241,7 +241,7 @@ struct CompanionModelGallery: View {
     private func preview(_ item: GalleryCharacter) -> some View {
         switch item {
         case .cloud:
-            GemCloud(phase: .idle, animateIdle: false)
+            NoikosCat(phase: .idle, animateIdle: false)
                 .frame(width: 106, height: 101)
         case .arch, .pack:
             if let image = item.image {
@@ -402,7 +402,7 @@ private enum GalleryCharacter: Identifiable {
 
     var name: String {
         switch self {
-        case .cloud: "Облако"
+        case .cloud: "Кот Нойкос"
         case .arch: "Arch-chan"
         case .pack(let pack): pack.name
         }

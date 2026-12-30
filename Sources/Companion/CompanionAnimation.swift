@@ -7,7 +7,7 @@ enum CompanionModel {
 
     @MainActor var name: String {
         switch self {
-        case .cloud: "Облако"
+        case .cloud: "Кот Нойкос"
         case .live(let character): character.name
         case .sprite(let sprite): sprite.name
         }

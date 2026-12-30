@@ -452,7 +452,7 @@ final class SpriteMotion {
             displayed = track
         }
         current = image
-        let weight = immediate || previous.isEmpty ? 1 : CloudPointer.smoothstep((time - changed) / 0.24)
+        let weight = immediate || previous.isEmpty ? 1 : CompanionPointer.smoothstep((time - changed) / 0.24)
         if weight >= 1 { previous = [] }
         visible = previous.compactMap { layer in
             let opacity = layer.opacity * (1 - weight)

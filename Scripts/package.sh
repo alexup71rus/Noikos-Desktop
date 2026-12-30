@@ -115,9 +115,7 @@ framework="$contents/Frameworks/llama.framework"
 ditto Vendor/llama.xcframework/macos-arm64_x86_64/llama.framework "$framework"
 lipo "$framework/llama" -thin "$(uname -m)" -output "$stage/llama"
 mv "$stage/llama" "$framework/Versions/A/llama"
-assets=Vendor/Noikos/Assets.xcassets
-cp "$assets/Prism.imageset/Prism.png" "$contents/Resources/"
-cp Resources/GemCloud.png "$contents/Resources/"
+cp Resources/Noikos.svg Resources/Noikos-Fur.png "$contents/Resources/"
 ditto Vendor/Noikos/Skills/Bundled "$contents/Resources/Bundled"
 # Desktop QR import uses a file picker instead of the phone camera.
 sed -i '' -e 's/фото или камера/фото/' -e 's/с фото или камеры/с фото/' \
@@ -146,8 +144,8 @@ fi
 icons="$stage/AppIcon.iconset"
 mkdir -p "$icons"
 for n in 16 32 128 256 512; do
-    sips -z "$n" "$n" "$assets/AppIcon.appiconset/Icon.png" --out "$icons/icon_${n}x${n}.png" >/dev/null
-    sips -z "$((n*2))" "$((n*2))" "$assets/AppIcon.appiconset/Icon.png" --out "$icons/icon_${n}x${n}@2x.png" >/dev/null
+    sips -z "$n" "$n" Resources/AppIcon.png --out "$icons/icon_${n}x${n}.png" >/dev/null
+    sips -z "$((n*2))" "$((n*2))" Resources/AppIcon.png --out "$icons/icon_${n}x${n}@2x.png" >/dev/null
 done
 iconutil -c icns "$icons" -o "$contents/Resources/AppIcon.icns"
 codesign --force --sign "${SIGN_IDENTITY:--}" --timestamp=none "$framework"

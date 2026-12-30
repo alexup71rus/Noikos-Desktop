@@ -20,12 +20,32 @@ final class DesktopExperienceTests: XCTestCase {
         XCTAssertEqual(AssistantRoles(defaults: fixture.defaults).entries, roles.entries)
     }
 
-    @MainActor func testMenuBarGemRetainsTemplateAndChangesFacets() async throws {
-        let idle = MenuBarGem.icon()
-        let frames = (0..<6).map { MenuBarGem.icon(frame: $0) }
-        XCTAssertTrue(frames.allSatisfy { $0.size == idle.size && $0.isTemplate })
-        let representations = try (frames + [idle]).map { try XCTUnwrap($0.tiffRepresentation) }
-        XCTAssertEqual(Set(representations).count, 7)
+    @MainActor func testMenuBarIconsRetainTheSameSizeAndDistinctStaticTemplates() throws {
+        XCTAssertTrue(try XCTUnwrap(NoikosMark.image).isValid)
+        let icons = MenuBarIcon.State.allCases.map { MenuBarIcon.icon($0) }
+        XCTAssertTrue(icons.allSatisfy { $0.size == NSSize(width: 19, height: 19) && $0.isTemplate })
+        let representations: [Data] = try icons.map { try XCTUnwrap($0.tiffRepresentation) }
+        XCTAssertEqual(Set(representations).count, icons.count)
+        for state in MenuBarIcon.State.allCases {
+            let badge = MenuBarIcon.badge(for: state)
+            if state == .approval || state == .muted {
+                XCTAssertFalse(try XCTUnwrap(badge).isTemplate)
+                XCTAssertEqual(badge?.size, icons.first?.size)
+            } else {
+                XCTAssertNil(badge)
+            }
+        }
+    }
+
+    @MainActor func testMenuBarActivityFramesChangeWithoutAnimatingIdle() throws {
+        for state in MenuBarIcon.State.allCases {
+            let frames: [Data] = try (0..<12).map { try XCTUnwrap(MenuBarIcon.icon(state, frame: $0).tiffRepresentation) }
+            if state.animates {
+                XCTAssertGreaterThan(Set(frames).count, 2, String(describing: state))
+            } else {
+                XCTAssertEqual(Set(frames).count, 1, String(describing: state))
+            }
+        }
     }
 
     @MainActor func testExplicitMemorySearchKeepsRoleAndRunsNativeFactLookup() async throws {

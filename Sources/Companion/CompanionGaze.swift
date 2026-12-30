@@ -35,11 +35,11 @@ struct CompanionGaze {
     private var direction = SIMD2<Float>.zero
 
     mutating func cloud(at time: TimeInterval, pointer: CGPoint?, frame: CGRect,
-                        screen: CGRect, animateIdle: Bool) -> CloudPointer {
-        var result = CloudPointer.neutral
+                        screen: CGRect, animateIdle: Bool) -> CompanionPointer {
+        var result = CompanionPointer.neutral
         let vector = sample(at: time, pointer: pointer, frame: frame, screen: screen,
                             eyes: CGPoint(x: frame.midX, y: frame.midY), animateIdle: animateIdle) { point in
-            result = CloudPointer(location: point, frame: frame)
+            result = CompanionPointer(location: point, frame: frame)
             return SIMD2(Float(result.x), -Float(result.y))
         }
         result.x = Double(vector.x)
@@ -74,7 +74,7 @@ struct CompanionGaze {
             let point = CGPoint(x: screen.midX, y: screen.maxY - height * screen.height)
             target = .screen(point)
             let goal = Self.direction(to: point, from: eyes, width: screen.width / 2, height: screen.height / 2)
-            let mix = Float(CloudPointer.smoothstep((time - transitionStart) / settings.transitionDuration))
+            let mix = Float(CompanionPointer.smoothstep((time - transitionStart) / settings.transitionDuration))
             direction = previousDirection + (goal - previousDirection) * mix
         } else {
             target = .neutral

@@ -8,6 +8,13 @@ struct RoleMenu: View {
     var compact = false
     var advice: String?
 
+    private var title: String {
+        let name = roles.current.name
+        guard compact else { return name }
+        let shortName = name.count > 14 ? String(name.prefix(13)) + "…" : name
+        return "Роль · " + shortName
+    }
+
     var body: some View {
         Menu {
             Picker("Роль в чате", selection: Binding(get: { roles.current.id }, set: select)) {
@@ -16,7 +23,7 @@ struct RoleMenu: View {
             Divider()
             Button("Настроить роли…") { app.openSettings(.general) }
         } label: {
-            Label(compact ? "Роль · " + roles.current.name : roles.current.name, systemImage: "person.crop.circle")
+            Label(title, systemImage: "person.crop.circle")
                 .lineLimit(1).truncationMode(.tail)
         }
         .help(advice ?? "Роль в этом чате · " + roles.current.name)

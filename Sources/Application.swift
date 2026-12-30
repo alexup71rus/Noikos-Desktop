@@ -17,8 +17,8 @@ enum NoikosDesktopApplication {
             _ = ScreenRequestDefaults.current
             _ = ScreenCaptureDefaults.current
             _ = CompanionGaze.Settings.current
-            guard GemCloud.coat != nil else {
-                FileHandle.standardError.write(Data("Bundled GemCloud.png failed validation.\n".utf8))
+            guard NoikosCat.coat != nil, NoikosMark.image?.isValid == true else {
+                FileHandle.standardError.write(Data("Bundled Noikos-Fur.png or Noikos.svg failed validation.\n".utf8))
                 exit(1)
             }
             _ = GPTLiveScreenInstructions.shared
@@ -46,7 +46,7 @@ enum NoikosDesktopApplication {
 final class ApplicationController: NSObject, NSApplicationDelegate, ObservableObject, NSWindowDelegate {
     private(set) lazy var workspace = DesktopWorkspace(models: ModelCatalog(), skills: SkillLibrary(), hub: ToolHub())
     private(set) lazy var localServer = LocalModelServer(workspace: workspace)
-    private let menuGem = MenuBarGem()
+    private let menuIcon = MenuBarIcon()
     private var statusItem: NSStatusItem!
     private var chatWindow: NSWindow?
     private var panel: QuickPanel?
@@ -177,6 +177,7 @@ final class ApplicationController: NSObject, NSApplicationDelegate, ObservableOb
             .sink { [weak self] busy, dictating, state, approval in
                 guard let self else { return }
                 let (stage, level, speechLevel, preparing) = state
+                self.menuIcon.speechLevel = speechLevel
                 if approval != nil { self.companion.update(.attention) }
                 else if let speechLevel { self.companion.update(.speaking, level: speechLevel) }
                 else if preparing { self.companion.update(.thinking) }
@@ -193,28 +194,31 @@ final class ApplicationController: NSObject, NSApplicationDelegate, ObservableOb
         dialogue.replyCompleted.sink { [weak self] in self?.companion.completedVoiceReply() }
             .store(in: &panelObservers)
         let voiceStatus = dialogue.$stage.combineLatest(dialogue.$shortcutError, dialogue.$progressText)
-        chat.$busy.combineLatest(chat.$approval, voiceStatus, voice.$listening)
+        let response = chat.$busy.combineLatest(chat.writingReply)
+        response.combineLatest(chat.$approval, voiceStatus, voice.$listening)
             .receive(on: DispatchQueue.main)
-            .sink { [weak self] busy, approval, status, dictating in
+            .sink { [weak self] response, approval, status, dictating in
+                let (busy, writing) = response
                 guard let self, let button = self.statusItem.button else { return }
                 let (stage, shortcutError, progress) = status
-                let state: (String?, String)
-                if approval != nil { state = ("questionmark.circle.fill", "Noikos ждёт подтверждения") }
-                else if dictating { state = ("mic.fill", "Диктовка") }
-                else if let shortcutError, stage == .off, !busy { state = ("mic.slash.fill", shortcutError) }
+                let state: (MenuBarIcon.State, String)
+                if approval != nil { state = (.approval, "Noikos ждёт подтверждения") }
+                else if dictating { state = (.listening, "Диктовка") }
+                else if let shortcutError, stage == .off, !busy { state = (.muted, shortcutError) }
                 else {
                     state = switch stage {
-                    case .listening: (self.dialogue.symbol, self.dialogue.usesGPTLive ? "GPT Live · Слушаю" : "Слушаю")
-                    case .speaking: ("speaker.wave.2.fill", progress ?? "Озвучиваю ответ")
-                    case .waiting, .finishing: (nil, progress ?? "Готовлю ответ")
-                    case .starting: ("waveform", "Включаю микрофон")
-                    case .ready: ("pause.circle", "Разговор по кнопке")
-                    case .off: (nil, busy ? "Noikos отвечает…" : "Noikos")
+                    case .listening: (.listening, self.dialogue.usesGPTLive ? "GPT Live · Слушаю" : "Слушаю")
+                    case .speaking: (.speaking, progress ?? "Озвучиваю ответ")
+                    case .waiting, .finishing: (.thinking, progress ?? "Готовлю ответ")
+                    case .starting: (.listening, "Включаю микрофон")
+                    case .ready: (.ready, "Разговор по кнопке")
+                    case .off where busy && writing: (.writing, "Noikos пишет ответ…")
+                    case .off where busy: (.thinking, "Noikos думает…")
+                    case .off: (.idle, "Noikos")
                     }
                 }
-                let waiting = busy || stage == .waiting || stage == .finishing
-                self.menuGem.display(on: button, waiting: waiting, symbol: state.0, label: state.1)
-                button.toolTip = state.1 + (stage == .off ? "" : " · Правая кнопка — меню разговора")
+                self.menuIcon.display(on: button, state: state.0, label: state.1)
+                button.toolTip = state.0 == .idle ? nil : state.1
                 self.resizePanel()
             }.store(in: &panelObservers)
         chat.$items.map(\.isEmpty).combineLatest(chat.$historyPreview.map { $0?.isEmpty == false })
@@ -369,6 +373,11 @@ final class ApplicationController: NSObject, NSApplicationDelegate, ObservableOb
         if !desktopWindows.contains(window) { desktopWindows.append(window) }
         updateDock()
         if window.isMiniaturized { window.deminiaturize(nil) }
+        // Reorder an existing Settings window so AppKit can place it in the active Space.
+        // Leave an attached sheet in place so AppKit can move it with its parent.
+        if window === settingsWindow, window.isVisible, !window.isOnActiveSpace, window.attachedSheet == nil {
+            window.orderOut(nil)
+        }
         window.makeKeyAndOrderFront(nil)
         updateSettingsLevel()
         var top = window
@@ -458,6 +467,7 @@ final class ApplicationController: NSObject, NSApplicationDelegate, ObservableOb
             window.delegate = self
             window.toolbarStyle = .unified
             window.isReleasedWhenClosed = false
+            window.collectionBehavior.insert(.moveToActiveSpace)
             let initialFrame = window.frame
             let content = NSHostingController(rootView: DesktopPreferences(workspace: workspace).environmentObject(self))
             content.sizingOptions = []
@@ -521,7 +531,7 @@ final class ApplicationController: NSObject, NSApplicationDelegate, ObservableOb
         if closing { return .terminateLater }
         closing = true
         panelObservers.removeAll()
-        menuGem.stop()
+        menuIcon.stop()
         voicePointer.stop()
         voiceShortcut.stop()
         workspace.modelMemory.stop()

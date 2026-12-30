@@ -24,7 +24,7 @@ enum PreferencesPage: String, CaseIterable, Identifiable {
         case .server: "server.rack"
         case .generation: "slider.horizontal.3"
         case .voice: "waveform"
-        case .companion: "cloud"
+        case .companion: "cat"
         case .skills: "square.stack.3d.up"
         case .mcp: "cable.connector"
         case .tools: "wrench.and.screwdriver"
@@ -382,14 +382,13 @@ private struct AboutPreferences: View {
         Form {
             Section {
                 HStack(spacing: 14) {
-                    Prism(size: 52)
+                    NoikosMark(size: 52)
                     VStack(alignment: .leading, spacing: 4) {
                         Text("Noikos Desktop").font(.headline)
                         Text(Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "Сборка для разработки")
                             .foregroundStyle(.secondary)
                     }
                 }
-                Text("Нажмите на кристалл в строке меню для быстрого чата. Правая кнопка открывает меню приложения. Для новой строки нажмите Shift + Return.")
                 Button("Показать данные в Finder") { NSWorkspace.shared.open(DesktopPaths.root) }
                 if let url = Bundle.main.url(forResource: "Licenses", withExtension: nil) {
                     Button("Лицензии компонентов") { NSWorkspace.shared.open(url) }

@@ -48,6 +48,7 @@ final class ChatRegressionTests: XCTestCase {
         session.draft = "Расскажи историю"
         session.send()
         try await fixture.wait { !session.busy }
+        XCTAssertFalse(session.writingReply.value)
         XCTAssertEqual(session.items.last?.text, "Начало ответа")
         XCTAssertEqual(session.items.last?.problem, LocalEngineError.outputLimitReached.localizedDescription)
         await session.saveForBackground()
@@ -107,10 +108,12 @@ final class ChatRegressionTests: XCTestCase {
         app.chat.draft = "First chat"
         app.submit()
         try await fixture.wait { app.chat.items.last?.text == "Partial reply" }
+        XCTAssertTrue(app.chat.writingReply.value)
 
         app.chat.stop()
         await engine.finishStoppedRequest()
         try await fixture.wait { !app.chat.busy }
+        XCTAssertFalse(app.chat.writingReply.value)
         XCTAssertEqual(app.chat.items.last?.interruption, .stopped)
         XCTAssertEqual(app.chat.items.last?.text, "Partial reply")
 

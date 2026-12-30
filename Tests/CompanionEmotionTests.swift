@@ -74,9 +74,9 @@ final class CompanionEmotionTests: XCTestCase {
         XCTAssertEqual(companion.eventRevision, revision)
     }
 
-    func testCloudKeepsSpeechPulseDuringEmotion() {
-        let motion = GemCloudMotion()
-        var pose = CloudPose()
+    func testCatKeepsSpeechPulseDuringEmotion() {
+        let motion = CatMotion()
+        var pose = CatPose()
         for frame in 0..<90 {
             pose = motion.advance(time: Double(frame) / 30, phase: .sad, level: 0.6,
                                   pointer: .neutral, speechActive: true)

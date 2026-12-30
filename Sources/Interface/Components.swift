@@ -24,14 +24,20 @@ struct MaterialBackdrop: NSViewRepresentable {
     func updateNSView(_ nsView: NSVisualEffectView, context: Context) {}
 }
 
-struct Prism: View {
+struct NoikosMark: View {
     var size: CGFloat
-    private static let image = Bundle.main.url(forResource: "Prism", withExtension: "png").flatMap(NSImage.init(contentsOf:))
+    static let image: NSImage? = {
+        let url = Bundle.main.bundleURL.pathExtension == "app"
+            ? Bundle.main.url(forResource: "Noikos", withExtension: "svg")
+            : URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+                .deletingLastPathComponent().appending(path: "Resources/Noikos.svg")
+        return url.flatMap(NSImage.init(contentsOf:))
+    }()
 
     var body: some View {
         Group {
             if let icon = Self.image { Image(nsImage: icon).resizable() }
-            else { Image(systemName: "hexagon.fill").resizable().foregroundStyle(Color.actionFill.gradient) }
+            else { Image(systemName: "cat.fill").resizable().foregroundStyle(Color.actionFill.gradient) }
         }
         .aspectRatio(contentMode: .fit)
         .frame(width: size, height: size)

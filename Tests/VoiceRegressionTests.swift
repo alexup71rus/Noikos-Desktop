@@ -4,6 +4,39 @@ import XCTest
 
 @MainActor
 final class VoiceRegressionTests: XCTestCase {
+    func testDefaultSpeechUsesEugeneWhenSileroIsAvailable() async throws {
+        let suite = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let eugene = try XCTUnwrap(VoiceLibrary.sileroVoice.speakers.first { $0.name == "Евгений" })
+        XCTAssertEqual(SpeechChoice.preferredSpeaker, eugene.id)
+
+        let choice = DialoguePreferences(defaults).choice
+        if SileroSynthesis.available {
+            XCTAssertEqual(choice.voiceID, VoiceLibrary.sileroID)
+            XCTAssertEqual(choice.speakerID, eugene.id)
+        } else {
+            XCTAssertNotEqual(choice.voiceID, VoiceLibrary.sileroID)
+            XCTAssertEqual(choice.speakerID, 0)
+        }
+        XCTAssertNil(defaults.object(forKey: "dialogue.choice"))
+    }
+
+    func testSavedAidarRemainsSelectedAfterDefaultSpeakerChanges() async throws {
+        let suite = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let savedChoice = SpeechChoice(language: "ru", voiceID: VoiceLibrary.sileroID, speakerID: 3, speed: 1.1)
+        let data = try JSONEncoder().encode(savedChoice)
+        defaults.set(data, forKey: "dialogue.choice")
+
+        XCTAssertEqual(VoiceLibrary.sileroVoice.speakers.first { $0.id == savedChoice.speakerID }?.name, "Айдар")
+        XCTAssertEqual(DialoguePreferences(defaults).choice, savedChoice)
+        XCTAssertEqual(defaults.data(forKey: "dialogue.choice"), data)
+    }
+
     func testQuietGPTLiveReplyFinishesWithoutPlaybackIndicator() async throws {
         let socket = QuietReplySocket()
         let audio = QuietReplyAudio()

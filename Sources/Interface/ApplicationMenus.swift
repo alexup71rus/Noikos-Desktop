@@ -81,7 +81,6 @@ extension ApplicationController {
         if companion.enabled {
             let clicks = action("Пропускать клики", #selector(setCompanionClickThrough(_:)), "")
             clicks.state = companion.clickThrough ? .on : .off
-            clicks.toolTip = "Чтобы снова перемещать персонажа, снимите галочку в меню Noikos."
             menu.addItem(clicks)
         }
         addLiveControl(to: menu)

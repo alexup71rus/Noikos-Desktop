@@ -29,7 +29,7 @@ struct CompanionPreferences: View {
                     CompanionPreview(companion: companion)
                     VStack(alignment: .leading, spacing: 12) {
                         Picker("Персонаж", selection: Binding(get: { companion.selection }, set: companion.select)) {
-                            Text("Облако").tag(DesktopCompanion.cloud)
+                            Text("Кот Нойкос").tag(DesktopCompanion.cloud)
                             Text("Arch-chan").tag(DesktopCompanion.arch)
                             ForEach(CompanionModelPack.allCases) { pack in
                                 if companion.installedModels.contains(pack) || companion.selection == pack.id {
@@ -142,19 +142,18 @@ struct CompanionPreferences: View {
                     }
                     Toggle("Следить за курсором вблизи", isOn: $companion.followsPointer)
                         .disabled(companion.sprite != nil)
-                        .help("Персонаж переводит взгляд на курсор, когда вы двигаете им рядом.")
                     if companion.sprite != nil {
-                        Text("Доступно для облака и моделей Live2D.").font(.caption).foregroundStyle(.secondary)
+                        Text("Доступно для Нойкоса и моделей Live2D.").font(.caption).foregroundStyle(.secondary)
                     }
                     Toggle("Движения в покое", isOn: $companion.animateIdle)
-                        .help("У облака и Live2D в покое взгляд плавно перемещается по центру экрана.")
                     Toggle("Поверх полноэкранных приложений", isOn: $companion.showInFullScreen)
                     Toggle("Пропускать клики", isOn: $companion.clickThrough)
                         .accessibilityIdentifier("CompanionClickThrough")
                 }
             } footer: {
-                Text(companion.clickThrough ? "Чтобы переместить персонажа, снимите галочку «Пропускать клики» здесь или в меню Noikos." :
-                     "Клик запускает анимацию. Для чата и других действий нажмите правой кнопкой. Персонажа можно перетащить за край экрана.")
+                if companion.clickThrough {
+                    Text("Пока включён пропуск кликов, персонажа нельзя переместить.")
+                }
             }
         }
         .formStyle(.grouped)

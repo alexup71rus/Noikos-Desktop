@@ -204,7 +204,7 @@ struct Composer: View {
                         .foregroundStyle(.secondary).padding(.top, 2).allowsHitTesting(false)
                 }
             }
-            .help("Return — отправить, Shift + Return — новая строка")
+            .accessibilityHint("Return — отправить, Shift + Return — новая строка")
     }
 
     @ViewBuilder private var selection: some View {
@@ -224,45 +224,29 @@ struct Composer: View {
         Menu {
             Button { adding = true } label: { Label("Прикрепить файл…", systemImage: "paperclip") }
             Button(action: dictate) {
-                Label(voice.listening ? "Завершить диктовку" : "Диктовать текст в macOS", systemImage: "mic")
+                Label(voice.listening ? "Завершить диктовку" : "Диктовать", systemImage: "mic")
             }
             if dialogue.enabled && !voice.listening {
                 Button { app.toggleDialogue() } label: {
                     Label("Начать Live", systemImage: dialogue.symbol)
                 }
             }
+            if quick || chat.modelSupportsTools { Divider() }
             if quick {
                 RoleMenu(roles: workspace.roles, select: { chat.selectRole($0, confirmIn: $contextChange) }, compact: true)
             }
-            Button { app.openSettings(.voice) } label: { Label("Настройки голоса…", systemImage: "waveform") }
-            if chat.modelSupportsTools && chat.toolsEnabled {
-                if quick {
-                    Menu("Навыки", systemImage: "square.stack.3d.up") {
-                        ForEach(chat.availableSkills) { skill in
-                            Button { chat.selectedSkill = skill.id; chat.selectedGroup = nil; workspace.focus += 1 } label: {
-                                Label(skill.title, systemImage: skill.icon)
-                            }.disabled(!chat.isSkillAvailable(skill.id))
-                        }
-                        Divider()
-                        Button("Управление навыками…") { app.openSettings(.skills) }
+            if quick && chat.modelSupportsTools && chat.toolsEnabled {
+                Menu("Навыки", systemImage: "square.stack.3d.up") {
+                    ForEach(chat.availableSkills) { skill in
+                        Button { chat.selectedSkill = skill.id; chat.selectedGroup = nil; workspace.focus += 1 } label: {
+                            Label(skill.title, systemImage: skill.icon)
+                        }.disabled(!chat.isSkillAvailable(skill.id))
                     }
-                }
-                Section("Инструмент на следующий ответ") {
-                    ForEach(ToolGroup.allCases, id: \.self) { group in
-                        if chat.availableTools.contains(where: group.includes) {
-                            Button { chat.selectedGroup = group; chat.selectedSkill = nil; workspace.focus += 1 } label: {
-                                Label(group.rawValue, systemImage: group.icon)
-                            }
-                        }
-                    }
+                    Divider()
+                    Button("Настроить навыки…") { app.openSettings(.skills) }
                 }
             }
-            if chat.modelSupportsTools {
-                Divider()
-                Toggle("Инструменты", isOn: $chat.toolsEnabled)
-                if let advice = chat.toolChangeAdvice { Text(advice) }
-                Button("Настроить инструменты…") { app.openSettings(.tools) }
-            }
+            if chat.modelSupportsTools { toolsMenu }
         } label: {
             Group {
                 if workspace.reading { ProgressView().controlSize(.small) }
@@ -281,8 +265,35 @@ struct Composer: View {
         .fixedSize()
         .frame(width: 32, height: 32)
         .disabled(workspace.blocked)
-        .help("Вложения и инструменты")
         .accessibilityLabel("Вложения и инструменты")
+        .accessibilityIdentifier("ComposerOptions")
+    }
+
+    private var toolsMenu: some View {
+        Menu {
+            if chat.toolsEnabled {
+                let tools = chat.availableTools
+                let groups = ToolGroup.allCases.filter { tools.contains(where: $0.includes) }
+                if !groups.isEmpty {
+                    Section("На один ответ") {
+                        ForEach(groups, id: \.self) { group in
+                            Button {
+                                chat.selectedGroup = group
+                                chat.selectedSkill = nil
+                                workspace.focus += 1
+                            } label: {
+                                Label(group.rawValue, systemImage: group.icon)
+                            }
+                        }
+                    }
+                    Divider()
+                }
+            }
+            Toggle("Включены", isOn: $chat.toolsEnabled)
+            Button("Настроить…") { app.openSettings(.tools) }
+        } label: {
+            Label(chat.toolsEnabled ? "Инструменты" : "Инструменты выкл.", systemImage: "wrench.and.screwdriver")
+        }
     }
 
     private func dictate() {

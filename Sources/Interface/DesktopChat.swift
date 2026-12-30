@@ -140,18 +140,18 @@ private struct MainConversation: View {
             } else if empty {
                 Spacer(minLength: 10)
                 if talking {
-                    Prism(size: 58).shadow(color: Color.indigo.opacity(0.16), radius: 18, y: 6)
+                    NoikosMark(size: 58).shadow(color: Color.indigo.opacity(0.16), radius: 18, y: 6)
                     if direct {
                         LiveSubtitle(dialogue: app.dialogue).padding(.top, 16)
                     } else {
                         Text(models.compactName).font(.title2.weight(.medium)).padding(.top, 15)
                     }
                 } else if models.hasSelection {
-                    Prism(size: 66).shadow(color: Color.indigo.opacity(0.12), radius: 15, y: 7)
+                    NoikosMark(size: 66).shadow(color: Color.indigo.opacity(0.12), radius: 15, y: 7)
                     Text("Чем помочь?")
                         .font(.system(size: 28, weight: .semibold)).padding(.top, 17)
                 } else {
-                    Prism(size: 70)
+                    NoikosMark(size: 70)
                     Text("Noikos").font(.system(size: 28, weight: .semibold)).padding(.top, 12)
                     Text("Выберите модель для первого чата.")
                         .foregroundStyle(.secondary).padding(.top, 6)
@@ -324,7 +324,7 @@ private struct QuickHeader: View {
             }
             .frame(width: sideWidth, alignment: .leading)
             HStack(spacing: 7) {
-                Prism(size: 24)
+                NoikosMark(size: 24)
                 if direct {
                     Text("GPT Live · " + app.dialogue.liveVoice.capitalized).font(.headline).lineLimit(1)
                 } else {
