@@ -80,7 +80,7 @@ struct WebArticle: Sendable {
             request.setValue("text/html, application/xhtml+xml, text/plain", forHTTPHeaderField: "Accept")
             let (bytes, response) = try await session.bytes(for: request)
             defer { bytes.task.cancel() }
-            guard let http = response as? HTTPURLResponse else { throw SuperGemError("Сайт не вернул страницу.") }
+            guard let http = response as? HTTPURLResponse else { throw NoikosError("Сайт не вернул страницу.") }
             if [301, 302, 303, 307, 308].contains(http.statusCode),
                let location = http.value(forHTTPHeaderField: "Location"),
                let next = URL(string: location, relativeTo: target)?.absoluteURL {
@@ -88,13 +88,13 @@ struct WebArticle: Sendable {
                 continue
             }
             guard http.statusCode == 200 else {
-                throw SuperGemError("Сайт вернул HTTP \(http.statusCode). Содержимое страницы недоступно.")
+                throw NoikosError("Сайт вернул HTTP \(http.statusCode). Содержимое страницы недоступно.")
             }
             let mime = response.mimeType?.lowercased() ?? ""
             guard ["text/html", "application/xhtml+xml", "text/plain"].contains(mime) else {
-                throw SuperGemError("По ссылке нет текстовой или HTML-страницы.")
+                throw NoikosError("По ссылке нет текстовой или HTML-страницы.")
             }
-            let tooLarge = SuperGemError("Страница больше 4 МБ. Вставьте нужный фрагмент в чат.")
+            let tooLarge = NoikosError("Страница больше 4 МБ. Вставьте нужный фрагмент в чат.")
             guard response.expectedContentLength <= maxBytes else { throw tooLarge }
             var data = Data()
             for try await byte in bytes {
@@ -106,14 +106,14 @@ struct WebArticle: Sendable {
             let encoding = response.textEncodingName?.lowercased()
             let input = String(data: data, encoding: .utf8) ??
                 String(data: data, encoding: encoding == "windows-1251" ? .windowsCP1251 : .isoLatin1)
-            guard let input, !input.contains("\0") else { throw SuperGemError("Страница не содержит читаемого текста.") }
+            guard let input, !input.contains("\0") else { throw NoikosError("Страница не содержит читаемого текста.") }
             let page: (title: String, text: String)
             if mime == "text/plain" { page = (host, input.trimmingCharacters(in: .whitespacesAndNewlines)) }
             else { page = try ArticleText.extract(input) }
-            guard !page.text.isEmpty else { throw SuperGemError("Нет доступного текста. Вставьте статью в чат.") }
+            guard !page.text.isEmpty else { throw NoikosError("Нет доступного текста. Вставьте статью в чат.") }
             return Self(url: target, title: page.title.isEmpty ? host : String(page.title.prefix(240)), text: page.text)
         }
-        throw SuperGemError("Слишком много перенаправлений при чтении страницы.")
+        throw NoikosError("Слишком много перенаправлений при чтении страницы.")
     }
 
     static func publicHost(_ url: URL) throws -> String {
@@ -124,7 +124,7 @@ struct WebArticle: Sendable {
               host.utf8.allSatisfy({ (97...122).contains($0) || (48...57).contains($0) || $0 == 45 || $0 == 46 }),
               ![".local", ".localhost", ".internal", ".lan", ".home.arpa"].contains(where: host.hasSuffix),
               inet_aton(host, &ip) == 0 else {
-            throw SuperGemError("Для чтения нужна публичная HTTPS-ссылка на сайт без логина и пароля.")
+            throw NoikosError("Для чтения нужна публичная HTTPS-ссылка на сайт без логина и пароля.")
         }
         return host
     }
@@ -135,13 +135,13 @@ struct WebArticle: Sendable {
             var hints = addrinfo()
             hints.ai_socktype = SOCK_STREAM
             guard getaddrinfo(host, "443", &hints, &head) == 0, let head else {
-                throw SuperGemError("Не удалось найти сайт. Проверьте адрес и подключение к интернету.")
+                throw NoikosError("Не удалось найти сайт. Проверьте адрес и подключение к интернету.")
             }
             defer { freeaddrinfo(head) }
             var current: UnsafeMutablePointer<addrinfo>? = head
             while let address = current?.pointee {
                 guard let socket = address.ai_addr, isPublic(socket) || usesSyntheticDNSRoute(socket) else {
-                    throw SuperGemError("Чтение страниц в локальной сети недоступно.")
+                    throw NoikosError("Чтение страниц в локальной сети недоступно.")
                 }
                 current = address.ai_next
             }

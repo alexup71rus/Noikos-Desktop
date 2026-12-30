@@ -13,14 +13,14 @@ struct ChatSnapshot {
         guard !generating, let row = items.firstIndex(where: { $0.id == original.id }),
               items[row].removed != true, items[row].editedAt == original.editedAt,
               items[row].text == original.text else {
-            throw SuperGemError("Сообщение уже изменено или удалено. Откройте его заново.")
+            throw NoikosError("Сообщение уже изменено или удалено. Откройте его заново.")
         }
         let start = row - row % 2
         let answer = start + 1
-        guard items.indices.contains(answer) else { throw SuperGemError("История чата неполная.") }
+        guard items.indices.contains(answer) else { throw NoikosError("История чата неполная.") }
         if let text {
             guard items[row].canEdit, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
-                throw SuperGemError("Введите текст сообщения.")
+                throw NoikosError("Введите текст сообщения.")
             }
             items[row].text = text
             items[row].editedAt = Date()
@@ -93,7 +93,7 @@ final class ChatStore: @unchecked Sendable {
     }
 
     private let directory: URL
-    private let queue = DispatchQueue(label: "SuperGem.chat-history", qos: .utility)
+    private let queue = DispatchQueue(label: "Noikos.chat-history", qos: .utility)
     // Access only on queue.
     private var manifest: Manifest?
     private var firstUncommittedRow: Int?
@@ -147,7 +147,7 @@ final class ChatStore: @unchecked Sendable {
         struct Header: Decodable { let version: Int }
         let decoder = PropertyListDecoder()
         if let header = try? decoder.decode(Header.self, from: data), header.version != 1 {
-            throw SuperGemError("История чата сохранена в неподдерживаемом формате.")
+            throw NoikosError("История чата сохранена в неподдерживаемом формате.")
         }
         guard let index = try? decoder.decode(Manifest.self, from: data), index.valid else { return nil }
         return index
@@ -182,7 +182,7 @@ final class ChatStore: @unchecked Sendable {
                     if files.allSatisfy({ $0 == "Title.plist" }) { return nil }
                 } catch let error as CocoaError where error.code == .fileReadNoSuchFile { return nil }
             }
-            throw SuperGemError("Не удалось прочитать индекс переписки.")
+            throw NoikosError("Не удалось прочитать индекс переписки.")
         }
 
         let decoder = PropertyListDecoder()
@@ -225,7 +225,7 @@ final class ChatStore: @unchecked Sendable {
         items.reserveCapacity(count)
         for position in 0..<split { items.append(try readItem(at: position)) }
         items.append(contentsOf: recent)
-        guard damaged.count < items.count else { throw SuperGemError("Не удалось прочитать сообщения чата.") }
+        guard damaged.count < items.count else { throw NoikosError("Не удалось прочитать сообщения чата.") }
         manifest = index
         damagedRows = damaged
         var result = ChatSnapshot(items: items, contextStart: index.contextStart, currentScope: index.currentScope,
@@ -266,7 +266,7 @@ final class ChatStore: @unchecked Sendable {
     }
 
     private func encodeIndex(_ index: Manifest) throws -> Data {
-        guard index.valid else { throw SuperGemError("Нарушена структура истории чата.") }
+        guard index.valid else { throw NoikosError("Нарушена структура истории чата.") }
         let encoder = PropertyListEncoder()
         encoder.outputFormat = .binary
         return try encoder.encode(index)
@@ -287,7 +287,7 @@ final class ChatStore: @unchecked Sendable {
             }
             queue.async {
                 continuation.resume(with: Result {
-                    guard !self.loadFailed else { throw SuperGemError("Историю чата не удалось открыть.") }
+                    guard !self.loadFailed else { throw NoikosError("Историю чата не удалось открыть.") }
                     // Keep the old manifest readable until the replacement pair is on disk.
                     // A failed checkpoint must be included in this write as well.
                     let clean = self.firstUncommittedRow == nil && self.manifest?.rows.count == previousCount
@@ -314,11 +314,11 @@ final class ChatStore: @unchecked Sendable {
     }
 
     private func commit(_ snapshot: ChatSnapshot, changedFrom row: Int) throws {
-        guard !loadFailed else { throw SuperGemError("Историю чата не удалось открыть.") }
-        guard (0...snapshot.items.count).contains(row) else { throw SuperGemError("Нарушена последовательность сообщений.") }
+        guard !loadFailed else { throw NoikosError("Историю чата не удалось открыть.") }
+        guard (0...snapshot.items.count).contains(row) else { throw NoikosError("Нарушена последовательность сообщений.") }
         let first = min(row, firstUncommittedRow ?? row, manifest?.rows.count ?? 0)
         firstUncommittedRow = first
-        guard try write(snapshot, from: first) else { throw SuperGemError("Не удалось сохранить резервный индекс.") }
+        guard try write(snapshot, from: first) else { throw NoikosError("Не удалось сохранить резервный индекс.") }
         firstUncommittedRow = nil
     }
 
@@ -367,7 +367,7 @@ final class ChatStore: @unchecked Sendable {
     // maintenance pass. Inactive histories have no writer.
     func detachPhotos(_ expired: Set<UUID>) throws {
         guard let index = try decodeIndex(read(indexURL)) else {
-            throw SuperGemError("Не удалось прочитать индекс переписки.")
+            throw NoikosError("Не удалось прочитать индекс переписки.")
         }
         let decoder = PropertyListDecoder()
         let encoder = PropertyListEncoder()
@@ -379,7 +379,7 @@ final class ChatStore: @unchecked Sendable {
             var row = try decoder.decode(Row.self, from: data)
             guard row.item.user == position.isMultiple(of: 2),
                   index.messageIDs == nil || index.messageIDs?[position] == row.item.id else {
-                throw SuperGemError("Повреждена запись истории чата.")
+                throw NoikosError("Повреждена запись истории чата.")
             }
             let removing = expired.intersection(row.photos)
             guard !removing.isEmpty else { continue }
@@ -465,7 +465,7 @@ final class ChatStore: @unchecked Sendable {
                 // Never fall back to a revision that still contains edited/deleted
                 // messages. Only retire the mirror while a usable primary exists.
                 guard try decodeIndex(read(indexURL)) != nil else {
-                    throw SuperGemError("Не удалось проверить сохранённую историю чата.")
+                    throw NoikosError("Не удалось проверить сохранённую историю чата.")
                 }
                 try FileManager.default.removeItem(at: backupURL)
             }

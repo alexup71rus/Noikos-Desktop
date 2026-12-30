@@ -14,7 +14,7 @@ struct SourcesPreferences: View {
             Section {
                 Toggle("Чтение документов", isOn: $hub.libraryEnabled)
             } footer: {
-                Text("SuperGem ищет и читает файлы только в подключённых источниках. Отключение источника сохраняет файлы на диске.")
+                Text("Noikos ищет и читает файлы только в подключённых источниках. Отключение источника сохраняет файлы на диске.")
             }
             Section("Источники") {
                 ForEach(sources.sources) { source in
@@ -24,7 +24,7 @@ struct SourcesPreferences: View {
                             catch { problem = error.localizedDescription }
                         })) {
                             Label {
-                                Text(source.isLocal ? "Папка SuperGem" : source.name)
+                                Text(source.isLocal ? "Папка Noikos" : source.name)
                                     .lineLimit(1).truncationMode(.middle)
                             } icon: {
                                 Image(systemName: source.kind == .folder ? "folder" : "doc.text")
@@ -86,7 +86,7 @@ struct KnowledgePreferences: View {
             Section {
                 Toggle("Поиск по архивам Kiwix", isOn: $hub.kiwixEnabled)
             } footer: {
-                Text("Добавьте энциклопедию или другой архив ZIM, чтобы искать информацию без интернета. При импорте SuperGem создаст свою копию.")
+                Text("Добавьте энциклопедию или другой архив ZIM, чтобы искать информацию без интернета. При импорте Noikos создаст свою копию.")
             }
             Section("Архивы на Mac") {
                 ForEach(store.archives) { archive in
@@ -145,7 +145,7 @@ struct KnowledgePreferences: View {
                presenting: cancelling) { id in
             Button("Оставить", role: .cancel) {}
             Button("Отменить и удалить копию", role: .destructive) { store.cancel(ifCurrent: id) }
-        } message: { _ in Text("SuperGem удалит только незавершённую копию.") }
+        } message: { _ in Text("Noikos удалит только незавершённую копию.") }
         .alert("Удалить копию с Mac?", isPresented: .init(get: { deleting != nil }, set: { if !$0 { deleting = nil } }),
                presenting: deleting) { archive in
             Button("Отмена", role: .cancel) {}

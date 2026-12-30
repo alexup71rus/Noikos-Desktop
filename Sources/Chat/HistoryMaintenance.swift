@@ -6,7 +6,7 @@ import OSLog
 /// chat turn: the composer, voice shortcut and chat switcher remain available.
 @MainActor
 final class HistoryMaintenance {
-    private static let log = Logger(subsystem: "SuperGemDesktop", category: "History")
+    private static let log = Logger(subsystem: "NoikosDesktop", category: "History")
     private weak var workspace: DesktopWorkspace?
     private var subscriptions = Set<AnyCancellable>()
     private var task: Task<Void, Never>?

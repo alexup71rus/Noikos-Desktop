@@ -1,7 +1,7 @@
 import Foundation
 import Network
 import XCTest
-@testable import SuperGemDesktop
+@testable import NoikosDesktop
 
 final class LocalHTTPTests: XCTestCase {
     private let key = String(repeating: "5", count: 64)
@@ -15,7 +15,7 @@ final class LocalHTTPTests: XCTestCase {
                 returned = true
                 switch state {
                 case .ready(let port): continuation.resume(returning: port)
-                case .failed(let reason): continuation.resume(throwing: SuperGemError(reason))
+                case .failed(let reason): continuation.resume(throwing: NoikosError(reason))
                 }
             }
         }

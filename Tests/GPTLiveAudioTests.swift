@@ -1,7 +1,7 @@
 import AVFoundation
 import CoreAudio
 import XCTest
-@testable import SuperGemDesktop
+@testable import NoikosDesktop
 
 final class GPTLiveAudioTests: XCTestCase {
     func testBluetoothAndMixedRoutesAvoidVoiceProcessingIO() {

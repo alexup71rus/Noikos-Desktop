@@ -34,7 +34,7 @@ enum ToolSecrets {
         if status == errSecItemNotFound { return nil }
         guard status == errSecSuccess, let bytes = item as? Data,
               let value = String(data: bytes, encoding: .utf8) else {
-            throw SuperGemError("Не удалось прочитать токен из Связки ключей.")
+            throw NoikosError("Не удалось прочитать токен из Связки ключей.")
         }
         return value
     }
@@ -54,7 +54,7 @@ enum ToolSecrets {
             let status = SecItemDelete(request as CFDictionary)
             if status == errSecSuccess || status == errSecItemNotFound { return }
         }
-        throw SuperGemError("Не удалось обновить токен в Связке ключей.")
+        throw NoikosError("Не удалось обновить токен в Связке ключей.")
     }
 }
 
@@ -115,13 +115,13 @@ final class MCPHTTPTransport {
 
     init(url: URL, token: String?) throws {
         guard validMCPEndpoint(url) else {
-            throw SuperGemError("Укажите HTTPS-адрес или адрес HTTP на этом Mac.")
+            throw NoikosError("Укажите HTTPS-адрес или адрес HTTP на этом Mac.")
         }
         if let token {
             guard url.scheme?.lowercased() == "https" else {
-                throw SuperGemError("Токен MCP можно передавать только по HTTPS.")
+                throw NoikosError("Токен MCP можно передавать только по HTTPS.")
             }
-            guard Self.validToken(token) else { throw SuperGemError("Недопустимый формат токена Bearer.") }
+            guard Self.validToken(token) else { throw NoikosError("Недопустимый формат токена Bearer.") }
         }
         self.url = url
         self.token = token
@@ -175,7 +175,7 @@ final class MCPHTTPTransport {
         let request = try makePost(MCPMessage.request(method, parameters: parameters, id: id))
         do {
             guard let result = try await post(request, expecting: id, initializing: method == "initialize") else {
-                throw SuperGemError("Сервер MCP не вернул ответ на запрос.")
+                throw NoikosError("Сервер MCP не вернул ответ на запрос.")
             }
             return result
         } catch {
@@ -194,9 +194,9 @@ final class MCPHTTPTransport {
             }
             if Task.isCancelled { throw CancellationError() }
             if let urlError = error as? URLError {
-                if urlError.code == .timedOut { throw SuperGemError("Сервер MCP не ответил вовремя.") }
-                if urlError.code == .cancelled { throw SuperGemError("Соединение MCP закрыто.") }
-                throw SuperGemError("Не удалось подключиться к серверу MCP (\(urlError.errorCode)).")
+                if urlError.code == .timedOut { throw NoikosError("Сервер MCP не ответил вовремя.") }
+                if urlError.code == .cancelled { throw NoikosError("Соединение MCP закрыто.") }
+                throw NoikosError("Не удалось подключиться к серверу MCP (\(urlError.errorCode)).")
             }
             throw error
         }
@@ -208,7 +208,7 @@ final class MCPHTTPTransport {
 
     private func makePost(_ message: [String: Any]) throws -> URLRequest {
         try Task.checkCancellation()
-        guard isUsable else { throw SuperGemError("Соединение MCP закрыто.") }
+        guard isUsable else { throw NoikosError("Соединение MCP закрыто.") }
         var request = makeRequest("POST")
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.httpBody = try MCPMessage.encode(message)
@@ -245,17 +245,17 @@ final class MCPHTTPTransport {
         let (bytes, response) = try await http.bytes(for: request)
         defer { bytes.task.cancel() }
         guard let response = response as? HTTPURLResponse else {
-            throw SuperGemError("Нет ответа сервера MCP.")
+            throw NoikosError("Нет ответа сервера MCP.")
         }
         if response.statusCode == 404 && sessionID != nil && !initializing {
             stop()
-            throw SuperGemError("Сеанс MCP завершён сервером. Следующий запрос откроет новый сеанс.")
+            throw NoikosError("Сеанс MCP завершён сервером. Следующий запрос откроет новый сеанс.")
         }
         guard (200..<300).contains(response.statusCode) else {
             if (300..<400).contains(response.statusCode) {
-                throw SuperGemError("Сервер MCP перенаправил запрос. Укажите конечный адрес.")
+                throw NoikosError("Сервер MCP перенаправил запрос. Укажите конечный адрес.")
             }
-            throw SuperGemError("Сервер MCP вернул HTTP \(response.statusCode).")
+            throw NoikosError("Сервер MCP вернул HTTP \(response.statusCode).")
         }
         guard let id else { return nil }
         guard response.expectedContentLength <= Int64(MCPMessage.maximumBytes - stream.receivedBytes) else {
@@ -264,7 +264,7 @@ final class MCPHTTPTransport {
         if initializing, let session = response.value(forHTTPHeaderField: "Mcp-Session-Id") {
             guard session.utf8.count <= 1024, !session.isEmpty,
                   session.utf8.allSatisfy({ (33...126).contains($0) }) else {
-                throw SuperGemError("Сервер MCP вернул неверный идентификатор сеанса.")
+                throw NoikosError("Сервер MCP вернул неверный идентификатор сеанса.")
             }
             sessionID = session
         }
@@ -277,7 +277,7 @@ final class MCPHTTPTransport {
             }
             let message = try MCPMessage.decode(data)
             guard message["id"] as? String == id else {
-                throw SuperGemError("Сервер MCP ответил на другой запрос.")
+                throw NoikosError("Сервер MCP ответил на другой запрос.")
             }
             return try MCPMessage.result(message)
         case "text/event-stream":
@@ -293,7 +293,7 @@ final class MCPHTTPTransport {
                 if let result = try await handleEvent(event, id: id) { return result }
             }
         default:
-            throw SuperGemError("Неподдерживаемый тип ответа сервера MCP.")
+            throw NoikosError("Неподдерживаемый тип ответа сервера MCP.")
         }
     }
 

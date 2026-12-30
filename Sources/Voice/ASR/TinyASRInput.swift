@@ -51,7 +51,7 @@ final class TinyASRInput {
         do {
             let code = try TinyASRRuntime.languageCode(language)
             guard await AVCaptureDevice.requestAccess(for: .audio) else {
-                throw TinyASRError("Разрешите SuperGem Desktop доступ к микрофону в настройках конфиденциальности macOS.")
+                throw TinyASRError("Разрешите Noikos Desktop доступ к микрофону в настройках конфиденциальности macOS.")
             }
             try checkActive(id)
             prepareInput()
@@ -236,7 +236,7 @@ final class TinyASRWorker: @unchecked Sendable {
     private static let maximumBufferedSamples = 8 * Int(TinyASRRuntime.sampleRate)
     private static let maximumPendingSteps = 256
     private let inbox = OSAllocatedUnfairLock(initialState: Inbox())
-    private let queue = DispatchQueue(label: "SuperGem.TinyASR", qos: .userInitiated)
+    private let queue = DispatchQueue(label: "Noikos.TinyASR", qos: .userInitiated)
     private let makeUtterance: (@Sendable (String, Bool) throws -> any TinyASRDecoding)?
     private var runtime: TinyASRRuntime?
     private var active: (id: UUID, utterance: any TinyASRDecoding)?
@@ -389,7 +389,7 @@ final class TinyASRWorker: @unchecked Sendable {
         return try TinyASRRuntime(resources: project.appendingPathComponent("Resources/TinyASR", isDirectory: true),
                                   libraryURL: project.appendingPathComponent("Vendor/VoiceASR/libtinyasr.dylib"))
         #else
-        throw TinyASRError("Модели TinyASR доступны в пакете SuperGem Desktop.app.")
+        throw TinyASRError("Модели TinyASR доступны в пакете Noikos Desktop.app.")
         #endif
     }
 }

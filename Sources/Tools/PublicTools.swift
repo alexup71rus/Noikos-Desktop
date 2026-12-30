@@ -21,7 +21,7 @@ enum PublicTools {
                 searchResult(url: $0.url.absoluteString, title: $0.title, snippet: $0.snippet)
             }
         case .langSearch:
-            guard let langSearchKey = ToolSecrets.get("langsearch") else { throw SuperGemError("Нет ключа LangSearch.") }
+            guard let langSearchKey = ToolSecrets.get("langsearch") else { throw NoikosError("Нет ключа LangSearch.") }
             let body = langSearchBody(query, preferRussianDomains: preferRussianDomains)
             let primary = try await langSearch(body, key: langSearchKey)
             if body["includeDomains"] != nil {
@@ -36,7 +36,7 @@ enum PublicTools {
                 results = primary
             }
         case .brave:
-            guard let braveKey = ToolSecrets.get("brave") else { throw SuperGemError("Нет ключа Brave Search.") }
+            guard let braveKey = ToolSecrets.get("brave") else { throw NoikosError("Нет ключа Brave Search.") }
             let response = try await ToolHTTP.request("https://api.search.brave.com/res/v1/web/search",
                                              query: ["q": query, "count": String(searchResultLimit), "extra_snippets": "true"],
                                              headers: ["X-Subscription-Token": braveKey])
@@ -83,7 +83,7 @@ enum PublicTools {
               let data = response["data"] as? [String: Any],
               let web = data["webPages"] as? [String: Any],
               let rows = web["value"] as? [[String: Any]] else {
-            throw SuperGemError("LangSearch вернул неверный формат данных.")
+            throw NoikosError("LangSearch вернул неверный формат данных.")
         }
         return rows.compactMap {
             searchResult(url: $0["url"], title: $0["name"], snippet: $0["snippet"],
@@ -97,7 +97,7 @@ enum PublicTools {
             "action": "query", "list": "search", "srsearch": query, "srlimit": String(searchResultLimit), "format": "json"
         ])
         if response["error"] != nil {
-            throw SuperGemError("Википедия не смогла выполнить поиск.")
+            throw NoikosError("Википедия не смогла выполнить поиск.")
         }
         let query = response["query"] as? [String: Any]
         let results = query?["search"] as? [[String: Any]] ?? []
@@ -168,7 +168,7 @@ enum ToolHTTP {
                         headers: [String: String] = [:]) async throws -> [String: Any] {
         let response = try await data(url(address, query: query), body: body, headers: headers)
         guard let json = try JSONSerialization.jsonObject(with: response) as? [String: Any] else {
-            throw SuperGemError("Сервис вернул неверный формат данных.")
+            throw NoikosError("Сервис вернул неверный формат данных.")
         }
         return json
     }
@@ -178,13 +178,13 @@ enum ToolHTTP {
         if !query.isEmpty {
             components?.queryItems = query.sorted(by: { $0.key < $1.key }).map { URLQueryItem(name: $0.key, value: $0.value) }
         }
-        guard let url = components?.url else { throw SuperGemError("Некорректный адрес сервиса.") }
+        guard let url = components?.url else { throw NoikosError("Некорректный адрес сервиса.") }
         return url
     }
 
     static func data(_ url: URL, body: Data? = nil, headers: [String: String] = [:]) async throws -> Data {
         var request = URLRequest(url: url, timeoutInterval: 15)
-        request.setValue("SuperGemDesktop/1.0 (macOS)", forHTTPHeaderField: "User-Agent")
+        request.setValue("NoikosDesktop/1.0 (macOS)", forHTTPHeaderField: "User-Agent")
         request.setValue("application/json", forHTTPHeaderField: "Accept")
         if let body {
             request.httpMethod = "POST"
@@ -201,7 +201,7 @@ enum ToolHTTP {
         defer { session.invalidateAndCancel() }
         let (data, response) = try await session.data(for: request)
         guard let status = (response as? HTTPURLResponse)?.statusCode, (200..<300).contains(status) else {
-            throw SuperGemError("Сервис \(url.host ?? "") вернул HTTP \((response as? HTTPURLResponse)?.statusCode ?? 0).")
+            throw NoikosError("Сервис \(url.host ?? "") вернул HTTP \((response as? HTTPURLResponse)?.statusCode ?? 0).")
         }
         return data
     }

@@ -299,7 +299,7 @@ enum LocalGeneration {
         guard bytes <= maximumPromptBytes else { throw LocalEngineError.promptTooLong }
         var tokens = [llama_token](repeating: 0, count: maxTokens)
         let count = formatted.withCString { text in
-            sg_tokenize_prompt(vocab, text, Int32(bytes), &tokens, Int32(maxTokens))
+            noikos_tokenize_prompt(vocab, text, Int32(bytes), &tokens, Int32(maxTokens))
         }
         if count < 0 {
             if count != Int32.min { onUsage(-Int(count)) }

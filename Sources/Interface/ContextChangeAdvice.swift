@@ -107,7 +107,7 @@ extension ChatSession {
             ? "После изменения окна модель заново прочитает историю этого чата."
             : "При следующем ответе часть истории может не поместиться в выбранное окно."
         ContextChangeConfirmation.request(
-            message + (compaction ? " SuperGem может запросить сводку. Сообщения в чате сохранятся." : ""),
+            message + (compaction ? " Noikos может запросить сводку. Сообщения в чате сохранятся." : ""),
             when: hasLocalContext || (hasRetainedContext && compaction), in: pending
         ) {
             guard self.catalog.selectionID == selection else { return }

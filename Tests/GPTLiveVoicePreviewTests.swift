@@ -1,6 +1,6 @@
 import Foundation
 import XCTest
-@testable import SuperGemDesktop
+@testable import NoikosDesktop
 
 final class GPTLiveVoicePreviewTests: XCTestCase {
     private static let speech = Data(repeating: 0x20, count: 960)

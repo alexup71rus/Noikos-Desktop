@@ -1,6 +1,6 @@
 import XCTest
 import AppKit
-@testable import SuperGemDesktop
+@testable import NoikosDesktop
 
 final class VoiceShortcutTests: XCTestCase {
     func testFreshOptionOnlyAndNoRepeatedStarts() {

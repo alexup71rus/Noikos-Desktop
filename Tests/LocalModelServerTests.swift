@@ -1,7 +1,7 @@
 import CoreImage
 import XCTest
 import Vision
-@testable import SuperGemDesktop
+@testable import NoikosDesktop
 
 final class LocalModelServerTests: XCTestCase {
     @MainActor func testLaunchAndKeyRotationStayOnSelectedInterface() async throws {
@@ -86,8 +86,8 @@ final class LocalModelServerTests: XCTestCase {
 
     @MainActor func testPhoneConnectionQRCanBeRead() throws {
         let payload = try XCTUnwrap(String(data: JSONEncoder().encode([
-            "format": "supergem.provider.v1", "key": String(repeating: "1", count: 64),
-            "base": "http://192.168.10.31:12478/v1", "name": "SuperGem Desktop",
+            "format": "noikos.provider.v1", "key": String(repeating: "1", count: 64),
+            "base": "http://192.168.10.31:12478/v1", "name": "Noikos Desktop",
             "model": "qwen-3-5-4b-12345678"
         ]), encoding: .utf8))
         let code = try XCTUnwrap(LocalServerSettings.qrCode(payload))

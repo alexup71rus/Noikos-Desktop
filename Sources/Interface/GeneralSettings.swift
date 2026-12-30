@@ -37,8 +37,10 @@ struct LoginItemService {
     static var mainApp: Self {
         guard let id = Bundle.main.bundleIdentifier, Bundle.main.bundleURL.pathExtension == "app",
               let library = FileManager.default.urls(for: .libraryDirectory, in: .userDomainMask).first else { return native }
-        return LocalLoginItem(directory: library.appendingPathComponent("LaunchAgents"),
-                              app: Bundle.main.bundleURL, identifier: id).service(native: native)
+        let local = LocalLoginItem(directory: library.appendingPathComponent("LaunchAgents"),
+                                   app: Bundle.main.bundleURL, identifier: id)
+        try? local.updateInstalledPath()
+        return local.service(native: native)
     }
 }
 
@@ -155,15 +157,16 @@ private struct StoragePreferencesSection: View {
     @State private var editing = false
     @State private var path = ""
     @State private var problem: String?
-    @State private var configured = DesktopPaths.configuredRoot()
-    @State private var needsRestart = false
+    @State private var pendingRoot: URL?
+    @State private var settingsRestored = false
     @State private var storageExpanded = false
     @State private var summary: StorageMaintenance.Summary?
     @State private var scanning = false
     @State private var statusMessage: String?
 
     private var activeRoot: URL { DesktopPaths.root }
-    private var displayedRoot: URL { DesktopPaths.isPortableOverride ? activeRoot : (configured ?? DesktopPaths.defaultRoot) }
+    private var displayedRoot: URL { pendingRoot ?? activeRoot }
+    private var needsRestart: Bool { pendingRoot != nil || settingsRestored }
 
     var body: some View {
         Section {
@@ -175,7 +178,7 @@ private struct StoragePreferencesSection: View {
                         .font(.caption).foregroundStyle(.secondary)
                         .textSelection(.enabled).help(displayedRoot.path)
                     if needsRestart {
-                        Text("Новый путь начнёт действовать после перезапуска SuperGem.")
+                        Text("Новый путь начнёт действовать после перезапуска Noikos.")
                             .font(.caption).foregroundStyle(Color.warningText)
                     }
                 }
@@ -254,11 +257,11 @@ private struct StoragePreferencesSection: View {
         } header: {
             Text("Данные и переносимость")
         } footer: {
-            Text("Все чаты, базы Kiwix, голоса, персонажи и переносимый Settings.json хранятся в папке данных. Для портативного запуска с внешнего диска создайте рядом с приложением папку SuperGemData или задайте SUPERGEM_DATA_DIR.")
+            Text("Все чаты, базы Kiwix, голоса, персонажи и переносимый Settings.json хранятся в папке данных. Для портативного запуска с внешнего диска создайте рядом с приложением папку NoikosData или задайте NOIKOS_DATA_DIR.")
         }
         .sheet(isPresented: $editing) {
             VStack(alignment: .leading, spacing: 14) {
-                Text("Папка данных SuperGem").font(.headline)
+                Text("Папка данных Noikos").font(.headline)
                 Text("Выберите папку для хранения чатов, баз Kiwix, голосов, персонажей и настроек. Существующие файлы автоматически не перемещаются; перенесите их вручную перед перезапуском.")
                     .fixedSize(horizontal: false, vertical: true)
                 HStack {
@@ -296,8 +299,8 @@ private struct StoragePreferencesSection: View {
     private func apply(_ url: URL?) {
         do {
             try DesktopPaths.setConfiguredRoot(url)
-            configured = DesktopPaths.configuredRoot()
-            needsRestart = displayedRoot.standardizedFileURL.path != activeRoot.standardizedFileURL.path
+            let nextRoot = DesktopPaths.configuredRoot() ?? DesktopPaths.defaultRoot
+            pendingRoot = nextRoot.standardizedFileURL.path == activeRoot.standardizedFileURL.path ? nil : nextRoot
             editing = false
         } catch { problem = error.localizedDescription }
     }
@@ -355,8 +358,8 @@ private struct StoragePreferencesSection: View {
     private func restoreSettings() {
         do {
             let count = try PortableSettings.restore(into: .standard, from: activeRoot)
-            needsRestart = true
-            statusMessage = "Восстановлено параметров: \(count). Перезапустите SuperGem."
+            settingsRestored = true
+            statusMessage = "Восстановлено параметров: \(count). Перезапустите Noikos."
         } catch {
             statusMessage = "Не удалось восстановить настройки: \(error.localizedDescription)"
         }

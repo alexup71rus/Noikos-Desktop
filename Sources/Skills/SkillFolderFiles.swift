@@ -16,7 +16,7 @@ final class SkillFolderFiles {
 
     private init(_ url: URL, descriptor: Int32) throws {
         guard descriptor >= 0 else {
-            throw SuperGemError("Не удалось открыть папку «\(url.lastPathComponent)». Выберите обычную папку.")
+            throw NoikosError("Не удалось открыть папку «\(url.lastPathComponent)». Выберите обычную папку.")
         }
         self.url = url
         self.descriptor = descriptor
@@ -47,7 +47,7 @@ final class SkillFolderFiles {
     func createFolder(_ name: String, allowExisting: Bool = false) throws {
         try checkComponent(name)
         if mkdirat(descriptor, name, 0o700) != 0, !(allowExisting && errno == EEXIST) {
-            throw SuperGemError("Не удалось создать папку «\(name)».")
+            throw NoikosError("Не удалось создать папку «\(name)».")
         }
     }
 
@@ -114,7 +114,7 @@ final class SkillFolderFiles {
 
     func readText(_ name: String, limit: Int) throws -> String {
         guard let text = String(data: try read(name, limit: limit), encoding: .utf8) else {
-            throw SuperGemError("Файл «\(name)» должен быть в кодировке UTF-8.")
+            throw NoikosError("Файл «\(name)» должен быть в кодировке UTF-8.")
         }
         return text
     }
@@ -140,7 +140,7 @@ final class SkillFolderFiles {
         try checkComponent(name)
         try checkComponent(target)
         guard renameatx_np(descriptor, name, destination.descriptor, target, UInt32(RENAME_EXCL)) == 0 else {
-            throw SuperGemError("Не удалось сохранить «\(target)» в выбранной папке.")
+            throw NoikosError("Не удалось сохранить «\(target)» в выбранной папке.")
         }
     }
 
@@ -164,7 +164,7 @@ final class SkillFolderFiles {
         }
     }
 
-    private func fileError(_ name: String) -> SuperGemError {
-        SuperGemError("«\(name)» — недоступный или неподдерживаемый файл навыка.")
+    private func fileError(_ name: String) -> NoikosError {
+        NoikosError("«\(name)» — недоступный или неподдерживаемый файл навыка.")
     }
 }

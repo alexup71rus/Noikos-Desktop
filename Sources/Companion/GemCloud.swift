@@ -51,7 +51,7 @@ struct GemCloud: View {
             settled = resting
         }
         .onChange(of: paused) { motion.reset() }
-        .accessibilityLabel("Облако SuperGem")
+        .accessibilityLabel("Облако Noikos")
         .accessibilityValue((speechActive ? CompanionPhase.speaking : phase).accessibilityValue)
     }
 

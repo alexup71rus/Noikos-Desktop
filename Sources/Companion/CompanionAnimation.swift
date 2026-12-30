@@ -21,7 +21,7 @@ enum CompanionModel {
         let phases: [CompanionPhase] = [.idle, .listening, .thinking, .speaking, .happy, .dance, .sad, .attention, .ready]
         switch self {
         case .cloud:
-            append("Реакции SuperGem", phases.map(CompanionAnimation.reaction))
+            append("Реакции Noikos", phases.map(CompanionAnimation.reaction))
         case .live(let character):
             let library = character.motionLibrary
             let automatic = phases.flatMap { phase in library.filter { $0.phase == phase } }
@@ -29,11 +29,11 @@ enum CompanionModel {
             append("Другие движения", library.filter { $0.phase == nil }.map(CompanionAnimation.motion))
             append("Выражения и эффекты", character.expressionLibrary.map(CompanionAnimation.expression))
             let reactions = phases.filter { character.canAnimate($0) }
-            append("Реакции SuperGem", reactions.map(CompanionAnimation.reaction))
+            append("Реакции Noikos", reactions.map(CompanionAnimation.reaction))
         case .sprite(let sprite):
             let tracks = sprite.motionLibrary
             append("Движения модели", tracks.map(CompanionAnimation.track))
-            append("Реакции SuperGem", [.reaction(.speaking)])
+            append("Реакции Noikos", [.reaction(.speaking)])
         }
         return sections
     }

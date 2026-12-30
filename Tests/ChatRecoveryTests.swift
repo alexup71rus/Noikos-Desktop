@@ -1,6 +1,6 @@
 import Combine
 import XCTest
-@testable import SuperGemDesktop
+@testable import NoikosDesktop
 
 @MainActor
 final class ChatRecoveryTests: XCTestCase {

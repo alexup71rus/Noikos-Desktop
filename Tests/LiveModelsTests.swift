@@ -1,16 +1,16 @@
-#if SUPERGEM_INTEGRATION
+#if NOIKOS_INTEGRATION
 import ImageIO
 import Metal
 import UniformTypeIdentifiers
 import XCTest
 import os
-@testable import SuperGemDesktop
+@testable import NoikosDesktop
 
 /// Only explicitly provided local weights. No model downloads or saved conversations.
 final class LiveModelsTests: XCTestCase {
     private func modelsDirectory() throws -> URL {
-        guard let path = ProcessInfo.processInfo.environment["SUPERGEM_TEST_MODELS"], path.hasPrefix("/") else {
-            throw SuperGemError("Set SUPERGEM_TEST_MODELS to an isolated directory of test weights.")
+        guard let path = ProcessInfo.processInfo.environment["NOIKOS_TEST_MODELS"], path.hasPrefix("/") else {
+            throw NoikosError("Set NOIKOS_TEST_MODELS to an isolated directory of test weights.")
         }
         return URL(filePath: path, directoryHint: .isDirectory)
     }
@@ -30,7 +30,7 @@ final class LiveModelsTests: XCTestCase {
         let directory = try modelsDirectory()
         guard let model = ModelFile.knownModels.first(where: {
             $0.family == .qwen35 && !$0.isLiteRT && $0.weight.isInstalled(in: directory)
-        }) else { throw SuperGemError("No installed Qwen 3.5 GGUF") }
+        }) else { throw NoikosError("No installed Qwen 3.5 GGUF") }
         let engine = LocalEngine()
         let file = model.weight.localURL(in: directory)
         let tool = ScreenRequestControl.look
@@ -75,7 +75,7 @@ final class LiveModelsTests: XCTestCase {
         let directory = try modelsDirectory()
         guard let model = ModelFile.knownModels.first(where: {
             $0.family == .qwen35 && !$0.isLiteRT && $0.weight.isInstalled(in: directory) && $0.projectorURL(in: directory) != nil
-        }) else { throw SuperGemError("No installed Qwen 3.5 with vision") }
+        }) else { throw NoikosError("No installed Qwen 3.5 with vision") }
         let engine = LocalEngine()
         let file = model.weight.localURL(in: directory)
         var tool = ScreenRequestControl.look

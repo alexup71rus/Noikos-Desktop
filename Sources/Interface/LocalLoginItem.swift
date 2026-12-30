@@ -26,12 +26,31 @@ struct LocalLoginItem {
         self.approval = approval
     }
 
+    // Only migrate a login item previously created for this exact installation.
+    func updateInstalledPath() throws {
+        let path = URL(fileURLWithPath: job.ProgramArguments[2])
+        guard path.lastPathComponent == "Noikos Desktop.app" else { return }
+        let previous = path.deletingLastPathComponent().appendingPathComponent("SuperGem Desktop.app")
+        guard !FileManager.default.fileExists(atPath: previous.path),
+              let data = savedData, let entry = try? PropertyListDecoder().decode(Job.self, from: data),
+              entry.Label == job.Label,
+              entry.ProgramArguments == ["/usr/bin/open", "-g", previous.path, "--args", "--background"],
+              entry.AssociatedBundleIdentifiers == job.AssociatedBundleIdentifiers,
+              entry.RunAtLoad == job.RunAtLoad, entry.LimitLoadToSessionType == job.LimitLoadToSessionType else { return }
+        guard var plist = try PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any] else { return }
+        plist["ProgramArguments"] = job.ProgramArguments
+        try PropertyListSerialization.data(fromPropertyList: plist, format: .xml, options: 0).write(to: url, options: .atomic)
+    }
+
     private var installed: Bool {
+        guard let data = savedData else { return false }
+        return (try? PropertyListDecoder().decode(Job.self, from: data)) == job
+    }
+
+    private var savedData: Data? {
         guard let values = try? url.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey]),
-              values.isRegularFile == true, values.isSymbolicLink != true, (values.fileSize ?? Int.max) < 16_384,
-              let data = try? Data(contentsOf: url),
-              let entry = try? PropertyListDecoder().decode(Job.self, from: data) else { return false }
-        return entry == job
+              values.isRegularFile == true, values.isSymbolicLink != true, (values.fileSize ?? Int.max) < 16_384 else { return nil }
+        return try? Data(contentsOf: url)
     }
 
     func service(native: LoginItemService) -> LoginItemService {

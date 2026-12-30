@@ -141,7 +141,7 @@ extension ChatSession {
                 do {
                     let available = try toolCatalog(plan)
                     guard available.contains(where: { $0.name == call.name }) else {
-                        throw SuperGemError("Инструмент больше недоступен.")
+                        throw NoikosError("Инструмент больше недоступен.")
                     }
                     result = try await execute(call, remote: request.remote != nil, limit: request.limit,
                                                preceding: messages + toolRound, voice: voice,

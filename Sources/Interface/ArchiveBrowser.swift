@@ -43,7 +43,7 @@ struct ArchiveBrowser: View {
         } message: { book in
             let replaces = store.archives.contains { $0.book?.series == book.series }
             Text([book.label, details(book), replaces
-                  ? "SuperGem заменит предыдущий выпуск после проверки нового. На время загрузки нужно место для обоих."
+                  ? "Noikos заменит предыдущий выпуск после проверки нового. На время загрузки нужно место для обоих."
                   : ""].filter { !$0.isEmpty }.joined(separator: "\n"))
         }
     }

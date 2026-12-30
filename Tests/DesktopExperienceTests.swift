@@ -1,5 +1,5 @@
 import XCTest
-@testable import SuperGemDesktop
+@testable import NoikosDesktop
 
 final class DesktopExperienceTests: XCTestCase {
     @MainActor func testRolesMergePreservesEditsCustomNameAndDefault() async throws {

@@ -1,6 +1,6 @@
 import Foundation
 import XCTest
-@testable import SuperGemDesktop
+@testable import NoikosDesktop
 
 private struct AssertionFailure: LocalizedError {
     let errorDescription: String?
@@ -223,10 +223,10 @@ final class MCPTransportTests: XCTestCase {
             let script = ScriptedEngine([
                 { _, tools in
                     XCTAssertTrue(tools.contains { $0.name == "stock" })
-                    return Reply(text: "", calls: [.init(name: "stock", arguments: ["sku": "SG42"])])
+                    return Reply(text: "", calls: [.init(name: "stock", arguments: ["sku": "NK42"])])
                 },
                 { messages, _ in
-                    XCTAssertEqual(messages.last?.text, "SG42: 37 шт.")
+                    XCTAssertEqual(messages.last?.text, "NK42: 37 шт.")
                     return Reply(text: "37")
                 }
             ])
@@ -236,7 +236,7 @@ final class MCPTransportTests: XCTestCase {
             data.hub.setApproval(true, for: server)
             XCTAssertTrue(chat.isSkillAvailable("inventory"))
             chat.selectedSkill = "inventory"
-            chat.draft = "Сколько осталось SG42?"
+            chat.draft = "Сколько осталось NK42?"
             chat.send()
             try await data.wait { chat.approval != nil || !chat.busy }
             let proposal = try XCTUnwrap(chat.approval)
@@ -326,12 +326,12 @@ final class MCPTransportTests: XCTestCase {
             XCTAssertEqual(hub.serverForDiscovery(question: "Через MCP warehouse.", pinned: nil), "Warehouse")
             XCTAssertEqual(hub.serverForDiscovery(question: "", pinned: .mcp), "Warehouse")
             XCTAssertThrowsError(try hub.proposal(for: ToolCall(name: "mcp_call", arguments: [
-                "server": "Warehouse", "tool": "check_stock", "arguments": ["sku": "SG42"]
+                "server": "Warehouse", "tool": "check_stock", "arguments": ["sku": "NK42"]
             ])))
             let stock: ScriptedEngine.Step = { _, tools in
                 let lookup = try XCTUnwrap(tools.first { $0.name.hasSuffix("check_stock") })
                 XCTAssertEqual(lookup.schema["required"] as? [String], ["sku"])
-                return Reply(text: "", calls: [.init(name: lookup.name, arguments: ["sku": "SG42"])])
+                return Reply(text: "", calls: [.init(name: lookup.name, arguments: ["sku": "NK42"])])
             }
             let engine = ScriptedEngine([
                 { _, tools in
@@ -341,7 +341,7 @@ final class MCPTransportTests: XCTestCase {
                 stock,
                 { messages, _ in
                     XCTAssertEqual(messages.last?.role, "tool")
-                    XCTAssertEqual(messages.last?.text, "SG42: 37 шт.")
+                    XCTAssertEqual(messages.last?.text, "NK42: 37 шт.")
                     return Reply(text: "37")
                 }
             ])
@@ -351,7 +351,7 @@ final class MCPTransportTests: XCTestCase {
             try await data.wait { session.approval != nil || !session.busy }
             let proposal = try XCTUnwrap(session.approval)
             XCTAssertTrue(proposal.title.contains("check_stock"))
-            XCTAssertTrue(proposal.detail.contains("SG42"))
+            XCTAssertTrue(proposal.detail.contains("NK42"))
             let before = try await self.observations(base)
             XCTAssertNil(before["/inventory tools/call"])
             session.answer(true)

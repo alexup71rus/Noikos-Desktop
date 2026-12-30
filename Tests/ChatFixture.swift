@@ -1,5 +1,5 @@
 import XCTest
-@testable import SuperGemDesktop
+@testable import NoikosDesktop
 
 @MainActor
 final class ChatFixture {
@@ -11,8 +11,8 @@ final class ChatFixture {
     let models: ModelCatalog
 
     init(weights: [URL] = [], bundle: URL? = nil, mcp: MCPManager? = nil, kiwixArchives: [KiwixArchive] = [],
-         weather: @escaping NativeSkillTools.Operation = { _ in throw SuperGemError("No external HTTP during tests") },
-         webSearch: @escaping ToolHub.WebSearch = { _, _, _ in throw SuperGemError("No external HTTP during tests") }) throws {
+         weather: @escaping NativeSkillTools.Operation = { _ in throw NoikosError("No external HTTP during tests") },
+         webSearch: @escaping ToolHub.WebSearch = { _, _, _ in throw NoikosError("No external HTTP during tests") }) throws {
         root = FileManager.default.temporaryDirectory.appending(path: identity, directoryHint: .isDirectory)
         defaults = try XCTUnwrap(UserDefaults(suiteName: identity))
         let directory = root.appending(path: "Models", directoryHint: .isDirectory)
@@ -33,7 +33,7 @@ final class ChatFixture {
         let kiwix = KiwixStore(directory: kiwixDirectory, defaults: defaults)
         hub = ToolHub(defaults: defaults, kiwix: kiwix, mcp: mcp, documentDirectory: root.appending(path: "Library"), hasSecret: { _ in false },
                       webSearch: webSearch,
-                      webRead: { _ in throw SuperGemError("No external HTTP during tests") },
+                      webRead: { _ in throw NoikosError("No external HTTP during tests") },
                       nativeSkills: NativeSkillTools(defaults: defaults, weather: weather))
         models = ModelCatalog(defaults: defaults, directory: directory)
     }
@@ -68,7 +68,7 @@ final class ChatFixture {
     func wait(seconds: Int = 6, for condition: () -> Bool) async throws {
         let until = ContinuousClock.now.advanced(by: .seconds(seconds))
         while !condition() {
-            if ContinuousClock.now >= until { throw SuperGemError("Test timed out after \(seconds) seconds") }
+            if ContinuousClock.now >= until { throw NoikosError("Test timed out after \(seconds) seconds") }
             try await Task.sleep(for: .milliseconds(20))
         }
     }

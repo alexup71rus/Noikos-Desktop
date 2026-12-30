@@ -1,6 +1,6 @@
 import Combine
 import XCTest
-@testable import SuperGemDesktop
+@testable import NoikosDesktop
 
 @MainActor
 final class KiwixTransferTests: XCTestCase {
@@ -240,7 +240,7 @@ final class KiwixTransferTests: XCTestCase {
     private func waitForIdle(_ store: KiwixStore) async throws {
         let deadline = ContinuousClock.now.advanced(by: .seconds(6))
         while store.busy {
-            guard ContinuousClock.now < deadline else { throw SuperGemError("Kiwix transfer timed out (\(store.status))") }
+            guard ContinuousClock.now < deadline else { throw NoikosError("Kiwix transfer timed out (\(store.status))") }
             try await Task.sleep(for: .milliseconds(20))
         }
     }

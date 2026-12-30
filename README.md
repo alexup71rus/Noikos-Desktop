@@ -1,6 +1,6 @@
-# SuperGem Desktop
+# Noikos Desktop
 
-Нативное приложение для macOS с локальными GGUF-моделями (`llama.cpp`), облачными API, навыками [SuperGem](https://github.com/alexup71rus/SuperGem), серверами MCP, голосовым режимом и персонажем на рабочем столе.
+Нативное приложение для macOS с локальными GGUF-моделями (`llama.cpp`), облачными API, навыками [Noikos](https://github.com/alexup71rus/Noikos), серверами MCP, голосовым режимом и персонажем на рабочем столе.
 
 Нажмите на кристалл в строке меню для быстрого чата или откройте главное окно для длинных диалогов, карточек и документов. Для генерации изображений и обучения LoRA на тех же локальных моделях GGUF/`mmproj` используйте [DiffusionShelf](https://github.com/alexup71rus/DiffusionShelf).
 
@@ -10,23 +10,23 @@
 - **Оптимизировано под контекст 8K:** компактный системный промпт без лишних повторов, резидентный `mmproj`, автоматическое сжатие длинных диалогов и отказ от повторной отправки старых изображений в истории.
 - **Нативный вызов инструментов:** веб-поиск и чтение найденных страниц (`web_search` → `web_read`), память фактов, локальные документы, офлайн-базы Kiwix, навыки и Streamable HTTP MCP с подтверждением на границе исполнения.
 - **Голос и умный просмотр экрана:** локальный TinyASR, озвучка Piper/Silero/macOS, GPT Live, нативный просмотр по просьбе с кэшем последнего кадра в RAM для уточнений.
-- **Переносимость:** единая выбираемая папка данных (или портативная папка `SuperGemData` рядом с `.app` / переменная `SUPERGEM_DATA_DIR`), переносимый `Settings.json`, контроль места и автоочистка временных файлов.
+- **Переносимость:** единая выбираемая папка данных (или портативная папка `NoikosData` рядом с `.app` / переменная `NOIKOS_DATA_DIR`), переносимый `Settings.json`, контроль места и автоочистка временных файлов.
 
 ## Сборка и запуск
 
 Требования: Apple Silicon, macOS 15+, Xcode (macOS SDK 26+), Rust/Cargo (edition 2024) для TinyASR и Rosetta 2 для встроенного Piper. При первой сборке нужен интернет.
 
 ```sh
-"/путь к проекту/SuperGemDesktop/build.sh"
+"/путь к проекту/NoikosDesktop/build.sh"
 ```
 
-Скрипт соберёт и проверит подписанный релиз **`dist/SuperGem Desktop.app`**.
+Скрипт соберёт и проверит подписанный релиз **`dist/Noikos Desktop.app`**.
 
 - `make build` — сборка релиза в `dist/`
-- `make install` — установка в `~/Applications`
+- `make install` — установка в `~/Applications`. Для обновления системной копии после сборки выполните `./Scripts/install.sh --system`
 - `make debug` — сборка и запуск отладочной версии с отдельной папкой данных
 - `make test` — запуск модульных тестов
-- Запуск только в строке меню: `open -g "$HOME/Applications/SuperGem Desktop.app" --args --background`
+- Запуск только в строке меню: `open -g "$HOME/Applications/Noikos Desktop.app" --args --background`
 
 Чтобы macOS сохраняла разрешения на микрофон и экран между сборками, положите 40-значный отпечаток сертификата из `security find-identity -v -p codesigning` в `.local/signing-identity` (файл в `.gitignore`) или передайте `SIGN_IDENTITY`.
 

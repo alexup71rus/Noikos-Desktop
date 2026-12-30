@@ -1,5 +1,5 @@
 import XCTest
-@testable import SuperGemDesktop
+@testable import NoikosDesktop
 
 @MainActor
 final class ScreenRequestControlTests: XCTestCase {
@@ -200,7 +200,7 @@ private actor FailingLookDecisionEngine: ChatInference {
                   forceTool: Bool, options: LocalOptions, onText: @escaping @Sendable (String) -> Void) async throws -> Reply {
         if options.contextUse == .decision {
             decisionAttempts += 1
-            throw SuperGemError("Synthetic isolated inference failure")
+            throw NoikosError("Synthetic isolated inference failure")
         }
         if let look = tools.first(where: { $0.name == "look_at_screen" }) {
             return Reply(text: "", calls: [.init(name: look.name, arguments: [:])])

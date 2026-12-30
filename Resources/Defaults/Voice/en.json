@@ -6,7 +6,7 @@
   "liveSample": "Hello! It's a lovely day for a walk and a good conversation.",
   "screenMessages": {
     "unreadable": "I couldn't make out the details. What should I look for?",
-    "permission": "Allow SuperGem to capture the screen in macOS settings.",
+    "permission": "Allow Noikos to capture the screen in macOS settings.",
     "noDisplay": "No active display was found. Move the pointer to the display and ask again.",
     "noWindow": "Open the window in the other app and ask me to look again.",
     "interrupted": "Screen access was interrupted. Ask me to look again.",

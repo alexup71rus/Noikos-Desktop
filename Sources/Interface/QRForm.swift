@@ -82,7 +82,7 @@ struct QRForm: View {
             read {
                 let url = try result.get()
                 let file = try Attachment.read(url)
-                guard let photo = file.jpeg else { throw SuperGemError("Выберите изображение.") }
+                guard let photo = file.jpeg else { throw NoikosError("Выберите изображение.") }
                 return photo
             }
         }

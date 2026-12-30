@@ -2,7 +2,7 @@ import AppKit
 import CoreServices
 import ServiceManagement
 import XCTest
-@testable import SuperGemDesktop
+@testable import NoikosDesktop
 
 @MainActor
 final class GeneralSettingsTests: XCTestCase {
@@ -65,8 +65,8 @@ final class GeneralSettingsTests: XCTestCase {
         native.status = .notFound
         var approval: SMAppService.Status = .notFound
         let directory = fixture.root.appendingPathComponent("LaunchAgents")
-        let app = fixture.root.appendingPathComponent("SuperGem Desktop.app")
-        let local = LocalLoginItem(directory: directory, app: app, identifier: "test.supergem",
+        let app = fixture.root.appendingPathComponent("Noikos Desktop.app")
+        let local = LocalLoginItem(directory: directory, app: app, identifier: "test.noikos",
                                    approval: { _ in approval })
         let service = local.service(native: native.service)
         let settings = GeneralSettings(defaults: fixture.defaults, loginItem: service)
@@ -95,6 +95,35 @@ final class GeneralSettingsTests: XCTestCase {
         settings.setLaunchAtLogin(true)
         XCTAssertEqual(native.registerCalls, 1)
         XCTAssertFalse(FileManager.default.fileExists(atPath: local.url.path))
+    }
+
+    func testLoginItemFollowsOnlyThePreviouslyRegisteredInstallation() throws {
+        let fixture = try ChatFixture()
+        defer { fixture.close() }
+        let native = StubLoginItem()
+        native.status = .notFound
+        func item(_ name: String) -> LocalLoginItem {
+            LocalLoginItem(directory: fixture.root, app: fixture.root.appendingPathComponent(name),
+                           identifier: "test.noikos", approval: { _ in .enabled })
+        }
+        let old = item("SuperGem Desktop.app")
+        let current = item("Noikos Desktop.app")
+        try current.updateInstalledPath()
+        XCTAssertFalse(FileManager.default.fileExists(atPath: current.url.path))
+        try old.service(native: native.service).register()
+        let data = try Data(contentsOf: old.url)
+        var plist = try XCTUnwrap(PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any])
+        plist["ProcessType"] = "Interactive"
+        try PropertyListSerialization.data(fromPropertyList: plist, format: .xml, options: 0).write(to: old.url)
+        try item("Other/Noikos Desktop.app").updateInstalledPath()
+        XCTAssertEqual(old.service(native: native.service).status(), .enabled)
+        try current.updateInstalledPath()
+        try current.updateInstalledPath()
+        XCTAssertEqual(current.service(native: native.service).status(), .enabled)
+        XCTAssertEqual(old.service(native: native.service).status(), .notRegistered)
+        let updated = try Data(contentsOf: current.url)
+        let restored = try XCTUnwrap(PropertyListSerialization.propertyList(from: updated, format: nil) as? [String: Any])
+        XCTAssertEqual(restored["ProcessType"] as? String, "Interactive")
     }
 
     func testLocalLoginItemDoesNotReplaceOrRemoveAnUnrelatedFile() async throws {

@@ -194,7 +194,7 @@ final class ToolHub: ObservableObject {
                  contextLimit: Int = ContextWindow.fallback,
                  onRead: () -> Void = {}) async throws -> String {
         guard specs().contains(where: { $0.name == call.name }) else {
-            throw SuperGemError("Инструмент недоступен.")
+            throw NoikosError("Инструмент недоступен.")
         }
         let args = call.arguments
         func required(_ name: String) throws -> String {
@@ -205,7 +205,7 @@ final class ToolHub: ObservableObject {
             let raw = try required("url")
             let links = ArticleLinks(question ?? "")
             guard !links.forbidsReading else {
-                throw SuperGemError("Чтение ссылок запрещено в этом сообщении.")
+                throw NoikosError("Чтение ссылок запрещено в этом сообщении.")
             }
             let url: URL
             if let fromQuestion = try? links.resolve(raw) {
@@ -213,24 +213,24 @@ final class ToolHub: ObservableObject {
             } else if let parsed = URL(string: raw), allowedReadURLs.contains(parsed) {
                 url = parsed
             } else {
-                throw SuperGemError("Можно прочитать только ссылку из сообщения или результатов поиска.")
+                throw NoikosError("Можно прочитать только ссылку из сообщения или результатов поиска.")
             }
             _ = try WebArticle.publicHost(url)
             onRead()
             let page = try await webRead(url)
             try Task.checkCancellation()
-            guard webEnabled else { throw SuperGemError("Веб-поиск выключен.") }
+            guard webEnabled else { throw NoikosError("Веб-поиск выключен.") }
             return try page.evidence(bytes: WebArticle.budget(contextLimit) - 480)
         case "web_search":
             let query = try required("query")
             guard ArticleLinks(query).urls.isEmpty else {
-                throw SuperGemError("Для страницы по ссылке используй web_read. В поиск передавай только ключевые слова.")
+                throw NoikosError("Для страницы по ссылке используй web_read. В поиск передавай только ключевые слова.")
             }
             do {
                 onRead()
                 let result = try await webSearch(query, webSearchProvider, preferRussianSearchDomains)
                 try Task.checkCancellation()
-                guard webEnabled else { throw SuperGemError("Веб-поиск выключен.") }
+                guard webEnabled else { throw NoikosError("Веб-поиск выключен.") }
                 return result
             } catch is CancellationError {
                 throw CancellationError()
@@ -256,7 +256,7 @@ final class ToolHub: ObservableObject {
             let query = try required("query")
             onRead()
             let result = try await kiwix.search(query, question: question, section: args["section"] as? String)
-            guard kiwixEnabled else { throw SuperGemError("Поиск по Kiwix выключен.") }
+            guard kiwixEnabled else { throw NoikosError("Поиск по Kiwix выключен.") }
             return String(decoding: try JSONEncoder().encode(result), as: UTF8.self)
         case "library_list", "library_read", "library_search":
             let query = call.name == "library_search" ? try required("query") : ""
@@ -264,13 +264,13 @@ final class ToolHub: ObservableObject {
             let result = try await documents.execute(name: call.name, path: args["path"] as? String ?? "",
                                                      query: query,
                                                      offset: args["offset"] as? Int ?? 0, cursor: args["cursor"] as? String ?? "")
-            guard libraryEnabled else { throw SuperGemError("Поиск по документам выключен.") }
+            guard libraryEnabled else { throw NoikosError("Поиск по документам выключен.") }
             return result
         case "mcp_list":
             let name = try required("server")
             return try await discoverMCP(server: name, query: args["query"] as? String, offset: args["offset"] as? Int ?? 0)
         default:
-            throw SuperGemError("Неизвестный инструмент.")
+            throw NoikosError("Неизвестный инструмент.")
         }
     }
 
@@ -293,10 +293,10 @@ final class ToolHub: ObservableObject {
     @discardableResult
     func saveFact(id: UUID?, text: String) throws -> PersonalFact {
         let text = try Self.requiredText(text, field: "текст")
-        guard text.count <= 400 else { throw SuperGemError("Факт должен быть не длиннее 400 символов.") }
+        guard text.count <= 400 else { throw NoikosError("Факт должен быть не длиннее 400 символов.") }
         if let id {
             guard let index = facts.firstIndex(where: { $0.id == id }) else {
-                throw SuperGemError("Факт не найден.")
+                throw NoikosError("Факт не найден.")
             }
             let fact = PersonalFact(id: id, text: text)
             var changed = facts
@@ -314,7 +314,7 @@ final class ToolHub: ObservableObject {
     }
 
     func deleteFact(_ id: UUID) throws {
-        guard facts.contains(where: { $0.id == id }) else { throw SuperGemError("Факт не найден.") }
+        guard facts.contains(where: { $0.id == id }) else { throw NoikosError("Факт не найден.") }
         try persistFacts(facts.filter { $0.id != id })
     }
 
@@ -324,7 +324,7 @@ final class ToolHub: ObservableObject {
     }
 
     private func factID(_ text: String) throws -> UUID {
-        guard let id = UUID(uuidString: text) else { throw SuperGemError("Факт не найден.") }
+        guard let id = UUID(uuidString: text) else { throw NoikosError("Факт не найден.") }
         return id
     }
 
@@ -366,7 +366,7 @@ final class ToolHub: ObservableObject {
 
     func callSkillMCP(_ server: SkillServer, tool: String, arguments: [String: Any]) async throws -> String {
         guard mcpEnabled, skillServers.contains(server), isApproved(server) else {
-            throw SuperGemError("Сервер навыка недоступен. Проверьте разрешение на подключение.")
+            throw NoikosError("Сервер навыка недоступен. Проверьте разрешение на подключение.")
         }
         try Task.checkCancellation()
         let token = server.url.scheme?.lowercased() == "https" ? try ToolSecrets.read(skillSecretAccount(server.url)) : nil
@@ -376,7 +376,7 @@ final class ToolHub: ObservableObject {
     func setSkillBearer(_ bearer: String, for server: SkillServer) throws {
         let value = bearer.trimmingCharacters(in: .whitespacesAndNewlines)
         guard value.isEmpty || server.url.scheme?.lowercased() == "https" else {
-            throw SuperGemError("Для токена MCP нужен адрес HTTPS.")
+            throw NoikosError("Для токена MCP нужен адрес HTTPS.")
         }
         try ToolSecrets.set(value.isEmpty ? nil : value, account: skillSecretAccount(server.url))
         revokePendingMCP()
@@ -388,7 +388,7 @@ final class ToolHub: ObservableObject {
 
     private static func requiredText(_ value: Any?, field: String) throws -> String {
         let text = (value as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !text.isEmpty else { throw SuperGemError("Заполните поле «\(field)».") }
+        guard !text.isEmpty else { throw NoikosError("Заполните поле «\(field)».") }
         return text
     }
 }

@@ -44,7 +44,7 @@ extension ModelCatalog {
     func liveKey(id: UUID?) throws -> String {
         guard let provider = liveProvider(id: id), let key = provider.key(using: credential),
               !key.isEmpty, key.rangeOfCharacter(from: .controlCharacters) == nil else {
-            throw SuperGemError("Для GPT Live выберите сервер с ключом OpenAI в настройках голоса.")
+            throw NoikosError("Для GPT Live выберите сервер с ключом OpenAI в настройках голоса.")
         }
         return key
     }
@@ -66,10 +66,10 @@ extension ModelCatalog {
               profile.providerID == nil || profile.providerID == providerID else { throw Self.staleProvider }
         guard profile.model.rangeOfCharacter(from: .controlCharacters) == nil,
               CloudDiscovery.isChatModel(base: profile.base, model: profile.model) else {
-            throw SuperGemError("Эта модель не поддерживает чат.")
+            throw NoikosError("Эта модель не поддерживает чат.")
         }
         if CloudDiscovery.isOpenAI(profile.base), provider.key(using: credential) == nil {
-            throw SuperGemError("В настройках сервера укажите API-ключ OpenAI.")
+            throw NoikosError("В настройках сервера укажите API-ключ OpenAI.")
         }
         var model = profile
         if requireSavedModel {
@@ -99,19 +99,19 @@ extension ModelCatalog {
     @discardableResult
     func saveProvider(_ profile: RemoteProfile, newKey: String?, name: String, editing id: UUID?) throws -> UUID {
         guard let endpoint = profile.endpoint else {
-            throw SuperGemError("Укажите полный HTTPS-адрес API или адрес сервера в локальной сети.")
+            throw NoikosError("Укажите полный HTTPS-адрес API или адрес сервера в локальной сети.")
         }
         guard profile.model.rangeOfCharacter(from: .controlCharacters) == nil,
               profile.model.isEmpty || CloudDiscovery.isChatModel(base: profile.base, model: profile.model) else {
-            throw SuperGemError("Для переписки нужна чат-модель.")
+            throw NoikosError("Для переписки нужна чат-модель.")
         }
         let name = name.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !name.isEmpty, name.rangeOfCharacter(from: .controlCharacters) == nil else {
-            throw SuperGemError("Введите название сервера.")
+            throw NoikosError("Введите название сервера.")
         }
         let value = newKey?.trimmingCharacters(in: .whitespacesAndNewlines)
         guard value?.rangeOfCharacter(from: .controlCharacters) == nil else {
-            throw SuperGemError("Проверьте формат ключа API.")
+            throw NoikosError("Проверьте формат ключа API.")
         }
         let index = id.flatMap { id in providers.firstIndex { $0.id == id } }
         if id != nil && index == nil { throw Self.staleProvider }
@@ -174,7 +174,7 @@ extension ModelCatalog {
     }
 
     func refreshCloudModels(configuration: URLSessionConfiguration = .ephemeral) async throws {
-        guard let id = activeProviderID else { throw SuperGemError("Сначала сохраните настройки сервера.") }
+        guard let id = activeProviderID else { throw NoikosError("Сначала сохраните настройки сервера.") }
         try await refreshCloudModels(for: id, configuration: configuration)
     }
 
@@ -183,7 +183,7 @@ extension ModelCatalog {
         let token = UUID()
         let key = provider.key(using: credential)
         if CloudDiscovery.isOpenAI(provider.profile.base), key == nil {
-            throw SuperGemError("Укажите ключ OpenAI в настройках сервера.")
+            throw NoikosError("Укажите ключ OpenAI в настройках сервера.")
         }
         providerAccess.refresh[id] = token
         defer { if providerAccess.refresh[id] == token { providerAccess.refresh.removeValue(forKey: id) } }
@@ -205,7 +205,7 @@ extension ModelCatalog {
         }
     }
 
-    private static var staleProvider: SuperGemError {
-        SuperGemError("Этот список устарел. Обновите модели сервера.")
+    private static var staleProvider: NoikosError {
+        NoikosError("Этот список устарел. Обновите модели сервера.")
     }
 }

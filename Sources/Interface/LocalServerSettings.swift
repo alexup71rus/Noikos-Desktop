@@ -26,7 +26,7 @@ struct LocalServerSettings: View {
                             .accessibilityIdentifier("StartLocalServer")
                     }
                 }
-                Toggle("Включать при запуске SuperGem", isOn: $server.automatic)
+                Toggle("Включать при запуске Noikos", isOn: $server.automatic)
                     .toggleStyle(.checkbox)
                     .disabled(!server.automatic && !server.canStart && !server.enabled)
                     .accessibilityIdentifier("AutoLocalServer")

@@ -1,6 +1,6 @@
 import AppKit
 import XCTest
-@testable import SuperGemDesktop
+@testable import NoikosDesktop
 
 final class DesktopPaletteTests: XCTestCase {
     private func luminance(_ color: NSColor) -> CGFloat {

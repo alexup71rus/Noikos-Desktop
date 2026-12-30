@@ -19,7 +19,9 @@ enum StorageMaintenance {
 
     static let defaultAttachmentRetentionDays = 30
 
-    private static let tempPrefixes = ["supergem-voice-", "supergem-silero-", "live2d-"]
+    private static let tempPrefixes = [
+        "noikos-voice-", "noikos-silero-", "supergem-voice-", "supergem-silero-", "live2d-"
+    ]
 
     @discardableResult
     static func cleanOrphanedTemporaryFiles(
@@ -349,11 +351,13 @@ enum PortableSettings {
     }
 
     @discardableResult
-    static func restore(into defaults: UserDefaults = .standard, from dataRoot: URL = DesktopPaths.root) throws -> Int {
+    static func restore(
+        into defaults: UserDefaults = .standard, from dataRoot: URL = DesktopPaths.root, home: URL = .homeDirectory
+    ) throws -> Int {
         let url = fileURL(in: dataRoot)
         let data = try Data(contentsOf: url)
         let envelope = try JSONDecoder().decode(Envelope.self, from: data)
-        guard envelope.version == 1 else { throw SuperGemError("Неподдерживаемая версия файла настроек.") }
+        guard envelope.version == 1 else { throw NoikosError("Неподдерживаемая версия файла настроек.") }
         let allowed = Set(portableKeys)
         var restored = 0
         for (key, entry) in envelope.values where allowed.contains(key) {
@@ -367,6 +371,7 @@ enum PortableSettings {
             }
             restored += 1
         }
+        DesktopPreferenceMigration.relocateCompanionPaths(in: defaults, home: home)
         return restored
     }
 

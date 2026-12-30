@@ -8,12 +8,12 @@ if (( $# > 1 )); then
 fi
 case "$configuration" in
     release)
-        name="SuperGem Desktop"
+        name="Noikos Desktop"
         id=com.khodyrev.supergemdesktop
         output=dist
         ;;
     debug)
-        name="SuperGem Desktop Debug"
+        name="Noikos Desktop Debug"
         id=com.khodyrev.supergemdesktop.debug
         output=.build
         ;;
@@ -72,8 +72,8 @@ swift build "${build_args[@]}" -j "${JOBS:-5}" \
 bin=$(swift build "${build_args[@]}" --show-bin-path)
 
 mkdir -p "$output"
-stage=$(mktemp -d "$output/.supergem-package.XXXXXXXX")
-lock="$output/.supergem-package.lock"
+stage=$(mktemp -d "$output/.noikos-package.XXXXXXXX")
+lock="$output/.noikos-package.lock"
 locked=false
 published=false
 cleanup() {
@@ -99,8 +99,8 @@ if [[ $configuration == debug ]]; then
     plutil -replace CFBundleName -string "$name" "$contents/Info.plist"
     plutil -replace CFBundleDisplayName -string "$name" "$contents/Info.plist"
 fi
-exe="$contents/MacOS/SuperGemDesktop"
-cp "$bin/SuperGemDesktop" "$exe"
+exe="$contents/MacOS/NoikosDesktop"
+cp "$bin/NoikosDesktop" "$exe"
 renderer="$contents/MacOS/ChatTemplateRenderer"
 cp "$bin/ChatTemplateRenderer" "$renderer"
 codesign --force --sign "${SIGN_IDENTITY:--}" --timestamp=none "$renderer"
@@ -115,16 +115,16 @@ framework="$contents/Frameworks/llama.framework"
 ditto Vendor/llama.xcframework/macos-arm64_x86_64/llama.framework "$framework"
 lipo "$framework/llama" -thin "$(uname -m)" -output "$stage/llama"
 mv "$stage/llama" "$framework/Versions/A/llama"
-assets=Vendor/SuperGem/Assets.xcassets
+assets=Vendor/Noikos/Assets.xcassets
 cp "$assets/Prism.imageset/Prism.png" "$contents/Resources/"
 cp Resources/GemCloud.png "$contents/Resources/"
-ditto Vendor/SuperGem/Skills/Bundled "$contents/Resources/Bundled"
+ditto Vendor/Noikos/Skills/Bundled "$contents/Resources/Bundled"
 # Desktop QR import uses a file picker instead of the phone camera.
 sed -i '' -e 's/фото или камера/фото/' -e 's/с фото или камеры/с фото/' \
     "$contents/Resources/Bundled/qr/manifest.json" "$contents/Resources/Bundled/qr/skill.md"
 sed -i '' 's/на одном телефоне/на одном Mac/g' "$contents/Resources/Bundled/quiz/"{manifest.json,skill.md,card.html}
-ditto Vendor/SuperGem/Licenses "$contents/Resources/Licenses"
-cp LICENSE "$contents/Resources/Licenses/SuperGem.txt"
+ditto Vendor/Noikos/Licenses "$contents/Resources/Licenses"
+cp LICENSE "$contents/Resources/Licenses/Noikos.txt"
 cp .build/checkouts/swift-jinja/LICENSE "$contents/Resources/Licenses/SwiftJinja.txt"
 cp .build/checkouts/swift-collections/LICENSE.txt "$contents/Resources/Licenses/SwiftCollections.txt"
 cp PurismCore/LICENSE.txt "$contents/Resources/Licenses/PurismCore.txt"

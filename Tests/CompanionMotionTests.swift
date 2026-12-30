@@ -1,7 +1,7 @@
 import AppKit
 import SwiftUI
 import XCTest
-@testable import SuperGemDesktop
+@testable import NoikosDesktop
 
 final class CompanionMotionTests: XCTestCase {
     @MainActor func testAnimationAndSpacePreferencesSurviveRelaunch() async throws {
@@ -116,7 +116,7 @@ final class CompanionMotionTests: XCTestCase {
         defer { data.close() }
         func panel() throws -> NSPanel {
             try XCTUnwrap(NSApp.windows.compactMap { $0 as? NSPanel }.first {
-                $0.isVisible && $0.accessibilityLabel() == "Персонаж SuperGem"
+                $0.isVisible && $0.accessibilityLabel() == "Персонаж Noikos"
             })
         }
         let origin = CGPoint(x: screen.frame.midX.rounded() - 210, y: screen.frame.minY - 190)
@@ -211,11 +211,11 @@ final class CompanionMotionTests: XCTestCase {
     }
 }
 
-#if SUPERGEM_INTEGRATION
+#if NOIKOS_INTEGRATION
 final class CompanionPanelTests: XCTestCase {
     override func setUpWithError() throws {
-        guard ProcessInfo.processInfo.environment["SUPERGEM_TEST_PANEL"] == "1" else {
-            throw SuperGemError("Set SUPERGEM_TEST_PANEL=1 to check mouse routing and capture the test panel.")
+        guard ProcessInfo.processInfo.environment["NOIKOS_TEST_PANEL"] == "1" else {
+            throw NoikosError("Set NOIKOS_TEST_PANEL=1 to check mouse routing and capture the test panel.")
         }
     }
 
@@ -299,7 +299,7 @@ final class CompanionPanelTests: XCTestCase {
         func checkImage() async throws {
             try await Task.sleep(for: .milliseconds(500))
             let panel = try XCTUnwrap(NSApp.windows.first {
-                $0.isVisible && $0.accessibilityLabel() == "Персонаж SuperGem"
+                $0.isVisible && $0.accessibilityLabel() == "Персонаж Noikos"
             })
             XCTAssertEqual(panel.frame.height, 800)
             XCTAssertNotNil(model.character)

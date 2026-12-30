@@ -102,7 +102,7 @@ extension ToolHub {
     func discoverMCP(server: String, query: String?, offset: Int = 0) async throws -> String {
         let revision = permissionRevision
         guard let route = genericMCPRoute(server) else { throw Self.unavailableMCP }
-        guard offset >= 0 else { throw SuperGemError("Укажите неотрицательный offset.") }
+        guard offset >= 0 else { throw NoikosError("Укажите неотрицательный offset.") }
         let filter = query?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         func matches(_ name: String, _ detail: String) -> Bool {
             filter.isEmpty || name.localizedStandardContains(filter) || detail.localizedStandardContains(filter)
@@ -195,7 +195,7 @@ extension ToolHub {
         }
     }
 
-    private static var unavailableMCP: SuperGemError {
-        SuperGemError("Команда недоступна. Проверь подключение и запроси актуальные команды через mcp_list.")
+    private static var unavailableMCP: NoikosError {
+        NoikosError("Команда недоступна. Проверь подключение и запроси актуальные команды через mcp_list.")
     }
 }

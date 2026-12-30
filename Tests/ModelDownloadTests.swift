@@ -1,7 +1,7 @@
 import CryptoKit
 import Foundation
 import XCTest
-@testable import SuperGemDesktop
+@testable import NoikosDesktop
 
 final class ModelDownloadTests: XCTestCase {
     @MainActor func testResumesRenamedWeightAndProjectorAfterReopening() async throws {

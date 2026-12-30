@@ -1,6 +1,6 @@
 import Foundation
 import XCTest
-@testable import SuperGemDesktop
+@testable import NoikosDesktop
 
 final class SavedProviderTests: XCTestCase {
     @MainActor func testRefreshedCatalogRetiresOldSelectionAndKeepsManualIDs() async throws {
@@ -118,7 +118,7 @@ private final class SwitchedModelFixture: URLProtocol, @unchecked Sendable {
     override class func canInit(with request: URLRequest) -> Bool { true }
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
     override func startLoading() {
-        let body = #"{"data":[{"id":"new-local-id","owned_by":"supergem","name":"Локальная модель"}]}"#
+        let body = #"{"data":[{"id":"new-local-id","owned_by":"noikos","name":"Локальная модель"}]}"#
         let response = HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!
         client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
         client?.urlProtocol(self, didLoad: Data(body.utf8))

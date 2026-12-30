@@ -154,11 +154,11 @@ struct SavedProviderState: Codable {
               let provider = store.active, profile.providerID == provider.id,
               profile.providerSession == store.session, profile.base == provider.profile.base,
               profile.endpoint == provider.profile.endpoint, profile.model == provider.profile.model else {
-            throw SuperGemError("Сервер изменился. Выберите модель заново.")
+            throw NoikosError("Сервер изменился. Выберите модель заново.")
         }
         let key = provider.key(using: credential)
         if CloudDiscovery.isOpenAI(profile.base), key == nil {
-            throw SuperGemError("Укажите ключ OpenAI в настройках сервера.")
+            throw NoikosError("Укажите ключ OpenAI в настройках сервера.")
         }
         return key
     }

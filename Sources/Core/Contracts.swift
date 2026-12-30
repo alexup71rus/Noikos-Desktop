@@ -1,6 +1,6 @@
 import Foundation
 
-struct SuperGemError: LocalizedError {
+struct NoikosError: LocalizedError {
     let message: String
     init(_ message: String) { self.message = message }
     var errorDescription: String? { message }
@@ -201,6 +201,7 @@ struct LocalOptions: Sendable {
     var imagePixelLimit = 1280
     var onReasoning: @Sendable (String) -> Void = { _ in }
     var onUsage: @Sendable (Int) -> Void = { _ in }
+    var onOutputTokens: @Sendable (Int) -> Void = { _ in }
     var autoCompact = false
     var maxOutputTokens: Int? = nil
     var onPrefill: @Sendable (Int, Int) -> Void = { _, _ in }

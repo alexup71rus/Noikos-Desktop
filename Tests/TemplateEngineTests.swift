@@ -1,7 +1,7 @@
 import Foundation
 import XCTest
 import os
-@testable import SuperGemDesktop
+@testable import NoikosDesktop
 
 final class TemplateEngineTests: XCTestCase {
     func testOutputLimitReleasesOnlyCompleteNonToolJSON() throws {

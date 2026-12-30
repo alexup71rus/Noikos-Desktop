@@ -187,7 +187,7 @@ private struct GenerationPreferences: View {
                     }
                 }
                 Toggle("Сжимать длинные диалоги", isOn: $chat.settings.autoCompact)
-                    .help("При заполнении \(HistoryDefaults.current.thresholdPercent) % контекста SuperGem заменяет старые реплики краткой сводкой для модели. В чате остаются все сообщения.")
+                    .help("При заполнении \(HistoryDefaults.current.thresholdPercent) % контекста Noikos заменяет старые реплики краткой сводкой для модели. В чате остаются все сообщения.")
                 switch chat.capabilities.thinking {
                 case .toggle: Toggle("Рассуждения", isOn: $chat.settings.thinking)
                 case .always: LabeledContent("Рассуждения", value: "Всегда")
@@ -256,7 +256,7 @@ private struct GenerationPreferences: View {
                             let size = max(1, Int((Double(memory.savedModeBytes) / 1_048_576).rounded()))
                             Text("Дополнительный кеш занимает \(size) МиБ. Отключите, чтобы освободить память.")
                         } else {
-                            Text("После переключения SuperGem хранит контекст обоих режимов в памяти до смены чата или выгрузки модели.")
+                            Text("После переключения Noikos хранит контекст обоих режимов в памяти до смены чата или выгрузки модели.")
                         }
                     }
                     .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
@@ -300,7 +300,7 @@ private struct GenerationPreferences: View {
                 Text("Память локальных моделей")
             } footer: {
                 if memory.idleMinutes == 0 {
-                    Text("SuperGem не выгружает модель при простое. macOS может освободить часть памяти и при необходимости снова прочитать данные из файла модели.")
+                    Text("Noikos не выгружает модель при простое. macOS может освободить часть памяти и при необходимости снова прочитать данные из файла модели.")
                 } else {
                     Text("Таймер запускается после загрузки модели и каждого ответа.")
                 }
@@ -384,7 +384,7 @@ private struct AboutPreferences: View {
                 HStack(spacing: 14) {
                     Prism(size: 52)
                     VStack(alignment: .leading, spacing: 4) {
-                        Text("SuperGem Desktop").font(.headline)
+                        Text("Noikos Desktop").font(.headline)
                         Text(Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "Сборка для разработки")
                             .foregroundStyle(.secondary)
                     }

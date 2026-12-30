@@ -1,7 +1,7 @@
 import AppKit
 import SwiftUI
 import XCTest
-@testable import SuperGemDesktop
+@testable import NoikosDesktop
 
 private actor PanelStream: ChatInference {
     let chunks = AsyncStream<String>.makeStream()

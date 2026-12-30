@@ -1,5 +1,5 @@
 import XCTest
-@testable import SuperGemDesktop
+@testable import NoikosDesktop
 
 /// Deliberately separates a count, a native prefill and a generated answer.
 /// A regression that sends a phantom turn or silently primes a cloud chat is observable.

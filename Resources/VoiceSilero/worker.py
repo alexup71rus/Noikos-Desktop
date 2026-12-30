@@ -31,7 +31,7 @@ TECH_WORDS = {
     "https": "эйч ти ти пи эс", "http": "эйч ти ти пи", "ios": "ай о эс", "json": "дж+ейсон",
     "llm": "эл эл эм", "macos": "мак о эс", "mcp": "эм си пи", "mlx": "эм эл экс",
     "openai": "оупен эй ай", "piper": "пайпер", "python": "пайтон", "qwen": "квен",
-    "ram": "рэм", "silero": "сил+еро", "supergem": "с+уперджем", "swift": "свифт",
+    "ram": "рэм", "silero": "сил+еро", "noikos": "н+ойкос", "swift": "свифт",
     "tts": "ти ти эс", "ui": "ю ай", "url": "ю ар эл", "usb": "ю эс би", "vpn": "ви пи эн",
 }
 LETTER_NAMES = dict(zip("abcdefghijklmnopqrstuvwxyz", (
@@ -254,7 +254,7 @@ class Synthesizer:
 
 def remove_orphan_workspace(workspace):
     # The app creates a private directory and launches the worker inside it.
-    prefix = "supergem-silero-"
+    prefix = "noikos-silero-"
     if workspace.name.startswith(prefix) and UUID.fullmatch(workspace.name.removeprefix(prefix)):
         try:
             if workspace.is_absolute() and workspace.resolve() == Path.cwd() and not workspace.is_symlink():

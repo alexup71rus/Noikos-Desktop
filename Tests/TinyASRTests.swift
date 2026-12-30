@@ -1,7 +1,7 @@
 import AVFoundation
 import os
 import XCTest
-@testable import SuperGemDesktop
+@testable import NoikosDesktop
 
 final class TinyASRTests: XCTestCase {
     func testWorkerCancelsQueuedAudioAndFinalizesOnlyTheNewCaptureInOrder() async {
@@ -231,7 +231,7 @@ final class TinyASRTests: XCTestCase {
         try speech.run()
         speech.waitUntilExit()
         guard speech.terminationStatus == 0 else {
-            throw SuperGemError("Для тестов TinyASR установите русский голос Milena в macOS.")
+            throw NoikosError("Для тестов TinyASR установите русский голос Milena в macOS.")
         }
         let file = try AVAudioFile(forReading: url)
         XCTAssertEqual(file.processingFormat.sampleRate, TinyASRRuntime.sampleRate)

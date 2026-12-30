@@ -21,7 +21,7 @@ struct ScreenViewingAvailability {
             case .checking: title
             case .model: "Выберите в «Моделях» модель с поддержкой изображений."
             case .transport: "Для снимков нужен сервер с HTTPS или модель на этом Mac."
-            case .permission: "Разрешите запись экрана в macOS. Может понадобиться перезапуск SuperGem."
+            case .permission: "Разрешите запись экрана в macOS. Может понадобиться перезапуск Noikos."
             }
         }
     }
@@ -148,7 +148,7 @@ struct ScreenViewingPreferences: View {
         let requestScope = Binding(get: { viewing.settings.requestScope },
                                    set: { value in viewing.update { $0.requestScope = value } })
         return VStack(alignment: .leading, spacing: 10) {
-            Text("SuperGem смотрит на экран по просьбе. Скажите «Посмотри на экран» в Live или удерживая клавишу разговора.")
+            Text("Noikos смотрит на экран по просьбе. Скажите «Посмотри на экран» в Live или удерживая клавишу разговора.")
                 .font(.callout).foregroundStyle(.secondary)
 
             VStack(alignment: .leading, spacing: 5) {

@@ -9,14 +9,14 @@ enum MCPMessage {
 
     static func encode(_ message: [String: Any]) throws -> Data {
         guard JSONSerialization.isValidJSONObject(message) else {
-            throw SuperGemError("Запрос MCP содержит данные, которые нельзя передать в JSON.")
+            throw NoikosError("Запрос MCP содержит данные, которые нельзя передать в JSON.")
         }
         let bytes = try JSONSerialization.data(withJSONObject: message)
         guard bytes.count <= maximumBytes else { throw tooLarge }
         return bytes
     }
 
-    static var tooLarge: SuperGemError { SuperGemError("Сообщение MCP превышает 1 МБ.") }
+    static var tooLarge: NoikosError { NoikosError("Сообщение MCP превышает 1 МБ.") }
 
     static func request(_ method: String, parameters: [String: Any], id: String?) -> [String: Any] {
         var message: [String: Any] = ["jsonrpc": "2.0", "method": method]
@@ -28,7 +28,7 @@ enum MCPMessage {
     static func decode(_ data: Data) throws -> [String: Any] {
         guard let message = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               message["jsonrpc"] as? String == "2.0" else {
-            throw SuperGemError("Сервер MCP вернул неверное сообщение JSON-RPC.")
+            throw NoikosError("Сервер MCP вернул неверное сообщение JSON-RPC.")
         }
         return message
     }
@@ -37,12 +37,12 @@ enum MCPMessage {
         if let error = message["error"] {
             guard message["result"] == nil, let error = error as? [String: Any],
                   let code = error["code"] as? Int, let detail = error["message"] as? String else {
-                throw SuperGemError("Сервер MCP вернул неверную ошибку JSON-RPC.")
+                throw NoikosError("Сервер MCP вернул неверную ошибку JSON-RPC.")
             }
             throw RPCFailure(errorDescription: "Ошибка MCP (\(code)). \(String(detail.prefix(300)))")
         }
         guard let result = message["result"] as? [String: Any] else {
-            throw SuperGemError("Сервер MCP не вернул результат.")
+            throw NoikosError("Сервер MCP не вернул результат.")
         }
         return result
     }
@@ -77,7 +77,7 @@ final class MCPConnection {
     private func ready() async throws {
         try Task.checkCancellation()
         guard !initialized else { return }
-        guard isUsable else { throw SuperGemError("Соединение MCP закрыто.") }
+        guard isUsable else { throw NoikosError("Соединение MCP закрыто.") }
         let id = UUID()
         try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { (waiter: CheckedContinuation<Void, Error>) in
@@ -99,13 +99,13 @@ final class MCPConnection {
             let result = try await transport.request("initialize", parameters: [
                 "protocolVersion": Self.versions[0],
                 "capabilities": [String: Any](),
-                "clientInfo": ["name": "SuperGem Desktop", "version": "1.0"]
+                "clientInfo": ["name": "Noikos Desktop", "version": "1.0"]
             ])
             guard let version = result["protocolVersion"] as? String, Self.versions.contains(version) else {
-                throw SuperGemError("Сервер MCP выбрал неподдерживаемую версию протокола.")
+                throw NoikosError("Сервер MCP выбрал неподдерживаемую версию протокола.")
             }
             guard let capabilities = result["capabilities"] as? [String: Any] else {
-                throw SuperGemError("Сервер MCP не передал описание возможностей.")
+                throw NoikosError("Сервер MCP не передал описание возможностей.")
             }
             transport.setProtocolVersion(version)
             advertisesTools = capabilities["tools"] is [String: Any]
@@ -138,25 +138,25 @@ final class MCPConnection {
         repeat {
             let page = try await transport.request("tools/list", parameters: cursor.map { ["cursor": $0] } ?? [:])
             guard let tools = page["tools"] as? [[String: Any]] else {
-                throw SuperGemError("Сервер MCP вернул неверный список инструментов.")
+                throw NoikosError("Сервер MCP вернул неверный список инструментов.")
             }
             for tool in tools {
                 guard let name = tool["name"] as? String, !name.isEmpty, names.insert(name).inserted,
                       let schema = tool["inputSchema"] as? [String: Any], schema["type"] as? String == "object" else {
-                    throw SuperGemError("Сервер MCP вернул неверное или повторяющееся описание инструмента.")
+                    throw NoikosError("Сервер MCP вернул неверное или повторяющееся описание инструмента.")
                 }
                 totalBytes += try MCPMessage.encode(tool).count
                 guard entries.count < 500, totalBytes <= 4 * MCPMessage.maximumBytes else {
-                    throw SuperGemError("Список инструментов MCP превышает допустимый размер.")
+                    throw NoikosError("Список инструментов MCP превышает допустимый размер.")
                 }
                 entries.append(tool)
             }
             guard let nextCursor = page["nextCursor"], !(nextCursor is NSNull) else { return entries }
             guard let token = nextCursor as? String, visited.insert(token).inserted else {
-                throw SuperGemError("Сервер MCP вернул неверный или повторяющийся курсор списка.")
+                throw NoikosError("Сервер MCP вернул неверный или повторяющийся курсор списка.")
             }
             guard visited.count < 30 else {
-                throw SuperGemError("В списке инструментов MCP больше 30 страниц.")
+                throw NoikosError("В списке инструментов MCP больше 30 страниц.")
             }
             cursor = token
         } while cursor != nil
@@ -165,8 +165,8 @@ final class MCPConnection {
 
     func call(_ name: String, arguments: [String: Any]) async throws -> [String: Any] {
         try await ready()
-        guard advertisesTools else { throw SuperGemError("Сервер MCP не предоставляет инструменты.") }
-        guard !name.isEmpty else { throw SuperGemError("Укажите имя инструмента MCP.") }
+        guard advertisesTools else { throw NoikosError("Сервер MCP не предоставляет инструменты.") }
+        guard !name.isEmpty else { throw NoikosError("Укажите имя инструмента MCP.") }
         return try await transport.request("tools/call", parameters: ["name": name, "arguments": arguments])
     }
 
@@ -178,6 +178,6 @@ final class MCPConnection {
     func stop() {
         initialization?.cancel()
         transport.stop()
-        completeInitialization(.failure(SuperGemError("Соединение MCP закрыто.")))
+        completeInitialization(.failure(NoikosError("Соединение MCP закрыто.")))
     }
 }

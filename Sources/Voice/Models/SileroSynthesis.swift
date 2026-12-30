@@ -79,7 +79,7 @@ actor SileroSynthesis {
 
         init() throws {
             directory = FileManager.default.temporaryDirectory.appending(
-                path: "supergem-silero-\(UUID().uuidString)", directoryHint: .isDirectory
+                path: "noikos-silero-\(UUID().uuidString)", directoryHint: .isDirectory
             )
             try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false,
                                                     attributes: [.posixPermissions: 0o700])

@@ -1,6 +1,6 @@
 import CoreAudio
 import XCTest
-@testable import SuperGemDesktop
+@testable import NoikosDesktop
 
 @MainActor
 final class VoiceDuckingTests: XCTestCase {

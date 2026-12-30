@@ -1,6 +1,6 @@
 import Foundation
 import XCTest
-@testable import SuperGemDesktop
+@testable import NoikosDesktop
 
 final class CloudOutputLimitTests: XCTestCase {
     func testChatCompletionsOutputLimitPreservesStreamedTextAndRejectsPartialCall() throws {
@@ -32,7 +32,7 @@ final class CloudOutputLimitTests: XCTestCase {
                 if reason == "length" {
                     verifyOutputLimit(error)
                 } else {
-                    XCTAssertEqual((error as? SuperGemError)?.message, "Провайдер ограничил ответ.")
+                    XCTAssertEqual((error as? NoikosError)?.message, "Провайдер ограничил ответ.")
                 }
             }
             XCTAssertEqual(partial, "Начало ответа")
@@ -62,7 +62,7 @@ final class CloudOutputLimitTests: XCTestCase {
 
         let filtered = response.replacingOccurrences(of: "max_output_tokens", with: "content_filter")
         XCTAssertThrowsError(try OpenAIResponses.complete(Data(filtered.utf8)) { _ in }) {
-            XCTAssertEqual(($0 as? SuperGemError)?.message, "OpenAI вернул неполный ответ.")
+            XCTAssertEqual(($0 as? NoikosError)?.message, "OpenAI вернул неполный ответ.")
         }
     }
 

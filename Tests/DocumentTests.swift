@@ -1,5 +1,5 @@
 import XCTest
-@testable import SuperGemDesktop
+@testable import NoikosDesktop
 
 final class DocumentTests: XCTestCase {
     func testArticleWithPageLayoutClasses() throws {
@@ -68,7 +68,7 @@ final class DocumentTests: XCTestCase {
     }
 
     @MainActor func testQRSurvivesAttachmentConversion() throws {
-        let message = "SuperGem | Москва 42"
+        let message = "Noikos | Москва 42"
         let image = try XCTUnwrap(QRCodec.image(message))
         let input = try XCTUnwrap(image.tiffRepresentation)
         let photo = try Attachment.photo(input, name: "test.tiff")

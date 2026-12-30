@@ -1,7 +1,7 @@
 import AppKit
 import SwiftUI
 import XCTest
-@testable import SuperGemDesktop
+@testable import NoikosDesktop
 
 @MainActor
 final class TestMicrophone: DialogueInput {
@@ -85,7 +85,7 @@ private final class VoiceSearchFixture {
             steps.append { _, _ in Reply(text: "", calls: [.init(name: "web_search", arguments: ["query": "trail"])]) }
         }
         steps.append { [final] _, _ in
-            if failAfterSearch { throw SuperGemError("Internal diagnostic for the chat only") }
+            if failAfterSearch { throw NoikosError("Internal diagnostic for the chat only") }
             return Reply(text: final)
         }
         workspace = data.workspace(ScriptedEngine(steps))
@@ -825,7 +825,7 @@ final class VoiceDialogueTests: XCTestCase {
         let data = try ChatFixture()
         defer { data.close() }
         try await data.withModel()
-        let workspace = data.workspace(ScriptedEngine([{ _, _ in throw SuperGemError("Нет подключения") }]))
+        let workspace = data.workspace(ScriptedEngine([{ _, _ in throw NoikosError("Нет подключения") }]))
         let microphone = TestMicrophone(), speaker = TestSpeaker()
         let call = VoiceDialogue(input: microphone, output: speaker, defaults: data.defaults)
         call.preview()
@@ -941,7 +941,7 @@ extension VoiceDialogueTests {
             f.speaker.beforePlay = {
                 if preparing { return }
                 preparing = true
-                if broken { throw SuperGemError("No audio") }
+                if broken { throw NoikosError("No audio") }
                 while !proceed { try await Task.sleep(for: .milliseconds(5)) }
             }
             try await f.start(.pointer)

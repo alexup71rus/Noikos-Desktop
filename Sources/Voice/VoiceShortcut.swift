@@ -61,7 +61,7 @@ final class VoiceShortcut: ObservableObject {
 
     private static let combinationKey = "voiceShortcut.combination"
     private static let enabledKey = "voiceShortcut.enabled"
-    private static let signature: UInt32 = 0x53475643  // SGVC
+    private static let signature: UInt32 = 0x4E4B5643  // NKVC
     private static var nextHotKeyID: UInt32 = 0
 
     private let defaults: UserDefaults

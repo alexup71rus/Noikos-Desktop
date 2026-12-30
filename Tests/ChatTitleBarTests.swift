@@ -1,6 +1,6 @@
 import AppKit
 import XCTest
-@testable import SuperGemDesktop
+@testable import NoikosDesktop
 
 final class ChatTitleBarTests: XCTestCase {
     @MainActor func testSystemToolbarKeepsChatOutsideWindowDragRegions() async throws {

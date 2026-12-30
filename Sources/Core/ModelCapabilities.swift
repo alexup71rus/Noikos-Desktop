@@ -17,7 +17,7 @@ enum ModelMetadata {
     static func inspect(model: GGUFHeader, projector: GGUFHeader?) throws -> Inspection {
         guard let architecture = model.text("general.architecture"), architecture != "clip",
               !["adapter", "mmproj"].contains(model.text("general.type") ?? "") else {
-            throw SuperGemError("Этот файл GGUF не содержит языковую модель.")
+            throw NoikosError("Этот файл GGUF не содержит языковую модель.")
         }
         let format = try GGUFChatFormat(metadata: model.text)
         let family = format.family
@@ -129,7 +129,7 @@ struct GGUFHeader {
 }
 
 private final class HeaderReader {
-    static var invalid: SuperGemError { SuperGemError("Не удалось прочитать заголовок GGUF.") }
+    static var invalid: NoikosError { NoikosError("Не удалось прочитать заголовок GGUF.") }
     private let file: FileHandle
     private let end: UInt64
     private var offset: UInt64 = 0

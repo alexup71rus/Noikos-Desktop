@@ -54,6 +54,6 @@ enum QRCodec {
             let results = detector.features(in: source).compactMap { ($0 as? CIQRCodeFeature)?.messageString }
             if !results.isEmpty { return results }
         }
-        throw SuperGemError("QR-код не найден. Попробуйте другое фото.")
+        throw NoikosError("QR-код не найден. Попробуйте другое фото.")
     }
 }

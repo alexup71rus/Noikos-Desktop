@@ -43,7 +43,7 @@ struct SkillTransfer {
         default: break
         }
         guard !snapshots.isEmpty else {
-            throw SuperGemError("Выберите папку с manifest.json, папку с несколькими навыками или экспортированный файл навыка JSON.")
+            throw NoikosError("Выберите папку с manifest.json, папку с несколькими навыками или экспортированный файл навыка JSON.")
         }
         var available = entries
         for snapshot in snapshots {
@@ -59,7 +59,7 @@ struct SkillTransfer {
 
         func append(_ capture: () throws -> Snapshot) throws {
             guard snapshots.count < Self.maximumImportCount else {
-                throw SuperGemError("За один раз можно импортировать до \(Self.maximumImportCount) навыков.")
+                throw NoikosError("За один раз можно импортировать до \(Self.maximumImportCount) навыков.")
             }
             snapshots.append(try capture())
         }
@@ -88,7 +88,7 @@ struct SkillTransfer {
                     return .authored(entry, data)
                 }
             case .unsupported:
-                throw SuperGemError("«\(child)» — ссылка или неподдерживаемый файл в коллекции.")
+                throw NoikosError("«\(child)» — ссылка или неподдерживаемый файл в коллекции.")
             default: break
             }
         }
@@ -172,20 +172,20 @@ struct SkillTransfer {
 
     private func captureFolder(_ source: SkillFolderFiles) throws -> (SkillEntry, [String: Data]) {
         for name in try source.names() where try source.kind(name) == .unsupported {
-            throw SuperGemError("«\(name)» — ссылка или неподдерживаемый файл в папке навыка.")
+            throw NoikosError("«\(name)» — ссылка или неподдерживаемый файл в папке навыка.")
         }
         let manifest = try source.read(FolderSkills.manifestName, limit: FolderSkills.manifestLimit)
         let entry = try folders.read(source, manifestData: manifest)
         for tool in entry.info.tools {
             if tool.native, NativeSkillTools.definitions[tool.name]?.owner != entry.info.id {
-                throw SuperGemError("Навыку недоступен обработчик «\(tool.name)».")
+                throw NoikosError("Навыку недоступен обработчик «\(tool.name)».")
             }
             if !tool.native, NativeSkillTools.definitions[tool.name] != nil {
-                throw SuperGemError("Название инструмента «\(tool.name)» уже занято.")
+                throw NoikosError("Название инструмента «\(tool.name)» уже занято.")
             }
         }
         if let tool = entry.tool, NativeSkillTools.definitions[tool.name] != nil {
-            throw SuperGemError("Название инструмента «\(tool.name)» уже занято.")
+            throw NoikosError("Название инструмента «\(tool.name)» уже занято.")
         }
 
         var contents = [FolderSkills.manifestName: manifest]

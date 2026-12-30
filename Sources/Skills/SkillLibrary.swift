@@ -179,7 +179,7 @@ final class SkillLibrary: ObservableObject {
     @discardableResult
     func install(_ preview: ImportPreview) throws -> [String] {
         guard preview.destination == directory else {
-            throw SuperGemError("Папка навыков изменилась. Выберите файлы заново.")
+            throw NoikosError("Папка навыков изменилась. Выберите файлы заново.")
         }
         reload()
         let ids = try transfer.install(preview, entries: entries)
@@ -190,7 +190,7 @@ final class SkillLibrary: ObservableObject {
     }
 
     func export(_ id: String, to destination: URL) throws {
-        guard let entry = entries[id] else { throw SuperGemError("Навык недоступен.") }
+        guard let entry = entries[id] else { throw NoikosError("Навык недоступен.") }
         try transfer.export(entry, to: destination)
     }
 
@@ -298,17 +298,17 @@ final class SkillLibrary: ObservableObject {
     func activate(_ call: ToolCall) throws -> ActiveSkill {
         guard call.name == Self.activationName, let name = call.arguments["name"] as? String,
               let entry = entries[name] ?? titleIDs[name].flatMap({ entries[$0] }) else {
-            throw SuperGemError("Неизвестный навык. Уточни имя через \(Self.listingName).")
+            throw NoikosError("Неизвестный навык. Уточни имя через \(Self.listingName).")
         }
         let id = entry.info.id
-        guard isEnabled(id) else { throw SuperGemError("Навык «\(entry.info.title)» выключен.") }
+        guard isEnabled(id) else { throw NoikosError("Навык «\(entry.info.title)» выключен.") }
         switch entry.source {
         case .folder(let folder):
             // Read at invocation time so ordinary file edits take effect immediately.
             let source = try folderSkills.open(folder)
             let instructions = try FolderSkills.instructions(in: source)
             guard instructions != nil || entry.hasActions else {
-                throw SuperGemError("Инструкции навыка недоступны.")
+                throw NoikosError("Инструкции навыка недоступны.")
             }
             let template = try entry.templateFile.map { try FolderSkills.template(at: $0, in: source) }
             return ActiveSkill(
@@ -324,7 +324,7 @@ final class SkillLibrary: ObservableObject {
 
     func activateTextOnly(_ id: String) throws -> ActiveSkill {
         guard isEnabled(id), let info = entries[id]?.info, info.isAuthored else {
-            throw SuperGemError("Навык недоступен.")
+            throw NoikosError("Навык недоступен.")
         }
         return try activateAuthored(info, cards: false)
     }
@@ -362,11 +362,11 @@ final class SkillLibrary: ObservableObject {
         let revision = catalogRevision
         return { [weak self] in
             guard let self, self.catalogRevision == revision, self.isEnabled(info.id) else {
-                throw SuperGemError("Навык «\(info.title)» больше не активен.")
+                throw NoikosError("Навык «\(info.title)» больше не активен.")
             }
             if let card {
                 guard self.isEnabled(card.id), self.reusableCard(card.id)?.tool?.name == card.artifactTool else {
-                    throw SuperGemError("Карточка «\(card.title)» сейчас недоступна.")
+                    throw NoikosError("Карточка «\(card.title)» сейчас недоступна.")
                 }
             }
         }

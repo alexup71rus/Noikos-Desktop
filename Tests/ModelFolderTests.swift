@@ -1,6 +1,6 @@
 import Foundation
 import XCTest
-@testable import SuperGemDesktop
+@testable import NoikosDesktop
 
 final class ModelFolderTests: XCTestCase {
     private func folder(_ name: String, in root: URL) throws -> URL {
@@ -71,7 +71,7 @@ final class ModelFolderTests: XCTestCase {
         reopened.refreshDirectories()
         try await data.wait { !reopened.scanningFolder }
         XCTAssertNil(reopened.current?.projectorURL)
-        reopened.trashReference(model) { _ in XCTFail("Scanned files are not owned by SuperGem") }
+        reopened.trashReference(model) { _ in XCTFail("Scanned files are not owned by Noikos") }
         reopened.removeAllModels()
         XCTAssertEqual(Set(reopened.installed.map(\.localURL)), Set([lfm, qwen]))
         XCTAssertEqual(try Set(FileManager.default.contentsOfDirectory(atPath: library.path)),

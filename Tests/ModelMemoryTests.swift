@@ -1,5 +1,5 @@
 import XCTest
-@testable import SuperGemDesktop
+@testable import NoikosDesktop
 
 private actor MemoryEngine: ModelWeightManaging {
     private nonisolated let events = AsyncStream<WeightState>.makeStream()

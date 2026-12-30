@@ -1,5 +1,5 @@
 import XCTest
-@testable import SuperGemDesktop
+@testable import NoikosDesktop
 
 final class CompanionGazeTests: XCTestCase {
     // A tall character partly below the left-hand display.

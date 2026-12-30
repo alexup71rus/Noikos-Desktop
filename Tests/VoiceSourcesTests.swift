@@ -1,5 +1,5 @@
 import XCTest
-@testable import SuperGemDesktop
+@testable import NoikosDesktop
 
 @MainActor
 final class VoiceSourcesTests: XCTestCase {
@@ -95,8 +95,8 @@ final class VoiceSourcesTests: XCTestCase {
         let kiwix = KiwixStore(directory: kiwixDirectory, defaults: fixture.defaults)
         let hub = ToolHub(defaults: fixture.defaults, kiwix: kiwix, mcp: mcp,
                           documentDirectory: fixture.root.appending(path: "Library"), hasSecret: { _ in false },
-                          webSearch: { _, _, _ in throw SuperGemError("Unexpected web search") },
-                          webRead: { _ in throw SuperGemError("Unexpected web read") })
+                          webSearch: { _, _, _ in throw NoikosError("Unexpected web search") },
+                          webRead: { _ in throw NoikosError("Unexpected web read") })
         hub.webEnabled = true
         XCTAssertTrue(hub.specs().contains { $0.name == "mcp_list" })
         let engine = ScriptedEngine([

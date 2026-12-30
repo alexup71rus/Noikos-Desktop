@@ -3,7 +3,7 @@ import CryptoKit
 import llama
 import OSLog
 
-let localGGUFLog = Logger(subsystem: "SuperGemDesktop", category: "GGUF")
+let localGGUFLog = Logger(subsystem: "NoikosDesktop", category: "GGUF")
 
 struct LocalGGUFFile: Equatable {
     let url: URL
@@ -138,7 +138,7 @@ final class LocalModel {
         self.vocab = vocab
         let architecture = Self.metadata(pointer, "general.architecture")
         if compute == .hybrid, (Int(Self.metadata(pointer, architecture + ".expert_count")) ?? 0) < 2 {
-            throw SuperGemError("Для гибридного режима нужна модель с несколькими экспертами.")
+            throw NoikosError("Для гибридного режима нужна модель с несколькими экспертами.")
         }
         format = try GGUFChatFormat(metadata: { key in
             // The GGUF reader and llama.cpp have different accessors for long templates.

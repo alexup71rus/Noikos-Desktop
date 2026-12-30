@@ -5,7 +5,7 @@ struct AuthoredSkills {
     private static let prefix = "custom_"
     private static let fileExtension = ".json"
     private static let fileLimit = 1024 * 1024
-    private static let staleDraft = SuperGemError("Навык изменился. Откройте его заново.")
+    private static let staleDraft = NoikosError("Навык изменился. Откройте его заново.")
 
     let directory: URL
 
@@ -57,7 +57,7 @@ struct AuthoredSkills {
     }
 
     func save(_ draft: SkillDraft, entries: [String: SkillEntry]) throws -> String {
-        if let message = draft.validationMessage { throw SuperGemError(message) }
+        if let message = draft.validationMessage { throw NoikosError(message) }
         _ = try SkillTool.parseUses(draft.uses)
         let id: String
         let file: URL
@@ -80,7 +80,7 @@ struct AuthoredSkills {
             instructions: SkillDraft.clean(draft.instructions), cardSkillID: draft.cardSkillID,
             source: draft.source?.rawValue, uses: draft.uses.isEmpty ? nil : draft.uses
         ))
-        guard data.count <= Self.fileLimit else { throw SuperGemError("Черновик слишком большой.") }
+        guard data.count <= Self.fileLimit else { throw NoikosError("Черновик слишком большой.") }
         if draft.skillID == nil {
             let staging = file.deletingLastPathComponent().appending(path: "." + UUID().uuidString)
             defer { try? FileManager.default.removeItem(at: staging) }
@@ -93,7 +93,7 @@ struct AuthoredSkills {
     }
 
     func delete(_ draft: SkillDraft, entries: [String: SkillEntry]) throws -> String {
-        guard let id = draft.skillID else { throw SuperGemError("Навык ещё не сохранён.") }
+        guard let id = draft.skillID else { throw NoikosError("Навык ещё не сохранён.") }
         let file = try authoredFile(for: id, entries: entries)
         let existing = try read(file)
         guard existing.revision == draft.revision else { throw Self.staleDraft }
@@ -111,7 +111,7 @@ struct AuthoredSkills {
                 do {
                     guard id.hasPrefix(Self.prefix),
                           UUID(uuidString: String(id.dropFirst(Self.prefix.count))) != nil,
-                          entries[id] == nil else { throw SuperGemError("Идентификатор навыка недоступен.") }
+                          entries[id] == nil else { throw NoikosError("Идентификатор навыка недоступен.") }
                     let record = try Self.decode(folder.read(name, limit: Self.fileLimit))
                     entries[id] = Self.entry(record, id: id, file: file)
                 } catch {
@@ -133,7 +133,7 @@ struct AuthoredSkills {
         let file = directory.appending(path: Self.folderName, directoryHint: .isDirectory)
             .appending(path: Self.fileName(for: id), directoryHint: .notDirectory)
         let data = try JSONEncoder().encode(imported)
-        guard data.count <= Self.fileLimit else { throw SuperGemError("Навык слишком большой.") }
+        guard data.count <= Self.fileLimit else { throw NoikosError("Навык слишком большой.") }
         return (Self.entry(imported, id: id, file: file), data)
     }
 
@@ -145,7 +145,7 @@ struct AuthoredSkills {
 
     private func authoredFile(for id: String, entries: [String: SkillEntry]) throws -> URL {
         guard let entry = entries[id], case .authored(let file) = entry.source else {
-            throw SuperGemError("Этот навык доступен для редактирования в Finder.")
+            throw NoikosError("Этот навык доступен для редактирования в Finder.")
         }
         return file
     }
@@ -162,9 +162,9 @@ struct AuthoredSkills {
     private static func decode(_ data: Data) throws -> Record {
         let record = try JSONDecoder().decode(Record.self, from: data)
         if let source = record.source, ToolGroup(rawValue: source) == nil, Record.legacySources[source] == nil {
-            throw SuperGemError("Неизвестный источник навыка.")
+            throw NoikosError("Неизвестный источник навыка.")
         }
-        if let message = record.draft(id: "").validationMessage { throw SuperGemError(message) }
+        if let message = record.draft(id: "").validationMessage { throw NoikosError(message) }
         _ = try SkillTool.parseUses(record.uses)
         return record
     }

@@ -1,16 +1,16 @@
 import XCTest
-@testable import SuperGemDesktop
+@testable import NoikosDesktop
 import Foundation
 
 @MainActor
 func runDesktopSkillTests() throws {
     let files = FileManager.default
-    let scratch = files.temporaryDirectory.appending(path: "SuperGemSkillTests-\(UUID().uuidString)", directoryHint: .isDirectory)
+    let scratch = files.temporaryDirectory.appending(path: "NoikosSkillTests-\(UUID().uuidString)", directoryHint: .isDirectory)
     try files.createDirectory(at: scratch, withIntermediateDirectories: false)
     defer { try? files.removeItem(at: scratch) }
 
-    let suite = "SuperGemSkillTests.\(UUID().uuidString)"
-    guard let defaults = UserDefaults(suiteName: suite) else { throw SuperGemError("Missing test defaults") }
+    let suite = "NoikosSkillTests.\(UUID().uuidString)"
+    guard let defaults = UserDefaults(suiteName: suite) else { throw NoikosError("Missing test defaults") }
     defer { defaults.removePersistentDomain(forName: suite) }
 
     func directory(_ name: String, in parent: URL) throws -> URL {
@@ -20,13 +20,13 @@ func runDesktopSkillTests() throws {
     }
 
     func expect(_ condition: @autoclosure () throws -> Bool, _ failure: String) throws {
-        if try !condition() { throw SuperGemError(failure) }
+        if try !condition() { throw NoikosError(failure) }
     }
 
     func expectError(_ name: String, _ operation: () throws -> Void) throws {
         do { try operation() }
         catch { return }
-        throw SuperGemError("Expected failure for \(name)")
+        throw NoikosError("Expected failure for \(name)")
     }
 
     func skill(_ name: String, in parent: URL, tool: String? = nil, mcp: Bool = false) throws -> URL {
@@ -151,7 +151,7 @@ func runDesktopSkillTests() throws {
 final class SkillDesktopTests: XCTestCase {
     @MainActor func testBundledWeatherRunsWithoutApprovalInChatAndFastVoice() async throws {
         let bundle = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
-            .appending(path: "Vendor/SuperGem/Skills/Bundled")
+            .appending(path: "Vendor/Noikos/Skills/Bundled")
         let archive = KiwixArchive(id: UUID(), book: nil, title: "Synthetic archive", size: 1, indexed: false, enabled: true)
         var cities: [String] = []
         let fixture = try ChatFixture(bundle: bundle, kiwixArchives: [archive], weather: { arguments in
@@ -207,7 +207,7 @@ final class SkillDesktopTests: XCTestCase {
 
     @MainActor func testWeatherSkillOverrideStillRequiresApproval() async throws {
         let bundle = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
-            .appending(path: "Vendor/SuperGem/Skills/Bundled")
+            .appending(path: "Vendor/Noikos/Skills/Bundled")
         let fixture = try ChatFixture(bundle: bundle, weather: { _ in
             XCTFail("User folder's weather binding was executed before approval")
             return SkillToolOutput(text: "")
@@ -240,12 +240,12 @@ final class SkillDesktopTests: XCTestCase {
 
     @MainActor func testSwitchRestoresLegacyAndPartialSelectionAcrossLaunches() async throws {
         let bundle = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
-            .appending(path: "Vendor/SuperGem/Skills/Bundled")
+            .appending(path: "Vendor/Noikos/Skills/Bundled")
         let fixture = try ChatFixture(bundle: bundle)
         defer { fixture.close() }
         let ids = fixture.skills.skills.map(\.id)
         XCTAssertGreaterThan(ids.count, 1)
-        fixture.defaults.set(ids, forKey: "supergem.skills.disabled")
+        fixture.defaults.set(ids, forKey: "noikos.skills.disabled")
         func reopen() -> SkillLibrary {
             SkillLibrary(directory: fixture.skills.directory, bundledDirectory: bundle, defaults: fixture.defaults)
         }
@@ -272,7 +272,7 @@ final class SkillDesktopTests: XCTestCase {
 
     @MainActor func testDisabledSkillsLeaveSystemToolsInNextRequest() async throws {
         let bundle = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
-            .appending(path: "Vendor/SuperGem/Skills/Bundled")
+            .appending(path: "Vendor/Noikos/Skills/Bundled")
         let data = try ChatFixture(bundle: bundle)
         defer { data.close() }
         try await data.withModel()

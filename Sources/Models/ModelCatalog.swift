@@ -101,12 +101,7 @@ final class ModelCatalog: ObservableObject {
         var seen = Set<String>()
         references = storedReferences.filter {
             $0.isReferenced && !$0.isDiscovered && !$0.isLiteRT && $0.weight.hasValidSHA256 && seen.insert($0.id).inserted
-        }.map { model in
-            var model = model
-            model.referencedWeight = model.referencedWeight?.restored()
-            model.referencedProjector = model.referencedProjector?.restored()
-            return model
-        }
+        }.map { $0.restoringReferences() }
         scanFolder()
         updateInstalled()
         if !isRemote && !directoryOffline && !installed.contains(where: { $0.id == selection })
@@ -161,10 +156,10 @@ final class ModelCatalog: ObservableObject {
         folderIssues = []
         scanningFolder = ModelFolders.accessible(directory)
         guard scanningFolder else { return }
-        let cached = index(folderIndexKey).filter {
-            $0.isDiscovered && $0.isReferenced && $0.weight.hasValidSHA256 &&
-                $0.localURL.path.hasPrefix(directory.path + "/")
-        }
+        let cached = index(folderIndexKey)
+            .filter { $0.isDiscovered && $0.isReferenced && $0.weight.hasValidSHA256 }
+            .map { $0.restoringReferences() }
+            .filter { $0.localURL.path.hasPrefix(directory.path + "/") }
         let managedPaths = Set(downloaded.map { $0.localURL.path })
         folderModels = cached.filter {
             !managedPaths.contains($0.localURL.path) && $0.isAvailable &&
@@ -230,7 +225,7 @@ final class ModelCatalog: ObservableObject {
 
     func chooseDirectory(_ url: URL?, for role: ModelFolders.Role) throws {
         guard changingFoldersAllowed else {
-            throw SuperGemError("Приостановите загрузку или дождитесь проверки файлов.")
+            throw NoikosError("Приостановите загрузку или дождитесь проверки файлов.")
         }
         let fallback = role == .models ? defaultDirectory : ModelStudioAdapter.directory
         let next = try url.map(ModelFolders.validate) ?? fallback
@@ -253,13 +248,7 @@ final class ModelCatalog: ObservableObject {
         profiles = [:]
         inspectionErrors = [:]
         readDownloads()
-        let restored = references.map { model in
-            var model = model
-            model.referencedWeight = model.referencedWeight?.restored()
-            model.referencedProjector = model.referencedProjector?.restored()
-            return model
-        }
-        references = restored
+        references = references.map { $0.restoringReferences() }
         scanFolder()
         saveReferences()
         updateInstalled()
@@ -338,7 +327,7 @@ final class ModelCatalog: ObservableObject {
     }
 
     func importModel(_ url: URL, projector: URL? = nil) async throws {
-        guard importingFilename == nil else { throw SuperGemError("Дождитесь проверки открытого файла GGUF.") }
+        guard importingFilename == nil else { throw NoikosError("Дождитесь проверки открытого файла GGUF.") }
         importingFilename = url.lastPathComponent
         defer { finishImport() }
         let previous = references + folderModels
@@ -359,7 +348,7 @@ final class ModelCatalog: ObservableObject {
         }
         let (model, inspection) = try await withTaskCancellationHandler { try await job.value } onCancel: { job.cancel() }
         try Task.checkCancellation()
-        guard model.isAvailable else { throw SuperGemError("Файл изменился во время проверки.") }
+        guard model.isAvailable else { throw NoikosError("Файл изменился во время проверки.") }
         references.removeAll { $0.id == model.id || $0.localURL == model.localURL }
         references.append(model)
         saveReferences()
@@ -372,7 +361,7 @@ final class ModelCatalog: ObservableObject {
         guard importingFilename == nil, var model = activeReferences.first(where: {
             $0.id == model.id && $0.referencedWeight == model.referencedWeight
         }), model.isAvailable else {
-            throw SuperGemError("Сначала откройте файл модели GGUF.")
+            throw NoikosError("Сначала откройте файл модели GGUF.")
         }
         importingFilename = url?.lastPathComponent ?? model.file
         defer { finishImport() }
@@ -390,7 +379,7 @@ final class ModelCatalog: ObservableObject {
               let index = (model.isDiscovered ? folderModels : references).firstIndex(where: {
                   $0.id == model.id && $0.referencedWeight == model.referencedWeight
               }) else {
-            throw SuperGemError("Файлы модели изменились во время проверки.")
+            throw NoikosError("Файлы модели изменились во время проверки.")
         }
         model.referencedProjector = reference
         model.projector = asset
@@ -406,8 +395,8 @@ final class ModelCatalog: ObservableObject {
         refreshCapabilities(invalidating: model.id, with: inspection)
     }
 
-    nonisolated private static var incompatibleProjector: SuperGemError {
-        SuperGemError("Модуль зрения GGUF не подходит к этой модели.")
+    nonisolated private static var incompatibleProjector: NoikosError {
+        NoikosError("Модуль зрения GGUF не подходит к этой модели.")
     }
 
     nonisolated private static func projectorAsset(_ reference: ReferencedGGUF?, previous: ModelFile?) throws -> ModelProjector? {
@@ -625,7 +614,7 @@ final class ModelCatalog: ObservableObject {
         do {
             let values = try directory.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey])
             guard values.isDirectory == true, values.isSymbolicLink != true else {
-                throw SuperGemError("Папка скачанных моделей недоступна.")
+                throw NoikosError("Папка скачанных моделей недоступна.")
             }
             for asset in assets {
                 let url = asset.localURL(in: directory)
@@ -668,7 +657,7 @@ final class ModelCatalog: ObservableObject {
         do {
             let values = try url.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey])
             guard values.isRegularFile == true, values.isSymbolicLink != true, asset.isInstalled(in: directory) else {
-                throw SuperGemError("Путь «\(url.lastPathComponent)» занят.")
+                throw NoikosError("Путь «\(url.lastPathComponent)» занят.")
             }
             try FileManager.default.removeItem(at: url)
         } catch let error as CocoaError where error.code == .fileNoSuchFile || error.code == .fileReadNoSuchFile {
@@ -724,7 +713,7 @@ final class ModelCatalog: ObservableObject {
         }
         if expectedBytes > 0,
            let available = try? folder.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey]).volumeAvailableCapacityForImportantUsage,
-           available < expectedBytes + 100_000_000 { throw SuperGemError("Недостаточно места для загрузки модели.") }
+           available < expectedBytes + 100_000_000 { throw NoikosError("Недостаточно места для загрузки модели.") }
     }
 
     nonisolated private static func check(_ url: URL, asset: ModelAsset) async throws {
@@ -736,7 +725,7 @@ final class ModelCatalog: ObservableObject {
         for (asset, temp) in staging where !asset.isInstalled(in: directory) {
             let destination = asset.localURL(in: directory)
             guard ModelFolders.accessible(directory), !FileManager.default.fileExists(atPath: destination.path) else {
-                throw SuperGemError("Папка недоступна или файл модели уже существует. Проверьте папку моделей.")
+                throw NoikosError("Папка недоступна или файл модели уже существует. Проверьте папку моделей.")
             }
             try FileManager.default.moveItem(at: temp, to: destination)
         }

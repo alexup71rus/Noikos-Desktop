@@ -1,7 +1,7 @@
 import AppKit
 import XCTest
 import UniformTypeIdentifiers
-@testable import SuperGemDesktop
+@testable import NoikosDesktop
 
 @MainActor
 final class MessageEditorTests: XCTestCase {

@@ -292,13 +292,13 @@ final class StudioAdapterLibrary: ObservableObject {
 
     func remove(_ adapter: ModelStudioAdapter) throws {
         guard !controlsDisabled else {
-            throw SuperGemError("Дождитесь окончания генерации и повторите удаление.")
+            throw NoikosError("Дождитесь окончания генерации и повторите удаление.")
         }
         let id = adapter.id
         guard let model = baseModel, let location = self.location(for: model),
               available.contains(adapter), StudioAdapterFileStamp(adapter.url) == adapter.stamp else {
             refresh()
-            throw SuperGemError("Список LoRA изменился. Выберите адаптер заново.")
+            throw NoikosError("Список LoRA изменился. Выберите адаптер заново.")
         }
         do {
             try FileManager.default.removeItem(at: adapter.url)
@@ -319,12 +319,12 @@ final class StudioAdapterLibrary: ObservableObject {
               adapterPreferences(for: model).selection != nil else { return nil }
         guard let location = self.location(for: model) else { return nil }
         guard snapshot?.location == location else {
-            throw SuperGemError("Проверяю LoRA выбранной модели. Повторите отправку через несколько секунд.")
+            throw NoikosError("Проверяю LoRA выбранной модели. Повторите отправку через несколько секунд.")
         }
         guard let adapter = selected else { return nil }
         guard StudioAdapterFileStamp(adapter.url) == adapter.stamp else {
             refresh()
-            throw SuperGemError("Файл LoRA изменился. Дождитесь окончания проверки и повторите отправку.")
+            throw NoikosError("Файл LoRA изменился. Дождитесь окончания проверки и повторите отправку.")
         }
         return LocalAdapter(url: adapter.url, scale: strength(adapter.id), expectedSHA256: adapter.checksum)
     }
@@ -365,14 +365,14 @@ final class StudioAdapterLibrary: ObservableObject {
     func importAdapter(_ urls: [URL]) async throws -> String {
         #if canImport(llama)
         guard !controlsDisabled, !catalog.importingAdapter else {
-            throw SuperGemError("Дождитесь окончания генерации или импорта LoRA.")
+            throw NoikosError("Дождитесь окончания генерации или импорта LoRA.")
         }
         guard let model = baseModel else {
-            throw SuperGemError("Сначала выберите скачанную модель GGUF, для которой создана LoRA.")
+            throw NoikosError("Сначала выберите скачанную модель GGUF, для которой создана LoRA.")
         }
         monitorDirectory()
         guard let location = self.location(for: model) else {
-            throw SuperGemError("Папка адаптеров LoRA недоступна.")
+            throw NoikosError("Папка адаптеров LoRA недоступна.")
         }
         isImporting = true
         catalog.importingAdapter = true
@@ -389,18 +389,18 @@ final class StudioAdapterLibrary: ObservableObject {
             let title = try AdapterImport.install(urls, baseURL: location.baseURL, checksum: location.modelID, directory: staging)
             let result = try files.contentsOfDirectory(at: staging, includingPropertiesForKeys: nil)
             guard result.count == 1, let file = result.first else {
-                throw SuperGemError("Не удалось подготовить файл LoRA.")
+                throw NoikosError("Не удалось подготовить файл LoRA.")
             }
             let destination = location.directory.appendingPathComponent(file.lastPathComponent)
             let data = try StudioAdapter.read(from: file)
             guard StudioAdapterDirectoryIdentity(location.directory) == location.directoryIdentity else {
-                throw SuperGemError("Папка адаптеров LoRA изменилась или недоступна.")
+                throw NoikosError("Папка адаптеров LoRA изменилась или недоступна.")
             }
             var existing = stat()
             if destination.withUnsafeFileSystemRepresentation({ lstat($0, &existing) }) == 0 {
                 guard StudioAdapterFileStamp(destination) != nil,
                       (try? StudioAdapter.read(from: destination)) == data else {
-                    throw SuperGemError("Файл назначения LoRA уже занят.")
+                    throw NoikosError("Файл назначения LoRA уже занят.")
                 }
             } else {
                 let temporary = location.directory.appendingPathComponent(".\(UUID().uuidString).partial")
@@ -411,7 +411,7 @@ final class StudioAdapterLibrary: ObservableObject {
                 }
                 try data.write(to: temporary, options: .withoutOverwriting)
                 guard StudioAdapterDirectoryIdentity(location.directory) == location.directoryIdentity else {
-                    throw SuperGemError("Папка адаптеров LoRA изменилась или недоступна.")
+                    throw NoikosError("Папка адаптеров LoRA изменилась или недоступна.")
                 }
                 try files.moveItem(at: temporary, to: destination)
             }
@@ -419,7 +419,7 @@ final class StudioAdapterLibrary: ObservableObject {
         }.value
         return "«\(title)» доступна для \(model.displayName). Выберите её в настройках генерации."
         #else
-        throw SuperGemError("В этой сборке нет движка GGUF.")
+        throw NoikosError("В этой сборке нет движка GGUF.")
         #endif
     }
 

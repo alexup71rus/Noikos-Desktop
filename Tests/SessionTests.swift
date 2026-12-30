@@ -1,5 +1,5 @@
 import XCTest
-@testable import SuperGemDesktop
+@testable import NoikosDesktop
 
 actor ScriptedEngine: ChatInference {
     typealias Step = ([Turn], [ToolSpec]) throws -> Reply
@@ -27,7 +27,7 @@ actor ScriptedEngine: ChatInference {
             return Reply(text: decisions.isEmpty ? "NONE" : decisions.removeFirst())
         }
         if let mode = options.chatMode { chatWindows.append((mode, options.contextLimit)) }
-        guard !steps.isEmpty else { throw SuperGemError("Unexpected generation") }
+        guard !steps.isEmpty else { throw NoikosError("Unexpected generation") }
         let reply = try steps.removeFirst()(messages, tools)
         if !reply.text.isEmpty { onText(reply.text) }
         return reply

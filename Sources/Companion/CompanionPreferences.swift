@@ -153,7 +153,7 @@ struct CompanionPreferences: View {
                         .accessibilityIdentifier("CompanionClickThrough")
                 }
             } footer: {
-                Text(companion.clickThrough ? "Чтобы переместить персонажа, снимите галочку «Пропускать клики» здесь или в меню SuperGem." :
+                Text(companion.clickThrough ? "Чтобы переместить персонажа, снимите галочку «Пропускать клики» здесь или в меню Noikos." :
                      "Клик запускает анимацию. Для чата и других действий нажмите правой кнопкой. Персонажа можно перетащить за край экрана.")
             }
         }

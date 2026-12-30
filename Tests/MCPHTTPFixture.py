@@ -135,10 +135,10 @@ class Handler(BaseHTTPRequestHandler):
             params = message["params"]
             if params.get("arguments") == {"sku": "UNCERTAIN"}:
                 self.send(200, b"unconfirmed")
-            elif params.get("name") != "check_stock" or params.get("arguments") != {"sku": "SG42"}:
+            elif params.get("name") != "check_stock" or params.get("arguments") != {"sku": "NK42"}:
                 self.send_json(response({"isError": True, "content": [{"type": "text", "text": "Unknown item."}]}))
             else:
-                self.send_json(response({"content": [{"type": "text", "text": "SG42: 37 шт."}]}))
+                self.send_json(response({"content": [{"type": "text", "text": "NK42: 37 шт."}]}))
         elif method == "tools/list":
             cursor = message.get("params", {}).get("cursor")
             names = ["echo-list", "echo list"]

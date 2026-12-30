@@ -1,5 +1,5 @@
 import XCTest
-@testable import SuperGemDesktop
+@testable import NoikosDesktop
 
 final class ChatConfigurationTests: XCTestCase {
     func testContextWindowsRespectSmallModelsAndRecoverInvalidSelections() throws {
@@ -167,7 +167,7 @@ final class ChatConfigurationTests: XCTestCase {
         XCTAssertThrowsError(try {
             let links = ArticleLinks("Не открывай \(searchURL.absoluteString)")
             XCTAssertTrue(links.forbidsReading)
-            throw SuperGemError("blocked")
+            throw NoikosError("blocked")
         }())
     }
 

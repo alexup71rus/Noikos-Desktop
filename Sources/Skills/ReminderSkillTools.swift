@@ -30,7 +30,7 @@ final class ReminderSkillTools {
         let status = EKEventStore.authorizationStatus(for: .reminder)
         if status == .fullAccess { return }
         if status == .notDetermined, (try await reminderStore.requestFullAccessToReminders()) { return }
-        throw SuperGemError("Разрешите SuperGem Desktop доступ к напоминаниям в Системных настройках macOS.")
+        throw NoikosError("Разрешите Noikos Desktop доступ к напоминаниям в Системных настройках macOS.")
     }
 
     func save(isNew: Bool, args: [String: Any]) async throws -> SkillToolOutput {
@@ -48,7 +48,7 @@ final class ReminderSkillTools {
             let fractional = dateFormat.date(from: dueInput)
             dateFormat.formatOptions = [.withInternetDateTime]
             guard let parsed = fractional ?? dateFormat.date(from: dueInput) else {
-                throw SuperGemError("Укажите срок в ISO 8601 с часовым поясом.")
+                throw NoikosError("Укажите срок в ISO 8601 с часовым поясом.")
             }
             date = parsed
         } else {
@@ -56,19 +56,19 @@ final class ReminderSkillTools {
         }
         let editID = try isNew ? nil : NativeSkillTools.requiredText(args["id"], field: "ID")
         if let editID, !reminderIDs.contains(editID) {
-            throw SuperGemError("Напоминание SuperGem не найдено.")
+            throw NoikosError("Напоминание Noikos не найдено.")
         }
         try await ensureReminderAccess()
         try Task.checkCancellation()
         let reminder: EKReminder
         if let editID {
             guard let item = reminderStore.calendarItem(withIdentifier: editID) as? EKReminder else {
-                throw SuperGemError("Напоминание SuperGem не найдено.")
+                throw NoikosError("Напоминание Noikos не найдено.")
             }
             reminder = item
         } else {
             guard let calendar = reminderStore.defaultCalendarForNewReminders() else {
-                throw SuperGemError("В приложении «Напоминания» нет доступного списка.")
+                throw NoikosError("В приложении «Напоминания» нет доступного списка.")
             }
             reminder = EKReminder(eventStore: reminderStore)
             reminder.calendar = calendar

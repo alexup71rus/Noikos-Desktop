@@ -88,7 +88,7 @@ final class DesktopWorkspace: ObservableObject {
         let type: FileAttributeType?
         do { type = try files.attributesOfItem(atPath: directory.path)[.type] as? FileAttributeType }
         catch let error as CocoaError where error.code == .fileReadNoSuchFile { return ([], []) }
-        guard type == .typeDirectory else { throw SuperGemError("Папка чатов недоступна.") }
+        guard type == .typeDirectory else { throw NoikosError("Папка чатов недоступна.") }
         let keys: Set<URLResourceKey> = [.isDirectoryKey, .isSymbolicLinkKey, .isHiddenKey]
         var folders: [URL] = []
         var failed = Set<UUID>()
@@ -175,7 +175,7 @@ final class DesktopWorkspace: ObservableObject {
     }
 
     private func changeMessage(_ item: ChatItem, to text: String?) async throws {
-        guard !blocked else { throw SuperGemError("Дождитесь завершения текущего действия.") }
+        guard !blocked else { throw NoikosError("Дождитесь завершения текущего действия.") }
         changingMessage = true
         defer { changingMessage = false }
         let oldTitle = automaticTitle

@@ -1,7 +1,7 @@
 import Foundation
 import Metal
 import XCTest
-@testable import SuperGemDesktop
+@testable import NoikosDesktop
 
 final class Live2DTests: XCTestCase {
     @MainActor

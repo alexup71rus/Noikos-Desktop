@@ -4,7 +4,7 @@ import SwiftUI
 
 @main
 @MainActor
-enum SuperGemDesktopApplication {
+enum NoikosDesktopApplication {
     static func main() {
         // Packaging validates the signed resources using the same decoders as the app.
         if CommandLine.arguments.dropFirst().elementsEqual(["--validate-defaults"]) {
@@ -31,6 +31,8 @@ enum SuperGemDesktopApplication {
         }
         // On a fresh install / portable drive launch, hydrate non-secret preferences
         // from Settings.json before controllers read UserDefaults.
+        DesktopPreferenceMigration.relocatePaths(in: .standard)
+        DesktopPreferenceMigration.migrateWindowFrames(in: .standard)
         _ = PortableSettings.restoreIfFresh(into: .standard, from: DesktopPaths.root)
         let application = NSApplication.shared
         let controller = ApplicationController()
@@ -101,7 +103,7 @@ final class ApplicationController: NSObject, NSApplicationDelegate, ObservableOb
             button.target = self
             button.action = #selector(togglePanel)
             button.sendAction(on: [.leftMouseUp, .rightMouseUp])
-            button.setAccessibilityLabel("SuperGem")
+            button.setAccessibilityLabel("Noikos")
         }
         if workspace.models.isRemote { modelSource = .cloud }
         else if !workspace.models.installed.isEmpty { modelSource = .local }
@@ -197,7 +199,7 @@ final class ApplicationController: NSObject, NSApplicationDelegate, ObservableOb
                 guard let self, let button = self.statusItem.button else { return }
                 let (stage, shortcutError, progress) = status
                 let state: (String?, String)
-                if approval != nil { state = ("questionmark.circle.fill", "SuperGem ждёт подтверждения") }
+                if approval != nil { state = ("questionmark.circle.fill", "Noikos ждёт подтверждения") }
                 else if dictating { state = ("mic.fill", "Диктовка") }
                 else if let shortcutError, stage == .off, !busy { state = ("mic.slash.fill", shortcutError) }
                 else {
@@ -207,7 +209,7 @@ final class ApplicationController: NSObject, NSApplicationDelegate, ObservableOb
                     case .waiting, .finishing: (nil, progress ?? "Готовлю ответ")
                     case .starting: ("waveform", "Включаю микрофон")
                     case .ready: ("pause.circle", "Разговор по кнопке")
-                    case .off: (nil, busy ? "SuperGem отвечает…" : "SuperGem")
+                    case .off: (nil, busy ? "Noikos отвечает…" : "Noikos")
                     }
                 }
                 let waiting = busy || stage == .waiting || stage == .finishing
@@ -431,7 +433,7 @@ final class ApplicationController: NSObject, NSApplicationDelegate, ObservableOb
             let window = DesktopChat.makeWindow(workspace: workspace, app: self)
             window.delegate = self
             window.center()
-            window.setFrameAutosaveName("SuperGem Main")
+            window.setFrameAutosaveName("Noikos Main")
             chatWindow = window
         }
         if let chatWindow { bringForward(chatWindow) }
@@ -452,7 +454,7 @@ final class ApplicationController: NSObject, NSApplicationDelegate, ObservableOb
         if settingsWindow == nil {
             let window = NSWindow(contentRect: .init(x: 0, y: 0, width: 858, height: 632),
                                   styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView], backing: .buffered, defer: false)
-            window.title = "Настройки SuperGem"
+            window.title = "Настройки Noikos"
             window.delegate = self
             window.toolbarStyle = .unified
             window.isReleasedWhenClosed = false
@@ -463,7 +465,7 @@ final class ApplicationController: NSObject, NSApplicationDelegate, ObservableOb
             window.minSize = .init(width: 738, height: 498)
             window.setFrame(initialFrame, display: false)
             window.center()
-            window.setFrameAutosaveName("SuperGem Settings")
+            window.setFrameAutosaveName("Noikos Settings")
             settingsWindow = window
         }
         if let settingsWindow { bringForward(settingsWindow) }

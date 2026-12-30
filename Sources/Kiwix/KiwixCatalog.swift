@@ -69,7 +69,7 @@ enum KiwixCatalog {
         // OPDS decodes an unescaped plus as a space (e.g. C++).
         let encoded = parts?.percentEncodedQuery?.replacingOccurrences(of: "+", with: "%2B")
         parts?.percentEncodedQuery = encoded
-        guard let url = parts?.url else { throw SuperGemError("Не удалось составить запрос к каталогу Kiwix.") }
+        guard let url = parts?.url else { throw NoikosError("Не удалось составить запрос к каталогу Kiwix.") }
         return url
     }
 
@@ -83,32 +83,32 @@ enum KiwixCatalog {
 
     private static func fetch(_ url: URL) async throws -> Data {
         var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 30)
-        request.setValue("SuperGemDesktop/1.0 (macOS)", forHTTPHeaderField: "User-Agent")
+        request.setValue("NoikosDesktop/1.0 (macOS)", forHTTPHeaderField: "User-Agent")
         let data: Data, response: URLResponse
         do {
             (data, response) = try await URLSession.shared.data(for: request)
         } catch let error as URLError where error.code != .cancelled {
             switch error.code {
             case .notConnectedToInternet, .networkConnectionLost, .dataNotAllowed:
-                throw SuperGemError("Проверьте подключение к интернету и повторите запрос.")
+                throw NoikosError("Проверьте подключение к интернету и повторите запрос.")
             case .timedOut:
-                throw SuperGemError("Kiwix не успел ответить. Повторите запрос.")
+                throw NoikosError("Kiwix не успел ответить. Повторите запрос.")
             default:
-                throw SuperGemError("Не удалось подключиться к Kiwix. Попробуйте позже.")
+                throw NoikosError("Не удалось подключиться к Kiwix. Попробуйте позже.")
             }
         }
         guard let http = response as? HTTPURLResponse, http.statusCode == 200,
-              data.count <= 12 * 1024 * 1024 else { throw SuperGemError("Kiwix не вернул данные каталога. Повторите позже.") }
+              data.count <= 12 * 1024 * 1024 else { throw NoikosError("Kiwix не вернул данные каталога. Повторите позже.") }
         return data
     }
 
     static func parse(_ data: Data) throws -> KiwixPage {
         let reader = CatalogXML()
         try reader.read(data)
-        guard reader.root == "feed" else { throw SuperGemError("Некорректный ответ каталога Kiwix.") }
+        guard reader.root == "feed" else { throw NoikosError("Некорректный ответ каталога Kiwix.") }
         if reader.page.books.isEmpty && reader.page.languages.isEmpty &&
             (reader.entries > 0 || reader.page.next < reader.page.total) {
-            throw SuperGemError("Kiwix вернул каталог, но ссылки на архивы не удалось прочитать.")
+            throw NoikosError("Kiwix вернул каталог, но ссылки на архивы не удалось прочитать.")
         }
         return reader.page
     }
@@ -133,7 +133,7 @@ enum KiwixCatalog {
         guard reader.root == "metalink", reader.fileName == expected, reader.size > 0, book.size > 0,
               abs(reader.size - book.size) < 1024, reader.digest.utf8.count == 64,
               reader.digest.allSatisfy({ $0.isASCII && $0.isHexDigit }) else {
-            throw SuperGemError("Не удалось проверить сведения о выпуске. Обновите каталог Kiwix.")
+            throw NoikosError("Не удалось проверить сведения о выпуске. Обновите каталог Kiwix.")
         }
         let fallback = book.metalink.deletingPathExtension()
         var seen: Set<URL> = [fallback]
@@ -162,7 +162,7 @@ private final class CatalogXML: NSObject, XMLParserDelegate {
         let parser = XMLParser(data: data)
         parser.shouldResolveExternalEntities = false
         parser.delegate = self
-        guard parser.parse(), stack.isEmpty else { throw SuperGemError("Не удалось прочитать данные Kiwix.") }
+        guard parser.parse(), stack.isEmpty else { throw NoikosError("Не удалось прочитать данные Kiwix.") }
     }
 
     func parser(_ parser: XMLParser, didStartElement elementName: String, namespaceURI: String?,

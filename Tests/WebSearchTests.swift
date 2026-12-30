@@ -1,5 +1,5 @@
 import XCTest
-@testable import SuperGemDesktop
+@testable import NoikosDesktop
 
 final class WebSearchTests: XCTestCase {
     @MainActor func testSearchSurvivesOutputLimitAndReopeningWithoutRepeatingTheLookup() async throws {
@@ -106,7 +106,7 @@ final class WebSearchTests: XCTestCase {
     }
 
     @MainActor func testApprovedSearchProvidesEvidenceAndClickableSources() async throws {
-        let live = ProcessInfo.processInfo.environment["SUPERGEM_TEST_SEARCH"] == "1"
+        let live = ProcessInfo.processInfo.environment["NOIKOS_TEST_SEARCH"] == "1"
         let query = "как включить режим энергосбережения на макбуке"
         let data = try ChatFixture(webSearch: { input, provider, russian in
             XCTAssertEqual(input, query)

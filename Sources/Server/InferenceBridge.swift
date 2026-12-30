@@ -31,7 +31,7 @@ struct InferenceBridge {
 
     func listModels() throws -> Data {
         try Self.encode(["object": "list", "data": [[
-            "id": modelID, "object": "model", "created": 0, "owned_by": "supergem",
+            "id": modelID, "object": "model", "created": 0, "owned_by": "noikos",
             "name": model.displayName, "supports_chat_completions": true, "supports_streaming": true,
             "supports_tools": capabilities.supportsTools(for: model.family), "supports_vision": projector != nil, "supports_temperature": true,
             "thinking_support": capabilities.thinking.rawValue, "context_length": contextLimit

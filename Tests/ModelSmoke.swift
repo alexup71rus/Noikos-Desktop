@@ -1,14 +1,14 @@
 import XCTest
-@testable import SuperGemDesktop
+@testable import NoikosDesktop
 import Foundation
 
 @MainActor
 func runDesktopModelSmoke() async throws {
-    let identity = "SuperGemDesktop.ModelSmoke." + UUID().uuidString
+    let identity = "NoikosDesktop.ModelSmoke." + UUID().uuidString
     let scratch = FileManager.default.temporaryDirectory.appendingPathComponent(identity, isDirectory: true)
     let directory = scratch.appendingPathComponent("Models", isDirectory: true)
     try FileManager.default.createDirectory(at: scratch, withIntermediateDirectories: false)
-    guard let defaults = UserDefaults(suiteName: identity) else { throw SuperGemError("Test defaults unavailable") }
+    guard let defaults = UserDefaults(suiteName: identity) else { throw NoikosError("Test defaults unavailable") }
     defer {
         defaults.removePersistentDomain(forName: identity)
         try? FileManager.default.removeItem(at: scratch)
@@ -35,7 +35,7 @@ func runDesktopModelSmoke() async throws {
     let configured = ModelCatalog(defaults: defaults, directory: directory, credential: credential)
     try expectModel(!configured.providerConfigured && !configured.isRemote, "Fresh installation needs explicit provider setup")
     try await configured.importModel(weight)
-    guard let initial = configured.current else { throw SuperGemError("Import did not select the model") }
+    guard let initial = configured.current else { throw NoikosError("Import did not select the model") }
     try expectModel(initial.localURL == weight.resolvingSymlinksInPath(), "Weight URL points to the exact original")
     try expectModel(configured.installedWeightURL(initial) == initial.localURL, "Chat receives the original path")
     try expectModel(initial.family == .qwen35 && configured.capabilities.thinking == .toggle
@@ -53,14 +53,14 @@ func runDesktopModelSmoke() async throws {
             try await configured.importModel(incompatible)
             XCTFail("An unsupported weight should fail before selection")
         } catch LocalEngineError.unsupported {
-        } catch let error as SuperGemError where error.message.contains("не содержит") {}
+        } catch let error as NoikosError where error.message.contains("не содержит") {}
         XCTAssertEqual(configured.current?.id, initial.id)
     }
 
     do {
         try await configured.setProjector(mismatched, for: initial)
-        throw SuperGemError("Wrong vision projector was accepted")
-    } catch let error as SuperGemError where error.message.contains("не подходит") {}
+        throw NoikosError("Wrong vision projector was accepted")
+    } catch let error as NoikosError where error.message.contains("не подходит") {}
     try expectModel(configured.current?.projectorURL == nil, "A rejected projector leaves the model unchanged")
     try await configured.setProjector(projector, for: initial)
     try expectModel(configured.current?.projectorURL == projector.resolvingSymlinksInPath()
@@ -68,7 +68,7 @@ func runDesktopModelSmoke() async throws {
 
     let reloaded = ModelCatalog(defaults: defaults, directory: directory, credential: credential)
     await waitForModelMetadata(reloaded)
-    guard let restored = reloaded.current else { throw SuperGemError("Saved selection was not restored") }
+    guard let restored = reloaded.current else { throw NoikosError("Saved selection was not restored") }
     try expectModel(restored.id == initial.id && reloaded.capabilities.vision, "Projector and selection survive restart")
     try await reloaded.setProjector(nil, for: restored)
     try expectModel(!reloaded.capabilities.vision && reloaded.current?.projectorURL == nil, "Removing a projector updates capabilities")
@@ -78,7 +78,7 @@ func runDesktopModelSmoke() async throws {
     try FileManager.default.moveItem(at: weight, to: moved)
     let afterMove = ModelCatalog(defaults: defaults, directory: directory, credential: credential)
     await waitForModelMetadata(afterMove)
-    guard let movedModel = afterMove.current else { throw SuperGemError("Bookmark did not follow renamed file") }
+    guard let movedModel = afterMove.current else { throw NoikosError("Bookmark did not follow renamed file") }
     try expectModel(movedModel.localURL == moved.resolvingSymlinksInPath(), "Bookmark uses the physical destination")
     try await afterMove.importModel(moved, projector: projector)
     try expectModel(afterMove.installed.count == 1 && afterMove.current?.id == initial.id,
@@ -87,7 +87,7 @@ func runDesktopModelSmoke() async throws {
     try expectModel(afterMove.current == nil, "A replaced weight needs reimport before generation")
     try await afterMove.importModel(moved)
     try expectModel(afterMove.installed.count == 1 && afterMove.current?.family == .gemma4, "Reimport replaces the stale reference")
-    guard let replacement = afterMove.current else { throw SuperGemError("Missing replacement model") }
+    guard let replacement = afterMove.current else { throw NoikosError("Missing replacement model") }
     afterMove.remove(replacement)
     try expectModel(afterMove.installed.isEmpty && FileManager.default.fileExists(atPath: moved.path),
                     "Removing a reference leaves the original intact")
@@ -97,8 +97,8 @@ func runDesktopModelSmoke() async throws {
     profile.model = "synthetic-chat"
     do {
         try afterMove.selectRemote(profile)
-        throw SuperGemError("A provider was selected before explicit setup")
-    } catch let error as SuperGemError where error.message.contains("устарел") {}
+        throw NoikosError("A provider was selected before explicit setup")
+    } catch let error as NoikosError where error.message.contains("устарел") {}
     try afterMove.saveProvider(profile, newKey: "synthetic-key-sentinel")
     try expectModel(afterMove.providerConfigured && afterMove.hasProviderKey && !afterMove.isRemote,
                     "Saving the credential does not select cloud generation")
@@ -214,7 +214,7 @@ private final class ModelCatalogueFixtures: URLProtocol, @unchecked Sendable {
 }
 
 private func expectModel(_ condition: @autoclosure () -> Bool, _ message: String) throws {
-    if !condition() { throw SuperGemError(message) }
+    if !condition() { throw NoikosError(message) }
 }
 
 @MainActor

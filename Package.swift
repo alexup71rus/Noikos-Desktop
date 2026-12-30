@@ -6,7 +6,7 @@ let kiwix = Context.packageDirectory + "/Vendor/CoreKiwix.xcframework/macos-arm6
 let sdk = ProcessInfo.processInfo.environment["SDKROOT"] ?? "/Library/Developer/CommandLineTools/SDKs/MacOSX.sdk"
 let xml = sdk + "/usr/include/libxml2"
 let package = Package(
-    name: "SuperGemDesktop",
+    name: "NoikosDesktop",
     platforms: [.macOS("15.0")],
     dependencies: [
         .package(url: "https://github.com/weichsel/ZIPFoundation.git", exact: "0.9.21"),
@@ -27,12 +27,12 @@ let package = Package(
             linkerSettings: [.unsafeFlags([kiwix + "/merged.a"]), .linkedLibrary("xml2"), .linkedLibrary("z")]
         ),
         .executableTarget(
-            name: "SuperGemDesktop", dependencies: ["llama", "TokenizerBridge", "PurismCore", "KiwixBridge", "ZIPFoundation"],
+            name: "NoikosDesktop", dependencies: ["llama", "TokenizerBridge", "PurismCore", "KiwixBridge", "ZIPFoundation"],
             path: "Sources",
-            swiftSettings: [.unsafeFlags(["-Xcc", "-I" + xml])],
+            swiftSettings: [.define("NOIKOS_DESKTOP"), .unsafeFlags(["-Xcc", "-I" + xml])],
             linkerSettings: [.unsafeFlags(["-Xlinker", "-rpath", "-Xlinker", "@executable_path/../Frameworks"])]
         ),
-        .testTarget(name: "DesktopTests", dependencies: ["SuperGemDesktop", "ChatTemplateRenderer"], path: "Tests", resources: [.copy("MCPHTTPFixture.py")],
+        .testTarget(name: "DesktopTests", dependencies: ["NoikosDesktop", "ChatTemplateRenderer"], path: "Tests", resources: [.copy("MCPHTTPFixture.py")],
                     swiftSettings: [.unsafeFlags(["-Xcc", "-I" + xml])])
     ],
     cxxLanguageStandard: .cxx17

@@ -27,14 +27,14 @@ final class SystemSpeechInput: DialogueInput {
         let current = id
         let locale = Locale(identifier: SpeechChoice(language: language).locale)
         guard let recognizer = SFSpeechRecognizer(locale: locale), recognizer.supportsOnDeviceRecognition else {
-            throw SuperGemError("Для этого языка нет локального распознавания macOS. Выберите TinyASR в разделе «Голос».")
+            throw NoikosError("Для этого языка нет локального распознавания macOS. Выберите TinyASR в разделе «Голос».")
         }
         let status = await withCheckedContinuation { continuation in
             SFSpeechRecognizer.requestAuthorization { continuation.resume(returning: $0) }
         }
         guard current == id, !Task.isCancelled else { throw CancellationError() }
         guard status == .authorized, await AVCaptureDevice.requestAccess(for: .audio) else {
-            throw SuperGemError("Разрешите доступ к микрофону и распознаванию речи в настройках конфиденциальности macOS.")
+            throw NoikosError("Разрешите доступ к микрофону и распознаванию речи в настройках конфиденциальности macOS.")
         }
         guard current == id, !Task.isCancelled else { throw CancellationError() }
         self.recognizer = recognizer
@@ -49,7 +49,7 @@ final class SystemSpeechInput: DialogueInput {
         try VoiceMicrophone.configure(engine, uid: microphoneUID)
         let input = engine.inputNode
         let format = input.outputFormat(forBus: 0)
-        guard format.sampleRate > 0, format.channelCount > 0 else { throw SuperGemError("Микрофон недоступен.") }
+        guard format.sampleRate > 0, format.channelCount > 0 else { throw NoikosError("Микрофон недоступен.") }
         self.engine = engine
         Self.tap(input, format: format, request: request) { [weak self] value in
             Task { @MainActor in

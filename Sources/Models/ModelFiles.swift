@@ -131,6 +131,13 @@ struct ModelFile: Identifiable, Codable, Hashable, Sendable {
         return result
     }
 
+    func restoringReferences() -> Self {
+        var result = self
+        result.referencedWeight = referencedWeight?.restored()
+        result.referencedProjector = referencedProjector?.restored()
+        return result
+    }
+
     static var directory: URL {
         DesktopPaths.root.appendingPathComponent("Models", isDirectory: true)
     }
@@ -169,7 +176,7 @@ struct ReferencedGGUF: Codable, Hashable, Sendable {
             guard attributes[.type] as? FileAttributeType == .typeRegular,
                   let size = (attributes[.size] as? NSNumber)?.int64Value, size >= 24,
                   let modification = attributes[.modificationDate] as? Date else {
-                throw SuperGemError("Выберите обычный файл GGUF.")
+                throw NoikosError("Выберите обычный файл GGUF.")
             }
             self.size = size
             self.modification = modification
@@ -186,7 +193,7 @@ struct ReferencedGGUF: Codable, Hashable, Sendable {
     init(_ url: URL) throws {
         let url = url.resolvingSymlinksInPath().standardizedFileURL
         guard url.isFileURL, url.pathExtension.lowercased() == "gguf" || Self.isBlob(url) else {
-            throw SuperGemError("Выберите файл .gguf или файл весов GGUF из папки blobs.")
+            throw NoikosError("Выберите файл .gguf или файл весов GGUF из папки blobs.")
         }
         self.url = url
         identity = try Identity(url)
@@ -202,8 +209,13 @@ struct ReferencedGGUF: Codable, Hashable, Sendable {
 
     var isAvailable: Bool { (try? Identity(url)) == identity }
 
-    func restored() -> Self {
-        guard !isAvailable, let bookmark else { return self }
+    func restored(home: URL = .homeDirectory) -> Self {
+        guard !isAvailable else { return self }
+        if let path = DesktopPaths.relocatedProjectPath(url.path, isDirectory: false, home: home),
+           let moved = try? Self(URL(fileURLWithPath: path)), moved.identity == identity {
+            return moved
+        }
+        guard let bookmark else { return self }
         var stale = false
         guard let resolved = try? URL(resolvingBookmarkData: bookmark, options: [.withoutUI, .withoutMounting],
                                       relativeTo: nil, bookmarkDataIsStale: &stale),
@@ -218,7 +230,7 @@ struct ReferencedGGUF: Codable, Hashable, Sendable {
             throw ModelIntegrityError.invalidFormat(.gguf)
         }
         let digest = try handle.sha256FromStart()
-        guard isAvailable else { throw SuperGemError("Файл изменился во время проверки.") }
+        guard isAvailable else { throw NoikosError("Файл изменился во время проверки.") }
         return digest
     }
 }

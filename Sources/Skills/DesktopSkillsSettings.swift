@@ -93,7 +93,7 @@ struct DesktopSkillsSettings: View {
                 HStack(spacing: 10) {
                     Image(systemName: "folder").foregroundStyle(.secondary)
                     VStack(alignment: .leading, spacing: 4) {
-                        Text(skills.usesDefaultDirectory ? "Папка SuperGem" : skills.directory.lastPathComponent)
+                        Text(skills.usesDefaultDirectory ? "Папка Noikos" : skills.directory.lastPathComponent)
                             .fontWeight(.medium)
                         Text((skills.directory.path as NSString).abbreviatingWithTildeInPath)
                             .font(.caption)
@@ -107,7 +107,7 @@ struct DesktopSkillsSettings: View {
                         Button("Выбрать папку…", systemImage: "folder") { open(.chooseDirectory) }
                         Button("Показать в Finder", systemImage: "magnifyingglass") { reveal(skills.directory) }
                         if !skills.usesDefaultDirectory {
-                            Button("Вернуть папку SuperGem", systemImage: "arrow.uturn.backward") {
+                            Button("Вернуть папку Noikos", systemImage: "arrow.uturn.backward") {
                                 skills.resetDirectory()
                                 status = nil
                             }

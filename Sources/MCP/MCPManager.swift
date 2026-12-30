@@ -71,11 +71,12 @@ final class MCPManager: ObservableObject {
     private var discoveryRevisions: [UUID: Int] = [:]
     private var stopped = false
     private let defaults: UserDefaults
-    private let storageKey = "supergem.desktop.mcpServers.v1"
+    private static let storageKey = "noikos.desktop.mcpServers.v1"
 
     init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
-        servers = defaults.data(forKey: storageKey)
+        DesktopPreferenceMigration.rename("supergem.desktop.mcpServers.v1", to: Self.storageKey, in: defaults)
+        servers = defaults.data(forKey: Self.storageKey)
             .flatMap { try? JSONDecoder().decode([DesktopMCPServer].self, from: $0) }?
             .filter { Self.validName($0.name) && validMCPEndpoint($0.url) } ?? []
     }
@@ -121,7 +122,7 @@ final class MCPManager: ObservableObject {
         let revision = connection.toolsRevision
         let entries = try await connection.list()
         guard approvalIdentity(server: server) == config.id else {
-            throw SuperGemError("Настройки сервера MCP изменились. Запросите инструменты снова.")
+            throw NoikosError("Настройки сервера MCP изменились. Запросите инструменты снова.")
         }
         let descriptors = entries.map { MCPToolDescriptor(server: config, entry: $0) }
         if revision == connection.toolsRevision {
@@ -133,10 +134,10 @@ final class MCPManager: ObservableObject {
 
     private func enabledServer(_ name: String, expectedID: UUID? = nil) throws -> DesktopMCPServer {
         guard !stopped, let server = servers.first(where: { $0.enabled && $0.name == name }) else {
-            throw SuperGemError("Сервер MCP «\(name)» выключен или отсутствует.")
+            throw NoikosError("Сервер MCP «\(name)» выключен или отсутствует.")
         }
         if let expectedID, expectedID != server.id {
-            throw SuperGemError("Настройки сервера MCP изменились. Подтвердите новый вызов.")
+            throw NoikosError("Настройки сервера MCP изменились. Подтвердите новый вызов.")
         }
         return server
     }
@@ -144,7 +145,7 @@ final class MCPManager: ObservableObject {
     private func makeConnection(for server: DesktopMCPServer) throws -> MCPConnection {
         let token = server.hasToken ? try ToolSecrets.read(server.secretAccount) : nil
         if server.hasToken && token == nil {
-            throw SuperGemError("Токен MCP отсутствует в Связке ключей. Обновите настройки сервера.")
+            throw NoikosError("Токен MCP отсутствует в Связке ключей. Обновите настройки сервера.")
         }
         return MCPConnection(transport: try MCPHTTPTransport(url: server.url, token: token))
     }
@@ -193,7 +194,7 @@ final class MCPManager: ObservableObject {
 
     func check(id: UUID) async throws -> [MCPToolDescriptor] {
         guard !stopped, let config = servers.first(where: { $0.id == id }) else {
-            throw SuperGemError("Сервер MCP отсутствует.")
+            throw NoikosError("Сервер MCP отсутствует.")
         }
         if config.enabled { return try await discover(server: config.name) }
         let connection = try connection(for: config)
@@ -203,7 +204,7 @@ final class MCPManager: ObservableObject {
         do {
             let entries = try await connection.list()
             guard servers.contains(where: { $0.id == id }) else {
-                throw SuperGemError("Настройки сервера MCP изменились. Повторите проверку.")
+                throw NoikosError("Настройки сервера MCP изменились. Повторите проверку.")
             }
             await connection.finish()
             return entries.map { MCPToolDescriptor(server: config, entry: $0) }
@@ -216,18 +217,18 @@ final class MCPManager: ObservableObject {
     func update(id: UUID?, name: String, address: String, token: String?) throws {
         let name = name.trimmingCharacters(in: .whitespacesAndNewlines)
         guard Self.validName(name) else {
-            throw SuperGemError("Введите имя сервера длиной до 80 символов.")
+            throw NoikosError("Введите имя сервера длиной до 80 символов.")
         }
         guard !servers.contains(where: { $0.id != id && $0.name.caseInsensitiveCompare(name) == .orderedSame }) else {
-            throw SuperGemError("Сервер с таким именем уже есть.")
+            throw NoikosError("Сервер с таким именем уже есть.")
         }
         let address = address.trimmingCharacters(in: .whitespacesAndNewlines)
         guard let url = URL(string: address), validMCPEndpoint(url) else {
-            throw SuperGemError("Укажите полный HTTPS-адрес или адрес HTTP на этом Mac.")
+            throw NoikosError("Укажите полный HTTPS-адрес или адрес HTTP на этом Mac.")
         }
         let old = id.flatMap { value in servers.first { $0.id == value } }
         if id != nil && old == nil {
-            throw SuperGemError("Настройки сервера уже изменились. Откройте редактор снова.")
+            throw NoikosError("Настройки сервера уже изменились. Откройте редактор снова.")
         }
         if let old, old.name == name, old.url == url, token == nil { return }
         let credentialID = old?.credentialID ?? UUID()
@@ -236,7 +237,7 @@ final class MCPManager: ObservableObject {
         if let token {
             let value = token.trimmingCharacters(in: .whitespacesAndNewlines)
             guard value.isEmpty || (url.scheme?.lowercased() == "https" && MCPHTTPTransport.validToken(value)) else {
-                throw SuperGemError("Укажите корректный токен Bearer для HTTPS.")
+                throw NoikosError("Укажите корректный токен Bearer для HTTPS.")
             }
             if !value.isEmpty || new.hasToken {
                 try ToolSecrets.set(value.isEmpty ? nil : value, account: new.secretAccount)
@@ -264,7 +265,7 @@ final class MCPManager: ObservableObject {
     }
 
     private func save() {
-        defaults.set(try? JSONEncoder().encode(servers), forKey: storageKey)
+        defaults.set(try? JSONEncoder().encode(servers), forKey: Self.storageKey)
     }
 
     static func validName(_ name: String) -> Bool {

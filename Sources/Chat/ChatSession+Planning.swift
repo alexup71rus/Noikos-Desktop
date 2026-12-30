@@ -87,7 +87,7 @@ extension ChatSession {
         let authored = active.values.first(where: \.isAuthored)
         guard plan.allowTools && toolsEnabled else {
             if let authored, !authored.requestedTools.isEmpty {
-                throw SuperGemError("Для выбранных источников навыка нужно включить инструменты.")
+                throw NoikosError("Для выбранных источников навыка нужно включить инструменты.")
             }
             return []
         }
@@ -97,14 +97,14 @@ extension ChatSession {
         if let pinnedGroup = plan.pinnedGroup {
             tools = tools.filter(pinnedGroup.includes)
             if tools.isEmpty {
-                throw SuperGemError("Источник «\(pinnedGroup.rawValue)» недоступен. Проверьте настройки.")
+                throw NoikosError("Источник «\(pinnedGroup.rawValue)» недоступен. Проверьте настройки.")
             }
         } else if let skill = authored ?? plan.pinnedSkill.flatMap({ active[$0] }) {
             try checkSources(for: skill, tools: exposed, voice: plan.voice)
             let names = skill.requestedTools
             tools = tools.filter { names.contains($0.name) }
         } else if plan.pinnedSkill != nil {
-            throw SuperGemError("Выбранный навык больше недоступен.")
+            throw NoikosError("Выбранный навык больше недоступен.")
         } else if let voice = plan.voice {
             // Voice has a small, read-only menu. Expose document tools directly.
             if voice.skills { tools += skills.specs(excluding: excludedSkillIDs(voice: voice)) }

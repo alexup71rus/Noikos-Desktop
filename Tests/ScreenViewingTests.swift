@@ -1,6 +1,6 @@
 import AppKit
 import XCTest
-@testable import SuperGemDesktop
+@testable import NoikosDesktop
 
 @MainActor
 private final class ScreenCaptureFixture {

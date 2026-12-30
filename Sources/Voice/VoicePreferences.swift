@@ -266,7 +266,7 @@ struct VoicePreferences: View {
                 Toggle("Приглушать фон", isOn: $dialogue.duckBackground)
                     .toggleStyle(.checkbox)
                     .accessibilityIdentifier("DuckBackgroundAudio")
-                    .help("Музыка и видео звучат тише, пока говорит SuperGem. Уровень громкости Mac сохраняется.")
+                    .help("Музыка и видео звучат тише, пока говорит Noikos. Уровень громкости Mac сохраняется.")
                 Spacer()
                 Button("Промежуточные реплики…", systemImage: "quote.bubble") { showCues = true }
                     .accessibilityIdentifier("VoiceCues")
@@ -302,7 +302,7 @@ struct VoicePreferences: View {
             Text("В режиме «Модель чата» распознавание и озвучка работают на Mac. GPT Live ведёт отдельный разговор и получает аудио. Просмотр экрана включается для каждого режима отдельно.")
             if dialogue.usesGPTLive {
                 Text("GPT Live получает запись после отпускания в темпе речи. Для ответа без этой задержки потяните кнопку вверх. Разговор не добавляется в чат.")
-                Text("Поиск выполняет OpenAI через GPT-6 Luna. Локальные навыки, память и документы SuperGem в этом разговоре недоступны.")
+                Text("Поиск выполняет OpenAI через GPT-6 Luna. Локальные навыки, память и документы Noikos в этом разговоре недоступны.")
             } else {
                 if models.hasSelection { Text("Модель чата — \(models.activeName).") }
                 Text("Быстрые ответы сокращают размышление. Доступ к поиску, памяти и документам настраивается в «Источниках и навыках».")

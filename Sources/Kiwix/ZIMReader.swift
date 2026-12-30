@@ -27,7 +27,7 @@ enum ZIMReader {
     ]
 
     static func inspect(_ url: URL) throws -> ZIMInfo {
-        let archive = try SGZIMBridge.inspect(url)
+        let archive = try NoikosZIMBridge.inspect(url)
         let title = archive.title.isEmpty ? url.deletingPathExtension().lastPathComponent : archive.title
         return ZIMInfo(title: title, hasFullText: archive.hasFullText)
     }
@@ -46,7 +46,7 @@ enum ZIMReader {
             guard let first = titles.first else { return [] }
             try Task.checkCancellation()
             let focus = focusWords(section, question: context, query: titleQuery, title: first)
-            let hits = try SGZIMBridge.read(url, titles: Array(titles.prefix(limit)), focus: focus)
+            let hits = try NoikosZIMBridge.read(url, titles: Array(titles.prefix(limit)), focus: focus)
             try Task.checkCancellation()
             return hits.map { ZIMHit(title: $0.title, path: $0.path, text: $0.text, match: match) }
         }
@@ -108,7 +108,7 @@ enum ZIMReader {
         let terms = queryTerms.filter { !stopWords.contains(String($0)) }
         let keywords = terms.isEmpty ? query : terms.joined(separator: " ")
         let focus = focusWords(section, question: context, query: queryTerms, title: "")
-        let results = try SGZIMBridge.search(url, query: keywords, focus: focus, limit: limit)
+        let results = try NoikosZIMBridge.search(url, query: keywords, focus: focus, limit: limit)
         try Task.checkCancellation()
         return results.map { ZIMHit(title: $0.title, path: $0.path, text: $0.text, match: .fullText) }
     }
@@ -186,8 +186,8 @@ enum ZIMReader {
         let unique = prefixes.filter { seen.insert($0).inserted }
         // Some archives have only an ordered title listing. Keep that usable even
         // when there is no Xapian suggestion index.
-        let listed = (try? SGZIMBridge.titles(url, byPrefixes: titlePrefixes(unique))) ?? []
-        let suggested = (try? SGZIMBridge.suggestTitles(url, prefixes: Array(unique.prefix(10)))) ?? []
+        let listed = (try? NoikosZIMBridge.titles(url, byPrefixes: titlePrefixes(unique))) ?? []
+        let suggested = (try? NoikosZIMBridge.suggestTitles(url, prefixes: Array(unique.prefix(10)))) ?? []
         seen.removeAll()
         let candidates = (listed + suggested).filter { seen.insert($0).inserted }
         let ranked = candidates.compactMap { title -> (title: String, base: [Substring], score: Int)? in
@@ -280,7 +280,7 @@ enum ZIMReader {
         // Search edits near the beginning that an ordinary title prefix cannot reach.
         // Sorted title ranges bound the work and avoid a full archive vocabulary scan.
         let variants = meaningful.count <= 3 ? anchors.prefix(2).flatMap(editedPrefixes) : []
-        let titles = (try? SGZIMBridge.titles(url, byPrefixes: titlePrefixes(original + variants))) ?? []
+        let titles = (try? NoikosZIMBridge.titles(url, byPrefixes: titlePrefixes(original + variants))) ?? []
         return best(titles)
     }
 

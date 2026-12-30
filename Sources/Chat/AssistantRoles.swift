@@ -28,10 +28,10 @@ struct AssistantRole: Codable, Identifiable, Equatable {
     static func readMarkdown(_ url: URL) throws -> String {
         let values = try url.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey])
         guard values.isRegularFile == true, let size = values.fileSize, size <= 64 * 1024 else {
-            throw SuperGemError("Выберите текстовый файл до 64 КБ.")
+            throw NoikosError("Выберите текстовый файл до 64 КБ.")
         }
         let text = try String(contentsOf: url, encoding: .utf8)
-        guard !text.contains("\0") else { throw SuperGemError("Нужен текст в кодировке UTF-8.") }
+        guard !text.contains("\0") else { throw NoikosError("Нужен текст в кодировке UTF-8.") }
         return text.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 }
@@ -60,7 +60,7 @@ final class AssistantRoles: ObservableObject {
             let name = role.name
             var suffix = 1
             while (saved + merged).contains(where: { $0.name.localizedCaseInsensitiveCompare(role.name) == .orderedSame }) {
-                role.name = name + (suffix == 1 ? " · SuperGem" : " · SuperGem \(suffix)")
+                role.name = name + (suffix == 1 ? " · Noikos" : " · Noikos \(suffix)")
                 suffix += 1
             }
             merged.append(role)
@@ -87,12 +87,12 @@ final class AssistantRoles: ObservableObject {
         var item = role
         item.name = role.name.split(whereSeparator: \.isWhitespace).joined(separator: " ")
         item.instructions = role.instructions.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard (1...40).contains(item.name.count) else { throw SuperGemError("Укажите название до 40 знаков.") }
+        guard (1...40).contains(item.name.count) else { throw NoikosError("Укажите название до 40 знаков.") }
         guard (1...12_000).contains(item.instructions.count) else {
-            throw SuperGemError("Инструкции должны содержать от 1 до 12 000 знаков.")
+            throw NoikosError("Инструкции должны содержать от 1 до 12 000 знаков.")
         }
         guard !entries.contains(where: { $0.id != item.id && $0.name.localizedCaseInsensitiveCompare(item.name) == .orderedSame }) else {
-            throw SuperGemError("Роль с таким названием уже есть.")
+            throw NoikosError("Роль с таким названием уже есть.")
         }
         var updated = entries
         if let index = updated.firstIndex(where: { $0.id == item.id }) { updated[index] = item }

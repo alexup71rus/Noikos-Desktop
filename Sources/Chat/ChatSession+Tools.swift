@@ -8,7 +8,7 @@ extension ChatSession {
     // Explicit local preview from the picker. It never submits a prompt,
     // changes the selected tool or registers a skill server.
     func openCard(_ id: String) async throws -> Artifact {
-        guard skills.canOpenCard(id) else { throw SuperGemError("Карточка недоступна без параметров.") }
+        guard skills.canOpenCard(id) else { throw NoikosError("Карточка недоступна без параметров.") }
         let skill = try loadSkill(id)
         let deck = try await quizDeck(for: skill, arguments: [:])
         try Task.checkCancellation()
@@ -33,11 +33,11 @@ extension ChatSession {
                           voice: VoiceSources? = nil) throws {
         if let voice {
             guard let info = availableSkills.first(where: { $0.id == skill.id }), !voice.excludes(info),
-                  skill.servers.isEmpty else { throw SuperGemError("Навык недоступен в голосовом режиме.") }
+                  skill.servers.isEmpty else { throw NoikosError("Навык недоступен в голосовом режиме.") }
         }
         try SkillRuntime.check(skill)
         if let tool = skill.renderer, tool.name == ChatToolCatalog.toolName || hub.specs().contains(where: { $0.name == tool.name }) {
-            throw SuperGemError("Имя инструмента навыка совпадает со встроенным.")
+            throw NoikosError("Имя инструмента навыка совпадает со встроенным.")
         }
         let previous = active
         var updated = skill.isAuthored ? [:] : previous
@@ -56,17 +56,17 @@ extension ChatSession {
 
     func checkSources(for skill: ActiveSkill, tools: [ToolSpec], voice: VoiceSources? = nil) throws {
         if let source = skill.source, !tools.contains(where: source.includes) {
-            throw SuperGemError("Источник «\(source.rawValue)» недоступен. Проверьте настройки.")
+            throw NoikosError("Источник «\(source.rawValue)» недоступен. Проверьте настройки.")
         }
         guard skill.servers.isEmpty || hub.mcpEnabled && skill.servers.allSatisfy(hub.isApproved) else {
-            throw SuperGemError("Включите MCP и разрешите серверы навыка в настройках «Серверы MCP».")
+            throw NoikosError("Включите MCP и разрешите серверы навыка в настройках «Серверы MCP».")
         }
         let names = Set(tools.map(\.name))
         // A memory-backed workflow needs the read capability, never editing in voice.
         let required = voice != nil && skill.source == .facts
             ? skill.requestedTools.subtracting(["fact_add", "fact_delete", "fact_update"]) : skill.requestedTools
         if let missing = required.sorted().first(where: { !names.contains($0) }) {
-            throw SuperGemError("Инструмент «\(missing)» недоступен. Проверьте разрешения и включённые навыки.")
+            throw NoikosError("Инструмент «\(missing)» недоступен. Проверьте разрешения и включённые навыки.")
         }
     }
 
@@ -111,7 +111,7 @@ extension ChatSession {
             if mutates || ((privateRead || outbound) && !weather && !voiceRead) {
                 // No invisible approval prompt while the user is talking. Refuse any
                 // newly introduced action outside the spoken read-only menu.
-                guard voice == nil else { throw SuperGemError("Это действие доступно только в чате.") }
+                guard voice == nil else { throw NoikosError("Это действие доступно только в чате.") }
                 var explanation = privateRead ? "Результат получит внешний сервер модели.\n\n" : ""
                 if let destination = mcpCall?.destination {
                     explanation += "MCP · \(destination)\n\n"
@@ -133,7 +133,7 @@ extension ChatSession {
                 if approved || keepLookups { self[response: row].interruption = nil }
                 guard approved else { throw ToolApprovalDenied() }
                 if call.name == "web_search", searchProvider != hub.webSearchProvider {
-                    throw SuperGemError("Поисковая система изменилась. Подтвердите новый запрос.")
+                    throw NoikosError("Поисковая система изменилась. Подтвердите новый запрос.")
                 }
             }
             if mutates {
@@ -142,12 +142,12 @@ extension ChatSession {
             }
             try Task.checkCancellation()
             let result: String
-            guard toolsEnabled else { throw SuperGemError("Инструменты выключены.") }
+            guard toolsEnabled else { throw NoikosError("Инструменты выключены.") }
             if let mcpCall {
                 let receipt = try await hub.executeApproved(mcpCall)
                 result = toolsEnabled ? receipt ?? Self.hiddenReceipt : Self.hiddenReceipt
             } else if let binding {
-                guard (binding.destination == nil || permission == hub.permissionRevision), runtime.isCurrent(binding) else { throw SuperGemError("Инструмент навыка отключён.") }
+                guard (binding.destination == nil || permission == hub.permissionRevision), runtime.isCurrent(binding) else { throw NoikosError("Инструмент навыка отключён.") }
                 beganReading()
                 let output = try await binding.invoke(call, hub: hub)
                 // A returned receipt survives cancellation. Re-check permission before presenting it.
@@ -164,7 +164,7 @@ extension ChatSession {
                     self[response: row].activities[idx].resolvedPlace = output.detail
                     result = response.text
                 } else {
-                    guard mutates else { throw SuperGemError("Инструмент навыка отключён.") }
+                    guard mutates else { throw NoikosError("Инструмент навыка отключён.") }
                     result = Self.hiddenReceipt
                 }
             } else if call.name == SkillDraft.creationTool.name {
@@ -191,7 +191,7 @@ extension ChatSession {
                 let deck = voice?.knowledge == false ? nil : try await quizDeck(for: skill, arguments: call.arguments, onRead: beganReading)
                 try Task.checkCancellation()
                 guard toolsEnabled, active[skill.id]?.renderer?.name == call.name else {
-                    throw SuperGemError("Инструмент навыка отключён.")
+                    throw NoikosError("Инструмент навыка отключён.")
                 }
                 let artifact = try skill.render(call.arguments, quiz: deck)
                 if skill.standaloneCard {
@@ -213,7 +213,7 @@ extension ChatSession {
                 self[response: row].recordCard(skill.instant ? "Открыта карточка «" + title + "»." : detail)
             } else {
                 guard availableTools.contains(where: { $0.name == call.name }) else {
-                    throw SuperGemError("Инструмент больше недоступен.")
+                    throw NoikosError("Инструмент больше недоступен.")
                 }
                 let response = try await hub.execute(call, question: items[row - 1].text, allowedReadURLs: allowedReadURLs,
                                                      contextLimit: limit, onRead: beganReading)

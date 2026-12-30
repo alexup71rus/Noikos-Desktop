@@ -211,7 +211,7 @@ struct CompanionFrames {
 
 /// The desktop and settings preview share a bounded cache. Decode ahead off the UI thread.
 private final class FrameBuffer: @unchecked Sendable {
-    private let queue = DispatchQueue(label: "SuperGem.frames", qos: .userInitiated)
+    private let queue = DispatchQueue(label: "Noikos.frames", qos: .userInitiated)
     private let cache = NSCache<NSURL, CGImage>()
     private let lock = NSLock()
     private var pending = Set<URL>()

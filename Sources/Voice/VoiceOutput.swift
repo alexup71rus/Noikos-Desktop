@@ -201,7 +201,7 @@ final class VoiceOutput: NSObject, DialogueOutput, AVSpeechSynthesizerDelegate, 
                 guard shouldPlay() else { return }
                 let voice = choice.voiceID.isEmpty ? AVSpeechSynthesisVoice(language: choice.locale)
                     : AVSpeechSynthesisVoice(identifier: choice.voiceID)
-                guard let voice else { throw SuperGemError("Голос недоступен. Выберите другой голос в настройках.") }
+                guard let voice else { throw NoikosError("Голос недоступен. Выберите другой голос в настройках.") }
                 let utterance = AVSpeechUtterance(string: phrase)
                 utterance.voice = voice
                 utterance.rate = AVSpeechUtteranceDefaultSpeechRate * Float(choice.speed)
@@ -238,7 +238,7 @@ final class VoiceOutput: NSObject, DialogueOutput, AVSpeechSynthesizerDelegate, 
                 return
             } catch let interruption as PlaybackInterrupted {
                 guard attempt < 2, let profile, profile.device == VoiceAudioRoute.BluetoothOutput.current?.device else {
-                    throw SuperGemError("Воспроизведение прервано. Проверьте аудиовыход.")
+                    throw NoikosError("Воспроизведение прервано. Проверьте аудиовыход.")
                 }
                 offset = interruption.offset
                 try await Task.sleep(for: .milliseconds(220))
@@ -248,7 +248,7 @@ final class VoiceOutput: NSObject, DialogueOutput, AVSpeechSynthesizerDelegate, 
 
     // Opening the output queue can block for several display frames. The player
     // belongs to this serial queue until play returns, including during cancellation.
-    private let startupQueue = DispatchQueue(label: "SuperGem.speech.start", qos: .userInitiated)
+    private let startupQueue = DispatchQueue(label: "Noikos.speech.start", qos: .userInitiated)
     private var startup: DispatchWorkItem?
 
     private func startPlayback(_ player: AVAudioPlayer, offset: TimeInterval) {
@@ -373,7 +373,7 @@ final class VoiceOutput: NSObject, DialogueOutput, AVSpeechSynthesizerDelegate, 
     private nonisolated func ended(_ id: ObjectIdentifier, success: Bool) {
         Task { @MainActor in
             guard self.player.map(ObjectIdentifier.init) == id || self.utterance.map(ObjectIdentifier.init) == id else { return }
-            self.finish(success ? nil : SuperGemError("Воспроизведение прервано. Проверьте выбранный голос."))
+            self.finish(success ? nil : NoikosError("Воспроизведение прервано. Проверьте выбранный голос."))
         }
     }
 }

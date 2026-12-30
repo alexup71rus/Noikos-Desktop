@@ -309,14 +309,14 @@ final class ChatSession: ObservableObject {
     func pauseHistory(discarding: Bool) async throws {
         await waitForHistory()
         guard !historyPaused, !localGenerationActive, resetTask == nil, approval == nil,
-              skillDraft == nil else { throw SuperGemError("Дождитесь завершения текущего действия.") }
+              skillDraft == nil else { throw NoikosError("Дождитесь завершения текущего действия.") }
         historyPaused = true
         guard let store else { return }
         do {
             try await store.finishWrites(recovering: discarding || items.isEmpty ? nil : historySnapshot)
         } catch {
             historyPaused = false
-            throw SuperGemError("Не удалось сохранить переписку. Текущий чат остался открыт.")
+            throw NoikosError("Не удалось сохранить переписку. Текущий чат остался открыт.")
         }
     }
 
@@ -325,7 +325,7 @@ final class ChatSession: ObservableObject {
     func changeMessage(_ original: ChatItem, to text: String?) async throws {
         guard !historyPaused, !localGenerationActive, !hasUnavailableHistory,
               resetTask == nil, approval == nil, skillDraft == nil else {
-            throw SuperGemError("Дождитесь завершения текущего действия.")
+            throw NoikosError("Дождитесь завершения текущего действия.")
         }
         var updated = historySnapshot
         let pair = try updated.changeMessage(original, to: text)
@@ -341,7 +341,7 @@ final class ChatSession: ObservableObject {
                         self.error = "Изменения сохранены. Не удалось обновить резервный индекс."
                     }
                 } catch {
-                    throw SuperGemError("Не удалось сохранить изменения. Проверьте доступ к папке чатов.")
+                    throw NoikosError("Не удалось сохранить изменения. Проверьте доступ к папке чатов.")
                 }
             }
             hasEmptySlots = updated.items.contains { $0.removed == true }
@@ -358,7 +358,7 @@ final class ChatSession: ObservableObject {
     }
 
     func cleanOldAttachments(in root: URL) async throws -> StorageMaintenance.AttachmentCleanup {
-        guard !loadingHistory, historyChange == nil else { throw SuperGemError("Дождитесь сохранения чата.") }
+        guard !loadingHistory, historyChange == nil else { throw NoikosError("Дождитесь сохранения чата.") }
         try await pauseHistory(discarding: false)
         defer { resumeHistory() }
         let result = await Task.detached(priority: .utility) {
@@ -478,7 +478,7 @@ final class ChatSession: ObservableObject {
     var skillImprover: ((String) async throws -> SkillDraft)? {
         guard !localGenerationActive, !catalog.checkingModel, catalog.isRemote || catalog.current != nil else { return nil }
         return { [weak self] request in
-            guard let self, !self.localGenerationActive else { throw SuperGemError("Сначала завершите текущий ответ.") }
+            guard let self, !self.localGenerationActive else { throw NoikosError("Сначала завершите текущий ответ.") }
             self.interruptHistory.send()
             self.improvingSkill = true
             defer {
@@ -500,7 +500,7 @@ final class ChatSession: ObservableObject {
                 options.compute = self.computeSettings(for: model)
                 reply = try await self.engine.generate(file: model.localURL, family: model.family, messages: messages,
                                                        tools: [], thinking: false, forceTool: false, options: options, onText: { _ in })
-            } else { throw SuperGemError("Сначала выберите модель.") }
+            } else { throw NoikosError("Сначала выберите модель.") }
             try Task.checkCancellation()
             return try SkillDraft.parseGenerated(reply.text)
         }
@@ -633,7 +633,7 @@ final class ChatSession: ObservableObject {
                 items[items.count - 2].attachments = results
                 saveChat(changedFrom: items.count - 2)
                 if results.contains(where: { $0.jpeg != nil && $0.recognized.isEmpty }) {
-                    throw SuperGemError("Mac не распознал текст или объекты. Выберите модель с поддержкой фото и повторите запрос.")
+                    throw NoikosError("Mac не распознал текст или объекты. Выберите модель с поддержкой фото и повторите запрос.")
                 }
             }
             try await converse(request, pinnedSkill: pinnedSkill, pinnedGroup: pinnedGroup, allowTools: enabled,
@@ -670,7 +670,7 @@ final class ChatSession: ObservableObject {
         }
         work = Task {
             let activity = ProcessInfo.processInfo.beginActivity(options: .userInitiatedAllowingIdleSystemSleep,
-                                                                 reason: "Generating a SuperGem reply")
+                                                                 reason: "Generating a Noikos reply")
             defer {
                 ProcessInfo.processInfo.endActivity(activity)
                 checkpoint?.cancel()

@@ -7,11 +7,11 @@ build:
 	./build.sh
 
 run: build
-	open "dist/SuperGem Desktop.app"
+	open "dist/Noikos Desktop.app"
 
 debug:
 	./Scripts/package.sh debug
-	open ".build/SuperGem Desktop Debug.app"
+	open ".build/Noikos Desktop Debug.app"
 
 bootstrap:
 	./Scripts/bootstrap.sh

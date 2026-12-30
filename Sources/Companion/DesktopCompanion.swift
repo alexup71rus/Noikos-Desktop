@@ -521,7 +521,7 @@ final class DesktopCompanion: ObservableObject {
             panel.collectionBehavior = spaceBehavior
             panel.alphaValue = opacity
             panel.setClickThrough(clickThrough)
-            panel.setAccessibilityLabel("Персонаж SuperGem")
+            panel.setAccessibilityLabel("Персонаж Noikos")
             window = panel
             var gaze = CompanionGaze()
             let host = CompanionHost(rootView: CompanionPortrait(companion: self, pointer: { [weak panel, weak self] in

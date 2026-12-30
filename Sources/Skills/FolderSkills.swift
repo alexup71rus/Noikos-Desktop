@@ -34,11 +34,11 @@ struct SkillEntry {
         guard !existing.keys.contains(where: {
             $0.caseInsensitiveCompare(id) == .orderedSame && (!allowOverride || $0 != id)
         }) else {
-            throw SuperGemError("Навык с идентификатором «\(id)» уже существует.")
+            throw NoikosError("Навык с идентификатором «\(id)» уже существует.")
         }
         let otherTools = Set(existing.values.filter { $0.info.id != id }.flatMap(\.registeredToolNames))
         if let conflict = registeredToolNames.first(where: otherTools.contains) {
-            throw SuperGemError("Название инструмента «\(conflict)» уже занято.")
+            throw NoikosError("Название инструмента «\(conflict)» уже занято.")
         }
     }
 
@@ -68,7 +68,7 @@ struct FolderSkills {
             do {
                 guard let kind = try source.kind(name), kind != .file else { continue }
                 guard kind == .directory else {
-                    throw SuperGemError("Папка навыка должна находиться внутри Skills.")
+                    throw NoikosError("Папка навыка должна находиться внутри Skills.")
                 }
                 let folder = try source.folder(name)
                 guard try folder.kind(Self.manifestName) != nil else { continue }
@@ -85,14 +85,14 @@ struct FolderSkills {
         let folder = source.url
         let id = folder.lastPathComponent
         guard SkillTool.validIdentifier(id) else {
-            throw SuperGemError("Идентификатор папки может содержать латинские буквы, цифры, дефис и подчёркивание.")
+            throw NoikosError("Идентификатор папки может содержать латинские буквы, цифры, дефис и подчёркивание.")
         }
         let manifestData = try snapshot ?? source.read(Self.manifestName, limit: Self.manifestLimit)
         guard let manifest = try JSONSerialization.jsonObject(with: manifestData) as? [String: Any],
               let title = manifest["title"] as? String, !title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
               let summary = manifest["description"] as? String, !summary.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
               title.count <= 100, summary.count <= 240 else {
-            throw SuperGemError("В manifest.json нужны название title и краткое описание description.")
+            throw NoikosError("В manifest.json нужны название title и краткое описание description.")
         }
         let hasInstructions = try source.kind(Self.instructionsName) != nil
         if hasInstructions { try source.check(Self.instructionsName, limit: Self.instructionsLimit) }
@@ -108,12 +108,12 @@ struct FolderSkills {
             guard let config = artifact as? [String: Any], let name = config["tool"] as? String,
                   SkillTool.validIdentifier(name),
                   let schema = config["schema"] as? [String: Any], schema["type"] as? String == "object" else {
-                throw SuperGemError("У карточки должны быть tool, template и объектная schema.")
+                throw NoikosError("У карточки должны быть tool, template и объектная schema.")
             }
             try SkillSchema.check(schema)
             if let value = config["instant"] {
                 guard let flag = value as? NSNumber, CFGetTypeID(flag) == CFBooleanGetTypeID() else {
-                    throw SuperGemError("Параметр instant должен быть true или false.")
+                    throw NoikosError("Параметр instant должен быть true или false.")
                 }
                 instant = flag.boolValue
                 if instant { try SkillSchema.validate([String: Any](), against: schema) }
@@ -126,7 +126,7 @@ struct FolderSkills {
             } else {
                 guard let filename = config["template"] as? String, filename.hasSuffix(".html"),
                       SkillTool.validIdentifier(String(filename.dropLast(".html".count))) else {
-                    throw SuperGemError("В карточке нужен HTML-шаблон.")
+                    throw NoikosError("В карточке нужен HTML-шаблон.")
                 }
                 let templateFile = folder.appending(path: filename)
                 try source.check(filename, limit: Self.templateLimit)
@@ -137,30 +137,30 @@ struct FolderSkills {
             if let configuredHeight = config["height"] {
                 guard let value = configuredHeight as? NSNumber, CFGetTypeID(value) != CFBooleanGetTypeID(),
                       Self.cardHeightRange.contains(value.doubleValue) else {
-                    throw SuperGemError("Высота карточки должна быть от 180 до 720.")
+                    throw NoikosError("Высота карточки должна быть от 180 до 720.")
                 }
                 height = value.doubleValue
             }
         }
         guard hasInstructions || !servers.isEmpty || !tools.isEmpty || !uses.isEmpty || tool != nil else {
-            throw SuperGemError("Добавь инструкции, инструменты, MCP-сервер или карточку навыка.")
+            throw NoikosError("Добавь инструкции, инструменты, MCP-сервер или карточку навыка.")
         }
         var names = Self.reservedToolNames
         if let tool, !names.insert(tool.name).inserted {
-            throw SuperGemError("Название инструмента «\(tool.name)» уже занято.")
+            throw NoikosError("Название инструмента «\(tool.name)» уже занято.")
         }
         for binding in tools {
             guard names.insert(binding.name).inserted else {
-                throw SuperGemError("Название инструмента «\(binding.name)» уже занято.")
+                throw NoikosError("Название инструмента «\(binding.name)» уже занято.")
             }
             if binding.render == "self", tool == nil {
-                throw SuperGemError("Для render: self нужна карточка навыка.")
+                throw NoikosError("Для render: self нужна карточка навыка.")
             }
             if binding.render == id, binding.render != "self" {
-                throw SuperGemError("Для карточки этого навыка используй render: self.")
+                throw NoikosError("Для карточки этого навыка используй render: self.")
             }
             if instant, binding.render != nil {
-                throw SuperGemError("Карточка instant не поддерживает показ по результату инструмента.")
+                throw NoikosError("Карточка instant не поддерживает показ по результату инструмента.")
             }
         }
         return SkillEntry(
@@ -184,7 +184,7 @@ struct FolderSkills {
     private static func parseServers(_ source: Any?) throws -> [SkillServer] {
         guard let source else { return [] }
         guard let list = source as? [[String: Any]] else {
-            throw SuperGemError("Поле servers должно быть списком MCP-серверов.")
+            throw NoikosError("Поле servers должно быть списком MCP-серверов.")
         }
         var names: Set<String> = []
         return try list.map { item in
@@ -192,7 +192,7 @@ struct FolderSkills {
                   item["command"] == nil, item["args"] == nil, item["env"] == nil,
                   let address = item["url"] as? String, let url = URL(string: address),
                   validMCPEndpoint(url) else {
-                throw SuperGemError("Укажите уникальное имя сервера MCP и адрес HTTPS или локальный HTTP на этом Mac.")
+                throw NoikosError("Укажите уникальное имя сервера MCP и адрес HTTPS или локальный HTTP на этом Mac.")
             }
             return SkillServer(name: name, url: url)
         }
@@ -201,7 +201,7 @@ struct FolderSkills {
     static func instructions(in folder: SkillFolderFiles) throws -> String? {
         guard try folder.kind(instructionsName) != nil else { return nil }
         let text = try folder.readText(instructionsName, limit: instructionsLimit)
-        guard !SkillDraft.clean(text).isEmpty else { throw SuperGemError("Инструкции навыка пусты.") }
+        guard !SkillDraft.clean(text).isEmpty else { throw NoikosError("Инструкции навыка пусты.") }
         return text
     }
 
@@ -212,7 +212,7 @@ struct FolderSkills {
     func open(_ folder: URL) throws -> SkillFolderFiles {
         let parent = folder.deletingLastPathComponent()
         guard parent.path == directory.path || parent.path == bundledDirectory?.path else {
-            throw SuperGemError("Папка навыка находится вне выбранного каталога.")
+            throw NoikosError("Папка навыка находится вне выбранного каталога.")
         }
         return try SkillFolderFiles(parent).folder(folder.lastPathComponent)
     }

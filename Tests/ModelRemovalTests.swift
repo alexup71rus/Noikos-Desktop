@@ -1,6 +1,6 @@
 import Foundation
 import XCTest
-@testable import SuperGemDesktop
+@testable import NoikosDesktop
 
 final class ModelRemovalTests: XCTestCase {
     @MainActor func testTrashReferenceOnlyForgetsModelAfterSuccessfulMove() async throws {

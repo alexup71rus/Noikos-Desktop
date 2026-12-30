@@ -33,7 +33,7 @@ struct ModelDiscovery {
             options: [.skipsHiddenFiles, .skipsPackageDescendants], errorHandler: { url, error in
                 failures.append("\(url.lastPathComponent) — \(error.localizedDescription)")
                 return !Task.isCancelled
-            }) else { throw SuperGemError("Не удалось прочитать папку моделей.") }
+            }) else { throw NoikosError("Не удалось прочитать папку моделей.") }
 
         var weights: [Entry] = []
         var projectors: [URL: [Entry]] = [:]

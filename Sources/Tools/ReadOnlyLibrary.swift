@@ -70,16 +70,16 @@ enum ReadOnlyLibrary {
 
     static func bookmark(_ url: URL, kind: DocumentSource.Kind) throws -> (source: DocumentSource, location: String) {
         guard url.isFileURL else {
-            throw SuperGemError("Не удалось получить доступ к источнику.")
+            throw NoikosError("Не удалось получить доступ к источнику.")
         }
         let scoped = url.startAccessingSecurityScopedResource()
         defer { if scoped { url.stopAccessingSecurityScopedResource() } }
         let info = try url.resourceValues(forKeys: itemKeys)
         guard info.isSymbolicLink != true, matches(kind, info: info) else {
-            throw SuperGemError("Выберите папку или обычный файл в Finder.")
+            throw NoikosError("Выберите папку или обычный файл в Finder.")
         }
         guard kind != .file || canRead(url) else {
-            throw SuperGemError("Выберите текстовый файл, PDF или XLSX.")
+            throw NoikosError("Выберите текстовый файл, PDF или XLSX.")
         }
         let data = try url.bookmarkData(options: [.minimalBookmark], includingResourceValuesForKeys: nil, relativeTo: nil)
         let name = url.lastPathComponent.isEmpty ? "Выбранная папка" : url.lastPathComponent
@@ -108,9 +108,9 @@ enum ReadOnlyLibrary {
     static func execute(name: String, path: String, query: String, offset: Int, cursor: String,
                         sources: [DocumentSource], localURL: URL) throws -> Result {
         try Task.checkCancellation()
-        guard offset >= 0 else { throw SuperGemError("offset должен быть неотрицательным.") }
+        guard offset >= 0 else { throw NoikosError("offset должен быть неотрицательным.") }
         guard name == "library_list" || name == "library_read" || name == "library_search" else {
-            throw SuperGemError("Неизвестный инструмент библиотеки.")
+            throw NoikosError("Неизвестный инструмент библиотеки.")
         }
         let target = try resolveTarget(path, sources: sources)
         if name == "library_search" {
@@ -122,7 +122,7 @@ enum ReadOnlyLibrary {
                 Target(source: $0, components: []).item(name: $0.name, kind: $0.kind)
             }, offset: offset))
         }
-        guard let target else { throw SuperGemError("Укажите путь к файлу из списка источников.") }
+        guard let target else { throw NoikosError("Укажите путь к файлу из списка источников.") }
         do {
             let json = try withSource(target.source, localURL: localURL) { root in
                 let url = try selection(root, target: target)
@@ -138,19 +138,19 @@ enum ReadOnlyLibrary {
             return Result(json: json, openedSources: [target.source.id])
         } catch let error as UnavailableSource { throw error }
         catch is CancellationError { throw CancellationError() }
-        catch let error as SuperGemError { throw error }
+        catch let error as NoikosError { throw error }
         catch {
             if target.components.isEmpty { throw target.unavailable }
-            throw SuperGemError("Не удалось открыть выбранный путь. Проверьте, что он доступен в Finder.")
+            throw NoikosError("Не удалось открыть выбранный путь. Проверьте, что он доступен в Finder.")
         }
     }
 
     private static func resolveTarget(_ path: String, sources: [DocumentSource]) throws -> Target? {
         if path.isEmpty || path == "." { return nil }
-        guard path.utf8.count <= 8_192 else { throw SuperGemError("Путь к файлу слишком длинный.") }
+        guard path.utf8.count <= 8_192 else { throw NoikosError("Путь к файлу слишком длинный.") }
         let parts = path.split(separator: "/", omittingEmptySubsequences: false).map(String.init)
         guard parts.allSatisfy(validComponent), let first = parts.first else {
-            throw SuperGemError("Укажите относительный путь из списка источников.")
+            throw NoikosError("Укажите относительный путь из списка источников.")
         }
         if let source = sources.first(where: { $0.id == first }) {
             return Target(source: source, components: Array(parts.dropFirst()))
@@ -158,7 +158,7 @@ enum ReadOnlyLibrary {
         // Earlier messages may still contain relative paths from the original single-folder library.
         let isSourceID = first.hasPrefix("source-") && UUID(uuidString: String(first.dropFirst("source-".count))) != nil
         guard first != DocumentSource.localID, !isSourceID, let source = sources.first else {
-            throw SuperGemError("Источник отключён или удалён. Запросите список доступных источников.")
+            throw NoikosError("Источник отключён или удалён. Запросите список доступных источников.")
         }
         return Target(source: source, components: parts)
     }
@@ -171,10 +171,22 @@ enum ReadOnlyLibrary {
         url.resolvingSymlinksInPath().standardizedFileURL
     }
 
-    private static func resolvedBookmark(_ bookmark: Data, allowStale: Bool = false) throws -> URL {
+    static func resolvedBookmark(_ bookmark: Data, allowStale: Bool = false, home: URL = .homeDirectory) throws -> URL {
         var stale = false
         let url = try URL(resolvingBookmarkData: bookmark, options: [.withoutUI], relativeTo: nil, bookmarkDataIsStale: &stale)
-        guard url.isFileURL, !stale || allowStale else { throw SuperGemError("Доступ к источнику истёк.") }
+        guard url.isFileURL else { throw NoikosError("Доступ к источнику истёк.") }
+        if stale, !allowStale {
+            // A bookmark follows the same item through a rename, but macOS marks it stale.
+            guard let original = URL.resourceValues(forKeys: [.pathKey], fromBookmarkData: bookmark)?.path,
+                  let projects = original.range(of: "/Documents/HomeProjects/"),
+                  canonical(URL(fileURLWithPath: String(original[..<projects.lowerBound]))).path == canonical(home).path,
+                  let moved = DesktopPaths.relocatedProjectPath(
+                    home.path + original[projects.lowerBound...], home: home
+                  ),
+                  canonical(url).path == canonical(URL(fileURLWithPath: moved)).path else {
+                throw NoikosError("Доступ к источнику истёк.")
+            }
+        }
         return url
     }
 
@@ -203,13 +215,13 @@ enum ReadOnlyLibrary {
 
     private static func selection(_ root: Root, target: Target) throws -> URL {
         guard target.source.kind != .file || target.components.isEmpty else {
-            throw SuperGemError("Этот источник содержит один файл.")
+            throw NoikosError("Этот источник содержит один файл.")
         }
         let url = try target.components.reduce(root.original) { parent, component in
             let child = parent.appendingPathComponent(component)
             let info = try child.resourceValues(forKeys: itemKeys)
             guard info.isSymbolicLink != true, info.isPackage != true else {
-                throw SuperGemError("Этот путь недоступен для чтения.")
+                throw NoikosError("Этот путь недоступен для чтения.")
             }
             return child
         }
@@ -219,7 +231,7 @@ enum ReadOnlyLibrary {
 
     private static func checkPhysicalPath(_ url: URL, root: Root, target: Target) throws {
         guard canonical(url).pathComponents == root.canonicalPath + target.components else {
-            throw SuperGemError("Этот путь недоступен для чтения.")
+            throw NoikosError("Этот путь недоступен для чтения.")
         }
     }
 
@@ -236,7 +248,7 @@ enum ReadOnlyLibrary {
             }
         }
         if let error { throw error }
-        guard let result else { throw SuperGemError("Не удалось открыть источник.") }
+        guard let result else { throw NoikosError("Не удалось открыть источник.") }
         return try result.get()
     }
 
@@ -284,12 +296,12 @@ enum ReadOnlyLibrary {
         if info.isUbiquitousItem == true && info.ubiquitousItemDownloadingStatus != .current { return false }
         // File Provider items may use APFS dataless files without iCloud URL metadata.
         var metadata = stat()
-        guard lstat(url.path, &metadata) == 0 else { throw SuperGemError("Файл недоступен.") }
+        guard lstat(url.path, &metadata) == 0 else { throw NoikosError("Файл недоступен.") }
         return metadata.st_flags & UInt32(SF_DATALESS) == 0
     }
 
     private static func text(_ url: URL, root: Root, target: Target, isSearch: Bool) throws -> (contents: String, omittedPDFPages: Int) {
-        guard canRead(url) else { throw SuperGemError("Поддерживаются текстовые файлы, PDF и XLSX.") }
+        guard canRead(url) else { throw NoikosError("Поддерживаются текстовые файлы, PDF и XLSX.") }
         let extensionType = url.pathExtension.lowercased()
         let isDocument = documentExtensions.contains(extensionType)
         let limit = isDocument ? documentLimit : textLimit
@@ -297,10 +309,10 @@ enum ReadOnlyLibrary {
             try checkPhysicalPath(file, root: root, target: target)
             let info = try file.resourceValues(forKeys: fileKeys)
             guard info.isRegularFile == true, info.isSymbolicLink != true else {
-                throw SuperGemError("Укажите обычный файл.")
+                throw NoikosError("Укажите обычный файл.")
             }
             guard (info.fileSize ?? 0) <= limit else {
-                throw SuperGemError(isDocument ? "Файл больше 32 МБ." : "Текстовый файл больше 2 МБ.")
+                throw NoikosError(isDocument ? "Файл больше 32 МБ." : "Текстовый файл больше 2 МБ.")
             }
             if isDocument {
                 let attachment = try Attachment.read(file, recognizeScannedPDF: !isSearch)
@@ -309,10 +321,10 @@ enum ReadOnlyLibrary {
             let handle = try FileHandle(forReadingFrom: file)
             defer { try? handle.close() }
             let data = try handle.read(upToCount: limit + 1) ?? Data()
-            guard data.count <= limit else { throw SuperGemError("Текстовый файл больше 2 МБ.") }
+            guard data.count <= limit else { throw NoikosError("Текстовый файл больше 2 МБ.") }
             let encoding: String.Encoding = data.starts(with: [0xff, 0xfe]) || data.starts(with: [0xfe, 0xff]) ? .utf16 : .utf8
             guard let text = String(data: data, encoding: encoding), !text.contains("\0") else {
-                throw SuperGemError("Поддерживается текст в UTF-8 или UTF-16 с BOM.")
+                throw NoikosError("Поддерживается текст в UTF-8 или UTF-16 с BOM.")
             }
             return (text, 0)
         }
@@ -348,7 +360,7 @@ enum ReadOnlyLibrary {
 
     private static func search(targets: [Target], query: String, cursor: String, localURL: URL) throws -> Result {
         guard !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, query.utf8.count <= 1024 else {
-            throw SuperGemError("Укажите искомый текст длиной до 1024 байт.")
+            throw NoikosError("Укажите искомый текст длиной до 1024 байт.")
         }
         let scope = try JSONEncoder().encode([query] + targets.map(\.path))
         let signature = Data(SHA256.hash(data: scope)).base64EncodedString()
@@ -360,7 +372,7 @@ enum ReadOnlyLibrary {
                   let index = targets.firstIndex(where: { $0.source.id == decoded.position.source }),
                   decoded.position.components.starts(with: targets[index].components),
                   decoded.position.components.allSatisfy(validComponent), decoded.position.line >= 0 else {
-                throw SuperGemError("Указатель поиска недействителен. Запустите поиск без cursor.")
+                throw NoikosError("Указатель поиска недействителен. Запустите поиск без cursor.")
             }
             startingIndex = index
             resume = decoded.position

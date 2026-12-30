@@ -1,10 +1,28 @@
 import XCTest
-@testable import SuperGemDesktop
+@testable import NoikosDesktop
 
 final class PortableStorageTests: XCTestCase {
+    func testApplicationSupportUsesExistingLegacyRootInPlace() throws {
+        let files = FileManager.default
+        let base = files.temporaryDirectory.appending(path: UUID().uuidString)
+        try files.createDirectory(at: base, withIntermediateDirectories: true)
+        defer { try? files.removeItem(at: base) }
+
+        let fresh = DesktopPaths.applicationSupportRoot(in: base)
+        XCTAssertTrue(fresh.lastPathComponent.hasPrefix("Noikos Desktop"))
+        let legacy = base.appending(path: "SuperGem" + fresh.lastPathComponent.dropFirst("Noikos".count))
+        let oldModel = legacy.appending(path: "Models/existing.gguf")
+        try files.createDirectory(at: oldModel.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data([1]).write(to: oldModel)
+
+        XCTAssertEqual(DesktopPaths.applicationSupportRoot(in: base).path, legacy.path)
+        XCTAssertTrue(files.fileExists(atPath: oldModel.path))
+        XCTAssertFalse(files.fileExists(atPath: fresh.path))
+    }
+
     func testResolveRootFollowsPortablePrecedence() throws {
         let files = FileManager.default
-        let base = files.temporaryDirectory.appending(path: "SuperGemPortableTest-\(UUID().uuidString)", directoryHint: .isDirectory)
+        let base = files.temporaryDirectory.appending(path: "NoikosPortableTest-\(UUID().uuidString)", directoryHint: .isDirectory)
         try files.createDirectory(at: base, withIntermediateDirectories: true)
         defer { try? files.removeItem(at: base) }
 
@@ -15,8 +33,9 @@ final class PortableStorageTests: XCTestCase {
         let fallback = base.appending(path: "Default", directoryHint: .isDirectory)
         let configured = base.appending(path: "Configured", directoryHint: .isDirectory)
         let appContainer = base.appending(path: "PortableDisk", directoryHint: .isDirectory)
-        let appBundle = appContainer.appending(path: "SuperGem Desktop.app", directoryHint: .isDirectory)
+        let appBundle = appContainer.appending(path: "Noikos Desktop.app", directoryHint: .isDirectory)
         let portableData = appContainer.appending(path: DesktopPaths.portableFolderName, directoryHint: .isDirectory)
+        let legacyData = appContainer.appending(path: "SuperGemData", directoryHint: .isDirectory)
         let envDir = base.appending(path: "EnvData", directoryHint: .isDirectory)
 
         for dir in [fallback, configured, appBundle, envDir] {
@@ -36,22 +55,33 @@ final class PortableStorageTests: XCTestCase {
             configured.resolvingSymlinksInPath().standardizedFileURL.path
         )
 
-        // 3. Adjacent SuperGemData next to .app bundle overrides UserDefaults.
+        // 3. Both portable folder names work, with the current name taking precedence.
+        try files.createDirectory(at: legacyData, withIntermediateDirectories: true)
+        XCTAssertEqual(
+            DesktopPaths.resolveRoot(environment: [:], bundleURL: appBundle, defaults: defaults, defaultRoot: fallback).path,
+            legacyData.resolvingSymlinksInPath().standardizedFileURL.path
+        )
         try files.createDirectory(at: portableData, withIntermediateDirectories: true)
         XCTAssertEqual(
             DesktopPaths.resolveRoot(environment: [:], bundleURL: appBundle, defaults: defaults, defaultRoot: fallback).path,
             portableData.resolvingSymlinksInPath().standardizedFileURL.path
         )
 
-        // 4. Environment variable SUPERGEM_DATA_DIR overrides everything.
+        // 4. Environment variable NOIKOS_DATA_DIR overrides everything.
         XCTAssertEqual(
-            DesktopPaths.resolveRoot(environment: [DesktopPaths.environmentKey: envDir.path],
+            DesktopPaths.resolveRoot(environment: [DesktopPaths.environmentKey: "relative", "SUPERGEM_DATA_DIR": envDir.path],
+                                     bundleURL: appBundle, defaults: defaults, defaultRoot: fallback).path,
+            envDir.standardizedFileURL.path
+        )
+        XCTAssertEqual(
+            DesktopPaths.resolveRoot(environment: [DesktopPaths.environmentKey: envDir.path, "SUPERGEM_DATA_DIR": legacyData.path],
                                      bundleURL: appBundle, defaults: defaults, defaultRoot: fallback).path,
             envDir.standardizedFileURL.path
         )
 
         // Reset configured root restores default when portable dir is gone.
         try files.removeItem(at: portableData)
+        try files.removeItem(at: legacyData)
         try DesktopPaths.setConfiguredRoot(nil, defaults: defaults)
         XCTAssertEqual(
             DesktopPaths.resolveRoot(environment: [:], bundleURL: appBundle, defaults: defaults, defaultRoot: fallback),
@@ -61,13 +91,14 @@ final class PortableStorageTests: XCTestCase {
 
     func testCleanOrphanedTemporaryFilesOnlyRemovesStaleAppEntries() throws {
         let files = FileManager.default
-        let temp = files.temporaryDirectory.appending(path: "SuperGemTempCleanup-\(UUID().uuidString)", directoryHint: .isDirectory)
+        let temp = files.temporaryDirectory.appending(path: "NoikosTempCleanup-\(UUID().uuidString)", directoryHint: .isDirectory)
         try files.createDirectory(at: temp, withIntermediateDirectories: true)
         defer { try? files.removeItem(at: temp) }
 
-        let oldVoice = temp.appending(path: "supergem-voice-old", directoryHint: .isDirectory)
-        let freshVoice = temp.appending(path: "supergem-voice-fresh", directoryHint: .isDirectory)
+        let oldVoice = temp.appending(path: "noikos-voice-old", directoryHint: .isDirectory)
+        let freshVoice = temp.appending(path: "noikos-voice-fresh", directoryHint: .isDirectory)
         let oldZip = temp.appending(path: "live2d-stale.zip")
+        let oldSilero = temp.appending(path: "supergem-silero-stale.wav")
         let unrelated = temp.appending(path: "other-app.tmp")
 
         try files.createDirectory(at: oldVoice, withIntermediateDirectories: true)
@@ -75,25 +106,28 @@ final class PortableStorageTests: XCTestCase {
         try Data(repeating: 1, count: 512).write(to: oldVoice.appending(path: "a.wav"))
         try Data(repeating: 2, count: 256).write(to: freshVoice.appending(path: "b.wav"))
         try Data(repeating: 3, count: 1024).write(to: oldZip)
+        try Data(repeating: 5, count: 64).write(to: oldSilero)
         try Data(repeating: 4, count: 128).write(to: unrelated)
 
         let staleDate = Date().addingTimeInterval(-7200)
         try files.setAttributes([.modificationDate: staleDate], ofItemAtPath: oldVoice.path)
         try files.setAttributes([.modificationDate: staleDate], ofItemAtPath: oldZip.path)
+        try files.setAttributes([.modificationDate: staleDate], ofItemAtPath: oldSilero.path)
         try files.setAttributes([.modificationDate: staleDate], ofItemAtPath: unrelated.path)
 
         let reclaimed = StorageMaintenance.cleanOrphanedTemporaryFiles(in: temp, olderThan: 3600)
-        XCTAssertEqual(reclaimed, 1536)
+        XCTAssertEqual(reclaimed, 1600)
         XCTAssertFalse(files.fileExists(atPath: oldVoice.path))
         XCTAssertFalse(files.fileExists(atPath: oldZip.path))
+        XCTAssertFalse(files.fileExists(atPath: oldSilero.path))
         XCTAssertTrue(files.fileExists(atPath: freshVoice.path))
         XCTAssertTrue(files.fileExists(atPath: unrelated.path))
     }
 
     func testScanAndCleanTemporaryDataReportAccurateSizes() throws {
         let files = FileManager.default
-        let root = files.temporaryDirectory.appending(path: "SuperGemScan-\(UUID().uuidString)", directoryHint: .isDirectory)
-        let temp = files.temporaryDirectory.appending(path: "SuperGemScanTmp-\(UUID().uuidString)", directoryHint: .isDirectory)
+        let root = files.temporaryDirectory.appending(path: "NoikosScan-\(UUID().uuidString)", directoryHint: .isDirectory)
+        let temp = files.temporaryDirectory.appending(path: "NoikosScanTmp-\(UUID().uuidString)", directoryHint: .isDirectory)
         try files.createDirectory(at: root, withIntermediateDirectories: true)
         try files.createDirectory(at: temp, withIntermediateDirectories: true)
         defer {
@@ -136,7 +170,7 @@ final class PortableStorageTests: XCTestCase {
 
     func testPortableSettingsRoundTripExcludesUnknownOrSecretKeys() throws {
         let files = FileManager.default
-        let root = files.temporaryDirectory.appending(path: "SuperGemSettings-\(UUID().uuidString)", directoryHint: .isDirectory)
+        let root = files.temporaryDirectory.appending(path: "NoikosSettings-\(UUID().uuidString)", directoryHint: .isDirectory)
         try files.createDirectory(at: root, withIntermediateDirectories: true)
         defer { try? files.removeItem(at: root) }
 
@@ -184,6 +218,128 @@ final class PortableStorageTests: XCTestCase {
         XCTAssertEqual(PortableSettings.restoreIfFresh(into: fresh, from: root), 6)
         XCTAssertEqual(fresh.string(forKey: "desktopAppearance"), "dark")
         XCTAssertEqual(fresh.double(forKey: "companion.opacity"), 0.75, accuracy: 0.0001)
+    }
+
+    func testMovedProjectPathsRestoreStorageSkillsAndPortableCompanionSettings() throws {
+        let files = FileManager.default
+        let home = files.temporaryDirectory.resolvingSymlinksInPath().appending(path: UUID().uuidString)
+        let projects = home.appending(path: "Documents/HomeProjects")
+        let original = projects.appending(path: "SuperGem")
+        let moved = projects.appending(path: "Noikos")
+        let formerDesktop = projects.appending(path: "SuperGemDesktop")
+        let desktop = projects.appending(path: "NoikosDesktop")
+        let oldSkills = formerDesktop.appending(path: "Skills")
+        let skills = desktop.appending(path: "Skills")
+        let oldCharacter = original.appending(path: "person/model3.json")
+        let character = moved.appending(path: "person/model3.json")
+        let settingsRoot = home.appending(path: "Portable")
+        for folder in [oldSkills, oldCharacter.deletingLastPathComponent(), settingsRoot] {
+            try files.createDirectory(at: folder, withIntermediateDirectories: true)
+        }
+        defer { try? files.removeItem(at: home) }
+        try Data("{}".utf8).write(to: oldCharacter)
+
+        let suite = UUID().uuidString
+        let destination = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        let portable = try XCTUnwrap(UserDefaults(suiteName: destination))
+        defer {
+            defaults.removePersistentDomain(forName: suite)
+            portable.removePersistentDomain(forName: destination)
+        }
+        defaults.set(formerDesktop.path, forKey: DesktopPaths.configuredRootKey)
+        defaults.set(original.path, forKey: ModelFolders.Role.models.rawValue)
+        defaults.set(oldSkills.path, forKey: "supergem.skills.directory")
+        defaults.set(["bundled-id"], forKey: "supergem.skills.disabled")
+        defaults.set([oldSkills.path: ["custom-id"]], forKey: "supergem.skills.disabledByFolder")
+        defaults.set(["custom-id"], forKey: "supergem.skills.selection.user." + oldSkills.path)
+        defaults.set(["bundled-id"], forKey: "supergem.skills.selection.bundled")
+        defaults.set(oldCharacter.path, forKey: "companion.selection")
+        defaults.set([oldCharacter.path, character.path, "cloud"], forKey: "companion.recent")
+        defaults.set(211.0, forKey: "companion.height.model." + oldCharacter.path)
+        defaults.set([oldCharacter.path: 0.7], forKey: "companion.physics")
+        defaults.set(Data([1, 2, 3]), forKey: "folderModels." + original.path)
+        _ = try PortableSettings.export(from: defaults, to: settingsRoot)
+
+        try files.moveItem(at: formerDesktop, to: desktop)
+        try files.moveItem(at: original, to: moved)
+        DesktopPreferenceMigration.relocatePaths(in: defaults, home: home)
+        XCTAssertEqual(DesktopPaths.configuredRoot(defaults: defaults)?.path, desktop.path)
+        XCTAssertEqual(ModelFolders.saved(.models, in: defaults)?.path, moved.path)
+        XCTAssertEqual(defaults.data(forKey: "folderModels." + moved.path), Data([1, 2, 3]))
+        XCTAssertEqual(defaults.double(forKey: "companion.height.model." + character.path), 211.0)
+        XCTAssertNotNil(defaults.dictionary(forKey: "companion.physics")?[character.path])
+        XCTAssertNil(DesktopPaths.relocatedProjectPath(original.appending(path: "missing").path, home: home))
+        XCTAssertNil(DesktopPaths.relocatedProjectPath(projects.appending(path: "SuperGemOther").path, home: home))
+
+        let preferences = SkillPreferences(defaults: defaults, home: home)
+        XCTAssertEqual(preferences.selectedDirectory?.path, skills.path)
+        XCTAssertEqual(preferences.disabledIDs(in: skills), Set(["bundled-id", "custom-id"]))
+        XCTAssertEqual(preferences.selection(in: .user, directory: skills), ["custom-id"])
+        XCTAssertEqual(preferences.selection(in: .bundled, directory: skills), ["bundled-id"])
+        preferences.saveSelection(nil, in: .user, directory: skills)
+        XCTAssertEqual(SkillPreferences(defaults: defaults, home: home).selection(in: .user, directory: skills), [])
+
+        XCTAssertEqual(try PortableSettings.restore(into: portable, from: settingsRoot, home: home), 2)
+        XCTAssertEqual(portable.string(forKey: "companion.selection"), character.path)
+        XCTAssertEqual(portable.stringArray(forKey: "companion.recent"), [character.path, "cloud"])
+    }
+
+    @MainActor func testPreferenceRenamePreservesWindowAndMCPCredentialIdentity() throws {
+        let suite = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        defaults.set("original main frame", forKey: "NSWindow Frame SuperGem Main")
+        defaults.set("original settings frame", forKey: "NSWindow Frame SuperGem Settings")
+        defaults.set("updated settings frame", forKey: "NSWindow Frame Noikos Settings")
+        DesktopPreferenceMigration.migrateWindowFrames(in: defaults)
+        XCTAssertEqual(defaults.string(forKey: "NSWindow Frame Noikos Main"), "original main frame")
+        XCTAssertEqual(defaults.string(forKey: "NSWindow Frame Noikos Settings"), "updated settings frame")
+
+        let server = DesktopMCPServer(credentialID: UUID(), name: "test-server",
+                                      url: try XCTUnwrap(URL(string: "https://example.com/mcp")),
+                                      enabled: true, hasToken: true)
+        let record = try JSONEncoder().encode([server])
+        defaults.set(record, forKey: "supergem.desktop.mcpServers.v1")
+        let migrated = try XCTUnwrap(MCPManager(defaults: defaults).servers.first)
+        XCTAssertEqual(migrated.id, server.id)
+        XCTAssertEqual(migrated.secretAccount, server.secretAccount)
+        XCTAssertTrue(migrated.hasToken)
+        XCTAssertTrue(migrated.enabled)
+        XCTAssertEqual(defaults.data(forKey: "noikos.desktop.mcpServers.v1"), record)
+    }
+
+    func testMovedProjectKeepsModelIdentityAndDocumentBookmark() throws {
+        let files = FileManager.default
+        let home = files.temporaryDirectory.resolvingSymlinksInPath().appending(path: UUID().uuidString)
+        let projects = home.appending(path: "Documents/HomeProjects")
+        let original = projects.appending(path: "SuperGemDesktop")
+        let moved = projects.appending(path: "NoikosDesktop")
+        try files.createDirectory(at: original, withIntermediateDirectories: true)
+        defer { try? files.removeItem(at: home) }
+
+        let originalModel = original.appending(path: "model.gguf")
+        let originalDocument = original.appending(path: "document.txt")
+        try (Data("GGUF".utf8) + Data(repeating: 0, count: 32)).write(to: originalModel)
+        try Data("notes".utf8).write(to: originalDocument)
+        let model = try ReferencedGGUF(originalModel)
+        let document = try ReadOnlyLibrary.bookmark(originalDocument, kind: .file).source
+        try files.moveItem(at: original, to: moved)
+
+        let restoredModel = model.restored(home: home)
+        XCTAssertTrue(restoredModel.isAvailable)
+        XCTAssertEqual(restoredModel.identity, model.identity)
+        XCTAssertEqual(restoredModel.url.path, moved.appending(path: "model.gguf").path)
+        let bookmark = try XCTUnwrap(document.bookmark)
+        let resolved = try ReadOnlyLibrary.resolvedBookmark(bookmark, home: home)
+        XCTAssertEqual(resolved.resolvingSymlinksInPath().standardizedFileURL.path,
+                       moved.appending(path: "document.txt").standardizedFileURL.path)
+
+        // A bookmark for an unrelated move must not start reading a replacement file.
+        try files.moveItem(at: resolved, to: moved.appending(path: "elsewhere.txt"))
+        try Data("replacement".utf8).write(to: moved.appending(path: "document.txt"))
+        XCTAssertThrowsError(try ReadOnlyLibrary.resolvedBookmark(bookmark, home: home))
     }
 
     @MainActor func testCleanOldAttachmentsRemovesExpiredJPEGsAndKeepsHistoryReadable() async throws {

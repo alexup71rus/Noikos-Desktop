@@ -1,7 +1,7 @@
-#if SUPERGEM_INTEGRATION
+#if NOIKOS_INTEGRATION
 import Metal
 import XCTest
-@testable import SuperGemDesktop
+@testable import NoikosDesktop
 
 /// Opt-in, one process per mode so that caches and peak allocations don't carry over.
 final class MoEBenchmarkTests: XCTestCase {
@@ -14,9 +14,9 @@ final class MoEBenchmarkTests: XCTestCase {
 
     func testLocalExperts() async throws {
         let env = ProcessInfo.processInfo.environment
-        guard let path = env["SUPERGEM_TEST_MOE"], path.hasPrefix("/"),
-              let mode = DesktopCompute.Mode(rawValue: env["SUPERGEM_TEST_MODE"] ?? "") else {
-            throw SuperGemError("Set SUPERGEM_TEST_MOE to a GGUF path and SUPERGEM_TEST_MODE to CPU, GPU or CPU + GPU")
+        guard let path = env["NOIKOS_TEST_MOE"], path.hasPrefix("/"),
+              let mode = DesktopCompute.Mode(rawValue: env["NOIKOS_TEST_MODE"] ?? "") else {
+            throw NoikosError("Set NOIKOS_TEST_MOE to a GGUF path and NOIKOS_TEST_MODE to CPU, GPU or CPU + GPU")
         }
         let url = URL(fileURLWithPath: path)
         let metadata = try ModelMetadata.inspect(weight: url, projector: nil)
@@ -24,7 +24,7 @@ final class MoEBenchmarkTests: XCTestCase {
         let device = try XCTUnwrap(MTLCreateSystemDefaultDevice())
         let baseline = device.currentAllocatedSize
         let engine = LocalEngine()
-        let followUp = env["SUPERGEM_TEST_FOLLOWUP"] == "1"
+        let followUp = env["NOIKOS_TEST_FOLLOWUP"] == "1"
         let prompts = [
             "Распиши по шагам, как приготовить яблочный пирог с корицей. Укажи ингредиенты и их количество.",
             "Объясни простыми словами, почему меняются времена года. Приведи три примера для разных стран.",

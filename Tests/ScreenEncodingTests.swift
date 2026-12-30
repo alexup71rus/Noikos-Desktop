@@ -2,7 +2,7 @@ import CoreGraphics
 import ImageIO
 import UniformTypeIdentifiers
 import XCTest
-@testable import SuperGemDesktop
+@testable import NoikosDesktop
 
 final class ScreenEncodingTests: XCTestCase {
     func testProfilesPreserveAspectRatioAndAvoidUpscaling() throws {

@@ -2,7 +2,7 @@ import ImageIO
 import os
 import UniformTypeIdentifiers
 import XCTest
-@testable import SuperGemDesktop
+@testable import NoikosDesktop
 
 final class CompanionModelTests: XCTestCase {
     func testGallerySeparatesLiveRigsFromSpritesAndImportedFrameSequences() {

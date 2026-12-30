@@ -24,7 +24,7 @@
     "backendModel": "gpt-6-luna",
     "backendReasoning": "none",
     "events": ["web", "screen"],
-    "conversation": "You are SuperGem on macOS. Wait for the caller to speak. Have a natural conversation in {{language}}. Use the built-in web search for current information. If the app supplies a spoken progress update, say it once while waiting.",
+    "conversation": "You are Noikos on macOS. Wait for the caller to speak. Have a natural conversation in {{language}}. Use the built-in web search for current information. If the app supplies a spoken progress update, say it once while waiting.",
     "preview": "This is a voice preview. Wait for the script. Read it once, then remain silent. Do not delegate or call tools.",
     "readSample": "Speak immediately. Read this exact line aloud once, then remain silent: {{sample}}"
   },

@@ -1,11 +1,34 @@
 import Foundation
 
 struct SkillPreferences {
-    private static let directoryKey = "supergem.skills.directory"
-    private static let folderDisabledKey = "supergem.skills.disabledByFolder"
-    private static let disabledKey = "supergem.skills.disabled"
+    private static let directoryKey = "noikos.skills.directory"
+    private static let folderDisabledKey = "noikos.skills.disabledByFolder"
+    private static let disabledKey = "noikos.skills.disabled"
+    private static let selectionPrefix = "noikos.skills.selection."
 
     let defaults: UserDefaults
+
+    init(defaults: UserDefaults, home: URL = .homeDirectory) {
+        self.defaults = defaults
+        let legacyPrefix = "supergem.skills."
+        for key in ["directory", "disabledByFolder", "disabled", "selection.bundled"] {
+            DesktopPreferenceMigration.rename(legacyPrefix + key, to: "noikos.skills." + key, in: defaults)
+        }
+        let scopes = ["user.", "all."]
+        for key in defaults.dictionaryRepresentation().keys
+        where scopes.contains(where: { key.hasPrefix(legacyPrefix + "selection." + $0) }) {
+            let current = "noikos.skills." + key.dropFirst(legacyPrefix.count)
+            DesktopPreferenceMigration.rename(key, to: current, in: defaults)
+        }
+        if let original = defaults.string(forKey: Self.directoryKey),
+           let moved = DesktopPaths.relocatedProjectPath(original, isDirectory: true, home: home) {
+            defaults.set(moved, forKey: Self.directoryKey)
+        }
+        DesktopPreferenceMigration.relocateDictionaryKeys(Self.folderDisabledKey, in: defaults, home: home)
+        DesktopPreferenceMigration.relocatePathKeys(
+            prefixes: scopes.map { Self.selectionPrefix + $0 }, in: defaults, home: home
+        )
+    }
 
     var selectedDirectory: URL? {
         defaults.string(forKey: Self.directoryKey).map { URL(fileURLWithPath: $0, isDirectory: true) }
@@ -42,9 +65,9 @@ struct SkillPreferences {
 
     private func selectionKey(_ scope: SkillLibrary.Scope, directory: URL) -> String {
         switch scope {
-        case .bundled: "supergem.skills.selection.bundled"
-        case .user: "supergem.skills.selection.user." + directory.path
-        case .all: "supergem.skills.selection.all." + directory.path
+        case .bundled: Self.selectionPrefix + "bundled"
+        case .user: Self.selectionPrefix + "user." + directory.path
+        case .all: Self.selectionPrefix + "all." + directory.path
         }
     }
 }

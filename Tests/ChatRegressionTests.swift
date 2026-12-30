@@ -1,5 +1,5 @@
 import XCTest
-@testable import SuperGemDesktop
+@testable import NoikosDesktop
 
 private actor LateChatEngine: ChatInference {
     private var completion: CheckedContinuation<Void, Never>?

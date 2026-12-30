@@ -22,7 +22,7 @@ enum ModelFolders {
             path = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(String(path.dropFirst(2))).path
         }
         guard path.hasPrefix("/"), !path.contains("\0") else {
-            throw SuperGemError("Укажите полный путь к папке, начиная с / или ~/.")
+            throw NoikosError("Укажите полный путь к папке, начиная с / или ~/.")
         }
         return URL(fileURLWithPath: path, isDirectory: true)
     }
@@ -33,10 +33,10 @@ enum ModelFolders {
     }
 
     static func validate(_ url: URL) throws -> URL {
-        guard url.isFileURL, (url.host ?? "").isEmpty else { throw SuperGemError("Выберите локальную папку.") }
+        guard url.isFileURL, (url.host ?? "").isEmpty else { throw NoikosError("Выберите локальную папку.") }
         let directory = url.resolvingSymlinksInPath().standardizedFileURL
         guard directory.path != "/", !directory.pathComponents.contains(".staging"), accessible(directory) else {
-            throw SuperGemError("Папка недоступна. Проверьте путь и подключение диска.")
+            throw NoikosError("Папка недоступна. Проверьте путь и подключение диска.")
         }
         return directory
     }

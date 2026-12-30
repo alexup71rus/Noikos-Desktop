@@ -1,6 +1,6 @@
 import Foundation
 import XCTest
-@testable import SuperGemDesktop
+@testable import NoikosDesktop
 
 private actor BridgeEngine: ChatInference {
     enum Ending { case completed, promptTooLong, outputLimit }

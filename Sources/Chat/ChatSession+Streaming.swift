@@ -82,7 +82,7 @@ extension ChatSession {
                 } else if let model = request.model {
                     reply = try await engine.generate(file: model.localURL, family: model.family, messages: messages, tools: tools,
                                                       thinking: request.thinking, forceTool: false, options: options, onText: update)
-                } else { throw SuperGemError("Выберите модель.") }
+                } else { throw NoikosError("Выберите модель.") }
                 sink.finish()
                 await reader.value
                 try Task.checkCancellation()

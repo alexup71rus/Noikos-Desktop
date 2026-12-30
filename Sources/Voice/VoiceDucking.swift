@@ -15,7 +15,7 @@ final class VoiceDucking {
     }
 
     static let shared = VoiceDucking(backend: CoreAudioDucking.backend)
-    private static let log = Logger(subsystem: "com.khodyrev.supergemdesktop", category: "VoiceDucking")
+    private static let log = Logger(subsystem: "NoikosDesktop", category: "VoiceDucking")
 
     private let backend: Backend?
     private var leases: Set<Lease> = []

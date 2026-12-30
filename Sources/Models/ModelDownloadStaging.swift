@@ -20,21 +20,21 @@ struct ModelDownloadStaging {
     private let files = FileManager.default
 
     func prepare(_ model: ModelFile) throws {
-        guard Self.valid(model) else { throw SuperGemError("Неверные данные загрузки модели.") }
+        guard Self.valid(model) else { throw NoikosError("Неверные данные загрузки модели.") }
         let folder = directory(for: model)
         if createRoot { try files.createDirectory(at: modelDirectory, withIntermediateDirectories: true) }
-        guard ModelFolders.accessible(modelDirectory) else { throw SuperGemError("Папка моделей недоступна.") }
+        guard ModelFolders.accessible(modelDirectory) else { throw NoikosError("Папка моделей недоступна.") }
         for directory in [root, folder] {
             if !files.fileExists(atPath: directory.path) {
                 try files.createDirectory(at: directory, withIntermediateDirectories: false)
             }
-            guard Self.isDirectory(directory) else { throw SuperGemError("Папка загрузки модели недоступна.") }
+            guard Self.isDirectory(directory) else { throw NoikosError("Папка загрузки модели недоступна.") }
         }
         let metadata = manifest(in: folder)
         if let values = try? metadata.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey]) {
             guard values.isRegularFile == true, values.isSymbolicLink != true,
                   let stored = storedModel(in: folder), stored.id == model.id else {
-                throw SuperGemError("Файл состояния загрузки модели недоступен.")
+                throw NoikosError("Файл состояния загрузки модели недоступен.")
             }
             if stored == model { return }
         }
@@ -73,13 +73,13 @@ struct ModelDownloadStaging {
         do {
             let values = try root.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey])
             guard values.isDirectory == true, values.isSymbolicLink != true else {
-                throw SuperGemError("Папка незавершённых загрузок недоступна.")
+                throw NoikosError("Папка незавершённых загрузок недоступна.")
             }
             for folder in try files.contentsOfDirectory(at: root, includingPropertiesForKeys: nil)
             where ModelAsset.validSHA256(folder.lastPathComponent) {
                 do {
                     guard Self.isDirectory(folder) else {
-                        throw SuperGemError("Папка загрузки «\(folder.lastPathComponent)» недоступна.")
+                        throw NoikosError("Папка загрузки «\(folder.lastPathComponent)» недоступна.")
                     }
                     guard let model = storedModel(in: folder), model.id == folder.lastPathComponent else { continue }
                     try discard(model)

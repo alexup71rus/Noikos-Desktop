@@ -10,7 +10,7 @@ extension ApplicationController {
             case .settings: ("Настройки…", #selector(ApplicationController.showSettings))
             case .newChat: ("Новый чат", #selector(ApplicationController.startChat))
             case .close: ("Закрыть окно", #selector(ApplicationController.closeActiveWindow))
-            case .quit: ("Завершить SuperGem", #selector(ApplicationController.quit))
+            case .quit: ("Завершить Noikos", #selector(ApplicationController.quit))
             }
         }
     }
@@ -27,7 +27,7 @@ extension ApplicationController {
 
     func statusMenu() -> NSMenu {
         let menu = NSMenu()
-        menu.addItem(action("Открыть SuperGem", #selector(showMain), ""))
+        menu.addItem(action("Открыть Noikos", #selector(showMain), ""))
         menu.addItem(action(.newChat))
         menu.addItem(.separator())
         let character = action("Показывать персонажа", #selector(setCompanionVisibility(_:)), "")
@@ -81,7 +81,7 @@ extension ApplicationController {
         if companion.enabled {
             let clicks = action("Пропускать клики", #selector(setCompanionClickThrough(_:)), "")
             clicks.state = companion.clickThrough ? .on : .off
-            clicks.toolTip = "Чтобы снова перемещать персонажа, снимите галочку в меню SuperGem."
+            clicks.toolTip = "Чтобы снова перемещать персонажа, снимите галочку в меню Noikos."
             menu.addItem(clicks)
         }
         addLiveControl(to: menu)

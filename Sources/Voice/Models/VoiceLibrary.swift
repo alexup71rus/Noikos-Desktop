@@ -166,7 +166,7 @@ final class VoiceLibrary: ObservableObject {
         process.executableURL = URL(fileURLWithPath: "/bin/bash")
         process.arguments = [engineDirectory.deletingLastPathComponent().appending(path: "VoiceSilero/silero-bootstrap.sh").path]
         var env = ProcessInfo.processInfo.environment
-        env["SUPERGEM_SILERO_DIR"] = DesktopPaths.sileroRoot.path
+        env["NOIKOS_SILERO_DIR"] = DesktopPaths.sileroRoot.path
         process.environment = env
         process.standardInput = FileHandle.nullDevice
         process.standardOutput = FileHandle.nullDevice
@@ -176,7 +176,7 @@ final class VoiceLibrary: ObservableObject {
             do { try process.run() } catch { continuation.resume(throwing: error) }
         }
         guard success, SileroSynthesis.available else {
-            throw SuperGemError("Не удалось установить Silero. Проверьте подключение к интернету и свободное место на Mac.")
+            throw NoikosError("Не удалось установить Silero. Проверьте подключение к интернету и свободное место на Mac.")
         }
         reloadInstalled()
     }

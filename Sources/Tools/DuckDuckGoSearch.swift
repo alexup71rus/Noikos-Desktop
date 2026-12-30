@@ -8,13 +8,13 @@ enum DuckDuckGoSearch {
         let address = try ToolHTTP.url("https://html.duckduckgo.com/html/", query: fields)
         // The HTML form interprets an unescaped plus as a space (e.g. C++).
         guard let url = URL(string: address.absoluteString.replacingOccurrences(of: "+", with: "%2B")) else {
-            throw SuperGemError("Не удалось подготовить поисковый запрос.")
+            throw NoikosError("Не удалось подготовить поисковый запрос.")
         }
         return url
     }
 
     static func parse(_ data: Data) throws -> [SearchPage] {
-        let unavailable = SuperGemError("DuckDuckGo не вернул выдачу. Повторите запрос позже или выберите другой поиск в настройках инструментов.")
+        let unavailable = NoikosError("DuckDuckGo не вернул выдачу. Повторите запрос позже или выберите другой поиск в настройках инструментов.")
         guard !data.isEmpty, data.count <= 2 * 1024 * 1024 else { throw unavailable }
         let options = HTML_PARSE_RECOVER.rawValue | HTML_PARSE_NONET.rawValue | HTML_PARSE_NODEFDTD.rawValue
             | HTML_PARSE_NOERROR.rawValue | HTML_PARSE_NOWARNING.rawValue

@@ -1,6 +1,6 @@
 import Foundation
 import XCTest
-@testable import SuperGemDesktop
+@testable import NoikosDesktop
 
 final class GGUFChatTemplateTests: XCTestCase {
     private let basic = """

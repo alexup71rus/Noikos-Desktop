@@ -1,5 +1,5 @@
 import XCTest
-@testable import SuperGemDesktop
+@testable import NoikosDesktop
 
 private actor ComputeRecordingEngine: ChatInference {
     private(set) var modes: [DesktopCompute.Mode] = []

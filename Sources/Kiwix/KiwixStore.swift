@@ -271,7 +271,7 @@ final class KiwixStore: NSObject, ObservableObject {
         try url.setResourceValues(attributes)
         if let free = try? url.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey]).volumeAvailableCapacityForImportantUsage,
            bytes > free - 128_000_000 {
-            throw SuperGemError("На Mac недостаточно места для этого архива.")
+            throw NoikosError("На Mac недостаточно места для этого архива.")
         }
     }
 
@@ -282,7 +282,7 @@ final class KiwixStore: NSObject, ObservableObject {
         do {
             let values = try index.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey])
             guard values.isRegularFile == true, values.isSymbolicLink == false else {
-                throw SuperGemError("Файл индекса Kiwix недоступен.")
+                throw NoikosError("Файл индекса Kiwix недоступен.")
             }
             stored = try decoder.decode([KiwixArchive].self, from: Data(contentsOf: index))
         } catch let error as CocoaError where error.code == .fileNoSuchFile || error.code == .fileReadNoSuchFile {
@@ -322,7 +322,7 @@ final class KiwixStore: NSObject, ObservableObject {
     }
 
     private func writeArchiveIndex(_ archives: [KiwixArchive]) throws {
-        guard archiveIndexReadable else { throw SuperGemError("Файл индекса Kiwix недоступен.") }
+        guard archiveIndexReadable else { throw NoikosError("Файл индекса Kiwix недоступен.") }
         try JSONEncoder().encode(archives).write(to: archiveIndex, options: .atomic)
     }
 
@@ -343,7 +343,7 @@ final class KiwixStore: NSObject, ObservableObject {
             do {
                 let values = try url.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey])
                 guard values.isRegularFile == true, values.isSymbolicLink == false else {
-                    throw SuperGemError("Файл архива Kiwix недоступен.")
+                    throw NoikosError("Файл архива Kiwix недоступен.")
                 }
                 try FileManager.default.removeItem(at: url)
             } catch let error as CocoaError where error.code == .fileNoSuchFile || error.code == .fileReadNoSuchFile {}
@@ -482,14 +482,14 @@ final class KiwixStore: NSObject, ObservableObject {
             copied = Result {
                 let attributes = try url.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey])
                 guard attributes.isRegularFile == true, attributes.isSymbolicLink != true else {
-                    throw SuperGemError("Выберите обычный файл ZIM.")
+                    throw NoikosError("Выберите обычный файл ZIM.")
                 }
                 try Task.checkCancellation()
                 try FileManager.default.copyItem(at: url, to: target)
             }
         }
         if let issue { throw issue }
-        guard let copied else { throw SuperGemError("Файл недоступен.") }
+        guard let copied else { throw NoikosError("Файл недоступен.") }
         try copied.get()
     }
 
@@ -564,7 +564,7 @@ final class KiwixStore: NSObject, ObservableObject {
                 try Task.checkCancellation()
                 let source = archive.source
                 if topics.isEmpty {
-                    let hits = (try? SGZIMBridge.sample(url, limit: 12)) ?? []
+                    let hits = (try? NoikosZIMBridge.sample(url, limit: 12)) ?? []
                     articles += hits.map { .init(title: $0.title, text: $0.text, archive: source) }
                 } else {
                     for topic in topics {
@@ -573,11 +573,11 @@ final class KiwixStore: NSObject, ObservableObject {
                         articles += hits.map { .init(title: $0.title, text: $0.text, archive: source) }
                     }
                     if topics.count == 1, let query = topics.first, archive.indexed {
-                        let related = (try? SGZIMBridge.search(url, query: query, focus: [], limit: 10)) ?? []
+                        let related = (try? NoikosZIMBridge.search(url, query: query, focus: [], limit: 10)) ?? []
                         articles += related.map { .init(title: $0.title, text: $0.text, archive: source) }
                     }
                     if !articles.isEmpty && articles.count < 6 {
-                        alternatives = (try? SGZIMBridge.sample(url, limit: 6).map(\.title)) ?? []
+                        alternatives = (try? NoikosZIMBridge.sample(url, limit: 6).map(\.title)) ?? []
                     }
                 }
                 if articles.count >= 10 { break }
@@ -587,15 +587,15 @@ final class KiwixStore: NSObject, ObservableObject {
         let deck = try await withTaskCancellationHandler(operation: { try await work.value }, onCancel: { work.cancel() })
         try Task.checkCancellation()
         guard active.allSatisfy({ entry in archives.contains { $0.id == entry.0.id && $0.enabled } }) else {
-            throw SuperGemError("Список справочников изменился. Откройте викторину заново.")
+            throw NoikosError("Список справочников изменился. Откройте викторину заново.")
         }
         return deck
     }
 
     func search(_ query: String, question: String? = nil, section: String? = nil) async throws -> KiwixResults {
         let active = archives.filter(\.enabled).map { ($0, location($0.id)) }
-        guard !active.isEmpty else { throw SuperGemError("Включите справочник в разделе Kiwix.") }
-        guard !query.isEmpty, query.count <= 256 else { throw SuperGemError("Для поиска Kiwix нужны ключевые слова до 256 символов.") }
+        guard !active.isEmpty else { throw NoikosError("Включите справочник в разделе Kiwix.") }
+        guard !query.isEmpty, query.count <= 256 else { throw NoikosError("Для поиска Kiwix нужны ключевые слова до 256 символов.") }
         let section = section.map { String($0.prefix(128)) }
         let search = Task.detached(priority: .userInitiated) {
             var results = KiwixResults(results: [], unavailable: [])
@@ -614,7 +614,7 @@ final class KiwixStore: NSObject, ObservableObject {
                     results.unavailable.append(archive.title)
                 }
             }
-            if results.unavailable.count == active.count { throw SuperGemError("Не удалось открыть выбранные архивы Kiwix.") }
+            if results.unavailable.count == active.count { throw NoikosError("Не удалось открыть выбранные архивы Kiwix.") }
             var seen = Set<String>()
             var remaining = 1_850
             let best = ranked.map(\.priority).min()
@@ -632,7 +632,7 @@ final class KiwixStore: NSObject, ObservableObject {
         let results = try await withTaskCancellationHandler(operation: { try await search.value }, onCancel: { search.cancel() })
         try Task.checkCancellation()
         guard active.allSatisfy({ entry in archives.contains { $0.id == entry.0.id && $0.enabled } }) else {
-            throw SuperGemError("Список справочников изменился. Повторите поиск.")
+            throw NoikosError("Список справочников изменился. Повторите поиск.")
         }
         return results
     }
@@ -653,7 +653,7 @@ extension KiwixStore: @preconcurrency URLSessionDownloadDelegate {
               http.url?.scheme == "https",
               (try? location.resourceValues(forKeys: [.fileSizeKey]).fileSize) == Int(transfer.download.size) else {
             if (transfer.phase ?? .running) == .running && transfer.resuming != true {
-                retryMirror(transfer, after: SuperGemError("Зеркала Kiwix не вернули полный архив. Повторите загрузку позже."))
+                retryMirror(transfer, after: NoikosError("Зеркала Kiwix не вернули полный архив. Повторите загрузку позже."))
             } else {
                 savePaused(transfer, data: nil, received: 0)
             }

@@ -1,5 +1,5 @@
 import XCTest
-@testable import SuperGemDesktop
+@testable import NoikosDesktop
 
 final class KiwixCatalogTests: XCTestCase {
     private let host = "https://lb.download.kiwix.org/zim/test/"

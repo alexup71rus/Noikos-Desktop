@@ -420,7 +420,7 @@ private enum GalleryCharacter: Identifiable {
 
     var author: String {
         switch self {
-        case .cloud: "SuperGem"
+        case .cloud: "Noikos"
         case .arch: "RavioliMavioli"
         case .pack(let pack): pack.author
         }

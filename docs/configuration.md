@@ -1,8 +1,14 @@
 # Конфигурация по умолчанию, тесты и лицензии
 
+## Общие исходники
+
+`make bootstrap` загружает архив [Noikos для iPhone](https://github.com/alexup71rus/Noikos) по полной ревизии из [Scripts/bootstrap.sh](../Scripts/bootstrap.sh). При каждом запуске проверяется SHA-256 архива, включая локальную копию в `.build`. Из каталога `Noikos-<ревизия>/Noikos` восстанавливаются `Vendor/Noikos`, `Sources/Shared`, `Bridge/Generated` и заголовок `Bridge/include/ZIMBridge.h`. Соседний checkout не требуется.
+
+Патч [DocumentSources.patch](../Scripts/DocumentSources.patch) согласует вызовы с библиотекой документов macOS. При смене ревизии проверьте содержимое архива, обновите его SHA-256 и сверяйте патч с исходным файлом в `Vendor/Noikos`. Генерируемые копии перезаписываются при сборке.
+
 ## Настройки сборки (`Resources/Defaults`)
 
-Правьте JSON-файлы в [Resources/Defaults](../Resources/Defaults) и пересобирайте приложение командой `make build`. Во время упаковки запускается проверка `SuperGemDesktop --validate-defaults`. Редактирование файлов внутри уже подписанного `.app` нарушает кодовую подпись.
+Правьте JSON-файлы в [Resources/Defaults](../Resources/Defaults) и пересобирайте приложение командой `make build`. Во время упаковки запускается проверка `NoikosDesktop --validate-defaults`. Редактирование файлов внутри уже подписанного `.app` нарушает кодовую подпись.
 
 | Файл | Назначение |
 | --- | --- |
@@ -34,24 +40,24 @@ swift test --filter ScreenViewingTests
 
 ### Отдельные проверки на Mac
 
-Обычный прогон не требует весов и не снимает изображение окна персонажа. Для проверок с реальными ресурсами добавьте `-Xswiftc -DSUPERGEM_INTEGRATION` и выберите нужный сценарий через `--filter`. Отсутствие запрошенных файлов или настроек завершает проверку с ошибкой.
+Обычный прогон не требует весов и не снимает изображение окна персонажа. Для проверок с реальными ресурсами добавьте `-Xswiftc -DNOIKOS_INTEGRATION` и выберите нужный сценарий через `--filter`. Отсутствие запрошенных файлов или настроек завершает проверку с ошибкой.
 
 Для [проверок движка](../Tests/LiveModelsTests.swift) используйте отдельную папку с моделями из каталога. Сохраните имена файлов по SHA-256. Папка должна находиться на одном томе с временным каталогом macOS, поскольку тест создаёт жёсткие ссылки.
 
 ```sh
 # Загрузка, выгрузка и переключение CPU → Metal → CPU с одной моделью GGUF
-SUPERGEM_TEST_MODELS=/path/to/fixtures swift test -j 5 -Xswiftc -DSUPERGEM_INTEGRATION \
+NOIKOS_TEST_MODELS=/path/to/fixtures swift test -j 5 -Xswiftc -DNOIKOS_INTEGRATION \
   --filter LiveModelsTests/testPreloadReuseAndReleaseSelectedGGUF
 
 # Замеры MoE для одного режима. Доступны CPU, GPU и CPU + GPU.
-SUPERGEM_TEST_MOE=/path/to/moe.gguf SUPERGEM_TEST_MODE="CPU + GPU" \
-  swift test -j 5 -Xswiftc -DSUPERGEM_INTEGRATION --filter MoEBenchmarkTests
+NOIKOS_TEST_MOE=/path/to/moe.gguf NOIKOS_TEST_MODE="CPU + GPU" \
+  swift test -j 5 -Xswiftc -DNOIKOS_INTEGRATION --filter MoEBenchmarkTests
 
 # Проверка кликов и снимок тестового окна персонажа в графическом сеансе
-SUPERGEM_TEST_PANEL=1 swift test -j 5 -Xswiftc -DSUPERGEM_INTEGRATION --filter CompanionPanelTests
+NOIKOS_TEST_PANEL=1 swift test -j 5 -Xswiftc -DNOIKOS_INTEGRATION --filter CompanionPanelTests
 ```
 
-Весь набор `--filter LiveModelsTests` также проверяет смену числа потоков CPU, кэш истории и обработку двух изображений. Для него нужны Qwen 3.5 и JoyCaption с соответствующими модулями зрения. Доступные методы можно посмотреть через `swift test -j 5 -Xswiftc -DSUPERGEM_INTEGRATION list`.
+Весь набор `--filter LiveModelsTests` также проверяет смену числа потоков CPU, кэш истории и обработку двух изображений. Для него нужны Qwen 3.5 и JoyCaption с соответствующими модулями зрения. Доступные методы можно посмотреть через `swift test -j 5 -Xswiftc -DNOIKOS_INTEGRATION list`.
 
 ## Лицензии
 

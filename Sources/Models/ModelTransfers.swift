@@ -77,7 +77,7 @@ enum HuggingFace {
     }
 
     static func files(_ repository: String, session: URLSession = .shared) async throws -> [ModelFile] {
-        guard validRepository(repository) else { throw SuperGemError("Укажите репозиторий в формате автор/модель.") }
+        guard validRepository(repository) else { throw NoikosError("Укажите репозиторий в формате автор/модель.") }
         let metadata = try await mainMetadata(repository, session: session)
         let knownRepository = ModelFile.featured.first { $0.repo.caseInsensitiveCompare(repository) == .orderedSame }
         // A repository can mix formats. Inspect each actual GGUF before using it.
@@ -128,7 +128,7 @@ enum HuggingFace {
     private static func fetch<T: Decodable>(_ type: T.Type, from url: URL, session: URLSession) async throws -> T {
         let (data, response) = try await session.data(from: url)
         guard (response as? HTTPURLResponse)?.statusCode == 200 else {
-            throw SuperGemError("Не удалось получить каталог Hugging Face.")
+            throw NoikosError("Не удалось получить каталог Hugging Face.")
         }
         return try JSONDecoder().decode(type, from: data)
     }
@@ -187,10 +187,10 @@ final class AssetTransfer: NSObject, URLSessionDataDelegate, @unchecked Sendable
                       update: @escaping @Sendable (Int64) -> Void) async throws {
         if let values = try? partial.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey]) {
             guard values.isRegularFile == true, values.isSymbolicLink != true else {
-                throw SuperGemError("Путь к файлу загрузки уже занят.")
+                throw NoikosError("Путь к файлу загрузки уже занят.")
             }
         } else if offset != 0 || !FileManager.default.createFile(atPath: partial.path, contents: nil) {
-            throw SuperGemError("Не удалось создать файл загрузки.")
+            throw NoikosError("Не удалось создать файл загрузки.")
         }
         let output = try FileHandle(forWritingTo: partial)
         defer { try? output.close() }

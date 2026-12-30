@@ -14,7 +14,7 @@ actor PiperSynthesis {
         init(modelDirectory: URL) throws {
             self.modelDirectory = modelDirectory
             workDirectory = FileManager.default.temporaryDirectory.appending(
-                path: "supergem-voice-\(UUID().uuidString)", directoryHint: .isDirectory
+                path: "noikos-voice-\(UUID().uuidString)", directoryHint: .isDirectory
             )
             try FileManager.default.createDirectory(at: workDirectory, withIntermediateDirectories: false)
         }

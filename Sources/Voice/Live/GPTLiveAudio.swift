@@ -91,7 +91,7 @@ final class GPTLiveAudio: GPTLiveAudioSession {
             try Task.checkCancellation()
             guard sessionID == id, captureRequested else { throw CancellationError() }
             guard allowed else {
-                throw GPTLiveAudioError("Разрешите SuperGem Desktop доступ к микрофону в настройках конфиденциальности macOS.")
+                throw GPTLiveAudioError("Разрешите Noikos Desktop доступ к микрофону в настройках конфиденциальности macOS.")
             }
             self.onInput = onInput
             self.onLevel = onLevel

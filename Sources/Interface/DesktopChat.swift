@@ -16,7 +16,7 @@ struct DesktopChat: View {
         let window = NSWindow(contentRect: initialFrame,
                               styleMask: [.titled, .closable, .resizable, .miniaturizable],
                               backing: .buffered, defer: false)
-        window.title = "SuperGem"
+        window.title = "Noikos"
         window.titleVisibility = .hidden
         window.toolbarStyle = .unified
         window.isReleasedWhenClosed = false
@@ -152,7 +152,7 @@ private struct MainConversation: View {
                         .font(.system(size: 28, weight: .semibold)).padding(.top, 17)
                 } else {
                     Prism(size: 70)
-                    Text("SuperGem").font(.system(size: 28, weight: .semibold)).padding(.top, 12)
+                    Text("Noikos").font(.system(size: 28, weight: .semibold)).padding(.top, 12)
                     Text("Выберите модель для первого чата.")
                         .foregroundStyle(.secondary).padding(.top, 6)
                     HStack(spacing: 10) {

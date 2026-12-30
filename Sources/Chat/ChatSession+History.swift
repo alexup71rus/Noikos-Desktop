@@ -26,7 +26,7 @@ extension ChatSession {
                     .prefix { $0.0 < index - 1 }
                 let prompt = memory.prompt(system: voice.system, history: Array(prior),
                                            current: [items[index - 1].turn(vision: capabilities.vision)])
-                if ChatReplay.fingerprint(prompt, tools: voice.tools) == digest { return .voice }
+                if ChatReplay.matchesFingerprint(digest, prompt: prompt, tools: voice.tools) { return .voice }
             }
             return .text
         }
@@ -203,11 +203,11 @@ extension ChatSession {
             } catch LocalEngineError.promptTooLong {
                 try Task.checkCancellation()
                 let tooLong = request.model?.family == .joyCaption
-                    ? SuperGemError("Запрос не помещается в контекст JoyCaption. Сократите текст, уберите часть фото или увеличьте окно в параметрах модели.")
-                    : SuperGemError("Запрос не помещается в контекст. Сократите вложение, отключите лишние навыки или увеличьте окно в параметрах модели.")
+                    ? NoikosError("Запрос не помещается в контекст JoyCaption. Сократите текст, уберите часть фото или увеличьте окно в параметрах модели.")
+                    : NoikosError("Запрос не помещается в контекст. Сократите вложение, отключите лишние навыки или увеличьте окно в параметрах модели.")
                 guard autoCompact else {
                     if previous.isEmpty && candidate.summary.isEmpty { throw tooLong }
-                    throw SuperGemError("Контекст заполнен. Включите автосжатие или увеличьте окно в параметрах модели.")
+                    throw NoikosError("Контекст заполнен. Включите автосжатие или увеличьте окно в параметрах модели.")
                 }
 
                 let estimated = ContextMemory.estimatedTokens(prompt, tools: tools)
@@ -294,7 +294,7 @@ extension ChatSession {
                 return try await RemoteEngine.generate(profile: remote, messages: messages, tools: [],
                                                        options: options, onText: { _ in }).text
             }
-            guard let model = request.model else { throw SuperGemError("Выберите модель.") }
+            guard let model = request.model else { throw NoikosError("Выберите модель.") }
             options.adapter = request.adapter
             options.compute = request.compute
             options.residentOnly = betweenTurns

@@ -21,7 +21,12 @@ if [[ "$(/usr/bin/uname -m)" != arm64 ]]; then
     exit 1
 fi
 
-root="${SUPERGEM_SILERO_DIR:-$HOME/Library/Application Support/SuperGem Desktop/Silero}"
+root="${NOIKOS_SILERO_DIR:-${SUPERGEM_SILERO_DIR:-}}"
+if [[ -z "$root" ]]; then
+    data_root="$HOME/Library/Application Support/SuperGem Desktop"
+    if [[ ! -d "$data_root" ]]; then data_root="$HOME/Library/Application Support/Noikos Desktop"; fi
+    root="$data_root/Silero"
+fi
 runtime="$root/runtime-v1"
 model_sha=7ba04d42340fe0398042eed2e0d12d62e23096d626b1b9feff4dcb1309197ab4
 uv_version=0.9.9

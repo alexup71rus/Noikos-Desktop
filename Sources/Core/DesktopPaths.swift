@@ -2,16 +2,22 @@ import Foundation
 
 enum DesktopPaths {
     static let configuredRootKey = "storage.dataDirectory"
-    static let environmentKey = "SUPERGEM_DATA_DIR"
-    static let portableFolderName = "SuperGemData"
+    static let environmentKey = "NOIKOS_DATA_DIR"
+    static let portableFolderName = "NoikosData"
+    private static let legacyEnvironmentKey = "SUPERGEM_DATA_DIR"
+    private static let legacyPortableFolderName = "SuperGemData"
 
-    static var defaultRoot: URL {
+    static let defaultRoot = applicationSupportRoot(in: .applicationSupportDirectory)
+
+    static func applicationSupportRoot(in directory: URL) -> URL {
         #if DEBUG
-        let name = "SuperGem Desktop Debug"
+        let suffix = " Desktop Debug"
         #else
-        let name = "SuperGem Desktop"
+        let suffix = " Desktop"
         #endif
-        return URL.applicationSupportDirectory.appendingPathComponent(name, isDirectory: true)
+        let legacy = directory.appendingPathComponent("SuperGem" + suffix, isDirectory: true)
+        if ModelDownloadStaging.isDirectory(legacy.resolvingSymlinksInPath()) { return legacy }
+        return directory.appendingPathComponent("Noikos" + suffix, isDirectory: true)
     }
 
     static let root: URL = resolveRoot(
@@ -34,7 +40,9 @@ enum DesktopPaths {
     }
 
     static func configuredRoot(defaults: UserDefaults = .standard) -> URL? {
-        guard let path = defaults.string(forKey: configuredRootKey), path.hasPrefix("/"), path != "/" else { return nil }
+        guard let saved = defaults.string(forKey: configuredRootKey),
+              saved.hasPrefix("/"), saved != "/", !saved.contains("\0") else { return nil }
+        let path = relocatedProjectPath(saved, isDirectory: true) ?? saved
         return URL(fileURLWithPath: path, isDirectory: true)
     }
 
@@ -48,15 +56,20 @@ enum DesktopPaths {
     }
 
     static func portableOverrideRoot(environment: [String: String], bundleURL: URL) -> URL? {
-        if let raw = environment[environmentKey]?.trimmingCharacters(in: .whitespacesAndNewlines),
-           raw.hasPrefix("/"), raw != "/", !raw.contains("\0") {
-            return URL(fileURLWithPath: raw, isDirectory: true).standardizedFileURL
+        for key in [environmentKey, legacyEnvironmentKey] {
+            if let raw = environment[key]?.trimmingCharacters(in: .whitespacesAndNewlines),
+               raw.hasPrefix("/"), raw != "/", !raw.contains("\0") {
+                let path = relocatedProjectPath(raw, isDirectory: true) ?? raw
+                return URL(fileURLWithPath: path, isDirectory: true).standardizedFileURL
+            }
         }
         if bundleURL.pathExtension == "app" {
-            let adjacent = bundleURL.deletingLastPathComponent()
-                .appendingPathComponent(portableFolderName, isDirectory: true)
-            if ModelDownloadStaging.isDirectory(adjacent) {
-                return adjacent.resolvingSymlinksInPath().standardizedFileURL
+            for name in [portableFolderName, legacyPortableFolderName] {
+                let adjacent = bundleURL.deletingLastPathComponent()
+                    .appendingPathComponent(name, isDirectory: true)
+                if ModelDownloadStaging.isDirectory(adjacent) {
+                    return adjacent.resolvingSymlinksInPath().standardizedFileURL
+                }
             }
         }
         return nil
@@ -71,6 +84,89 @@ enum DesktopPaths {
             return saved.resolvingSymlinksInPath().standardizedFileURL
         }
         return defaultRoot
+    }
+
+    static func relocatedProjectPath(
+        _ path: String, isDirectory: Bool? = nil, home: URL = .homeDirectory
+    ) -> String? {
+        let projects = home.appending(path: "Documents/HomeProjects").path
+        // Only these two project folders were renamed. Leave other folders and
+        // an existing original item alone, including model folders with old names.
+        for (oldName, newName) in [("SuperGem", "Noikos"), ("SuperGemDesktop", "NoikosDesktop")] {
+            let original = projects + "/" + oldName
+            guard path == original || path.hasPrefix(original + "/"),
+                  !path.contains("\0"),
+                  !path.split(separator: "/").contains(".."),
+                  !FileManager.default.fileExists(atPath: path) else { continue }
+            let candidate = projects + "/" + newName + path.dropFirst(original.count)
+            var directory: ObjCBool = false
+            guard FileManager.default.fileExists(atPath: candidate, isDirectory: &directory),
+                  isDirectory == nil || directory.boolValue == isDirectory else { return nil }
+            return candidate
+        }
+        return nil
+    }
+}
+
+enum DesktopPreferenceMigration {
+    static func rename(_ oldKey: String, to newKey: String, in defaults: UserDefaults) {
+        guard let value = defaults.object(forKey: oldKey) else { return }
+        if defaults.object(forKey: newKey) == nil { defaults.set(value, forKey: newKey) }
+        defaults.removeObject(forKey: oldKey)
+    }
+
+    static func relocatePaths(in defaults: UserDefaults, home: URL = .homeDirectory) {
+        for key in [DesktopPaths.configuredRootKey, ModelFolders.Role.models.rawValue, ModelFolders.Role.adapters.rawValue] {
+            if let original = defaults.string(forKey: key),
+               let moved = DesktopPaths.relocatedProjectPath(original, isDirectory: true, home: home) {
+                defaults.set(moved, forKey: key)
+            }
+        }
+        relocatePathKeys(prefixes: ["folderModels."], in: defaults, home: home)
+        relocateCompanionPaths(in: defaults, home: home)
+    }
+
+    static func relocateCompanionPaths(in defaults: UserDefaults, home: URL = .homeDirectory) {
+        if let original = defaults.string(forKey: "companion.selection"),
+           let moved = DesktopPaths.relocatedProjectPath(original, home: home) {
+            defaults.set(moved, forKey: "companion.selection")
+        }
+        if let recent = defaults.stringArray(forKey: "companion.recent") {
+            let updated = recent.map { DesktopPaths.relocatedProjectPath($0, home: home) ?? $0 }
+            if updated != recent {
+                var seen = Set<String>()
+                defaults.set(updated.filter { seen.insert($0).inserted }, forKey: "companion.recent")
+            }
+        }
+        relocateDictionaryKeys("companion.physics", in: defaults, home: home)
+        relocatePathKeys(prefixes: ["companion.height.model.", "companion.events."], in: defaults, home: home)
+    }
+
+    static func relocateDictionaryKeys(_ key: String, in defaults: UserDefaults, home: URL) {
+        guard var map = defaults.dictionary(forKey: key) else { return }
+        var changed = false
+        for (original, value) in map {
+            guard let moved = DesktopPaths.relocatedProjectPath(original, home: home) else { continue }
+            if map[moved] == nil { map[moved] = value }
+            map.removeValue(forKey: original)
+            changed = true
+        }
+        if changed { defaults.set(map, forKey: key) }
+    }
+
+    static func relocatePathKeys(prefixes: [String], in defaults: UserDefaults, home: URL) {
+        for key in defaults.dictionaryRepresentation().keys {
+            guard let prefix = prefixes.first(where: { key.hasPrefix($0) }),
+                  let moved = DesktopPaths.relocatedProjectPath(String(key.dropFirst(prefix.count)), home: home)
+            else { continue }
+            rename(key, to: prefix + moved, in: defaults)
+        }
+    }
+
+    static func migrateWindowFrames(in defaults: UserDefaults) {
+        for name in ["Main", "Settings"] {
+            rename("NSWindow Frame SuperGem " + name, to: "NSWindow Frame Noikos " + name, in: defaults)
+        }
     }
 }
 

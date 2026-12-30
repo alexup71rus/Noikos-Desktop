@@ -109,9 +109,9 @@ private struct LocalArtifactPage: NSViewRepresentable {
 
         private static let ruleList = Task<WKContentRuleList, Error> {
             guard let list = try await WKContentRuleListStore.default().compileContentRuleList(
-                forIdentifier: "supergem-desktop-local-artifact-v1", encodedContentRuleList: resourceRule
+                forIdentifier: "noikos-desktop-local-artifact-v1", encodedContentRuleList: resourceRule
             ) else {
-                throw SuperGemError("Не удалось изолировать карточку.")
+                throw NoikosError("Не удалось изолировать карточку.")
             }
             return list
         }

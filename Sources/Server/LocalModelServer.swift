@@ -12,7 +12,7 @@ struct ServerCredential {
     func newKey() throws -> String {
         var bytes = [UInt8](repeating: 0, count: 32)
         guard SecRandomCopyBytes(kSecRandomDefault, bytes.count, &bytes) == errSecSuccess else {
-            throw SuperGemError("Не удалось создать ключ подключения.")
+            throw NoikosError("Не удалось создать ключ подключения.")
         }
         let key = bytes.map { String(format: "%02x", $0) }.joined()
         try write(key)
@@ -207,7 +207,7 @@ final class LocalModelServer: ObservableObject {
 
     func connectionCode() -> String? {
         guard let base, let activeKey, let modelName, address?.isLoopback == false else { return nil }
-        let fields = ["format": "supergem.provider.v1", "name": "SuperGem Desktop",
+        let fields = ["format": "noikos.provider.v1", "name": "Noikos Desktop",
                       "base": base, "key": activeKey, "model": modelName]
         return (try? JSONEncoder().encode(fields)).flatMap { String(data: $0, encoding: .utf8) }
     }

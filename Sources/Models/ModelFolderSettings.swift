@@ -51,7 +51,7 @@ struct ModelFolderSettings: View {
             VStack(alignment: .leading, spacing: 14) {
                 Text(role.title).font(.headline)
                 Text(role == .models
-                     ? "Выберите папку с моделями. SuperGem найдёт GGUF в ней и подпапках и будет сохранять новые загрузки сюда."
+                     ? "Выберите папку с моделями. Noikos найдёт GGUF в ней и подпапках и будет сохранять новые загрузки сюда."
                      : "Выберите папку для чтения и импорта адаптеров. Ранее сохранённые файлы останутся на месте.")
                     .fixedSize(horizontal: false, vertical: true)
                 HStack {

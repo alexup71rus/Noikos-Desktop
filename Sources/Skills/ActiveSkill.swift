@@ -83,7 +83,7 @@ struct ActiveSkill {
     func render(_ arguments: [String: Any], quiz: QuizDeck? = nil) throws -> Artifact {
         try checkRenderAvailability()
         guard let tool else {
-            throw SuperGemError("У навыка «\(title)» нет карточки.")
+            throw NoikosError("У навыка «\(title)» нет карточки.")
         }
         try SkillSchema.validate(arguments, against: tool.schema)
         let builtInCard = self.builtInCard
@@ -92,9 +92,9 @@ struct ActiveSkill {
                               value: arguments["value"] as? String ?? "")
             return Artifact(title: title, height: height, html: "", qr: seed)
         }
-        guard let template else { throw SuperGemError("Шаблон карточки недоступен.") }
+        guard let template else { throw NoikosError("Шаблон карточки недоступен.") }
         guard JSONSerialization.isValidJSONObject(arguments) else {
-            throw SuperGemError("Данные карточки должны быть в формате JSON.")
+            throw NoikosError("Данные карточки должны быть в формате JSON.")
         }
         var payload = arguments
         var initialResult: String?
@@ -105,7 +105,7 @@ struct ActiveSkill {
             let count = arguments["count"] as? Int ?? 2
             let sides = arguments["sides"] as? Int ?? 6
             guard (1...12).contains(count), (2...1000).contains(sides) else {
-                throw SuperGemError("Допустимо от 1 до 12 кубиков с числом граней от 2 до 1000.")
+                throw NoikosError("Допустимо от 1 до 12 кубиков с числом граней от 2 до 1000.")
             }
             // The original throw is reproducible when the chat is reopened.
             // Further throws happen locally in the card.
@@ -121,7 +121,7 @@ struct ActiveSkill {
         }
         let data = try JSONSerialization.data(withJSONObject: payload)
         guard data.count <= 256 * 1024 else {
-            throw SuperGemError("Слишком много данных для карточки.")
+            throw NoikosError("Слишком много данных для карточки.")
         }
 
         // Base64 keeps untrusted JSON out of HTML parsing and JavaScript syntax.

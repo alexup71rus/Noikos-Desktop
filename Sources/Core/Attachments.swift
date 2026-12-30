@@ -38,7 +38,7 @@ struct Attachment: Identifiable, Codable {
         defer { if scoped { url.stopAccessingSecurityScopedResource() } }
         let info = try url.resourceValues(forKeys: [.fileSizeKey, .isRegularFileKey, .contentTypeKey])
         guard info.isRegularFile == true, (info.fileSize ?? Int.max) <= 32_000_000 else {
-            throw SuperGemError("Выберите файл размером до 32 МБ.")
+            throw NoikosError("Выберите файл размером до 32 МБ.")
         }
         let name = url.lastPathComponent
         let ext = url.pathExtension.lowercased()
@@ -53,18 +53,18 @@ struct Attachment: Identifiable, Codable {
         case "rtf": content = try NSAttributedString(url: url, options: [.documentType: NSAttributedString.DocumentType.rtf], documentAttributes: nil).string
         default:
             guard info.contentType?.conforms(to: .text) == true || ["md","txt","csv","tsv","json","yml","yaml","log","xml","swift","py","js","ts","html","css","sql"].contains(ext) else {
-                throw SuperGemError("Выберите текст, PDF, CSV, TSV, XLSX или изображение.")
+                throw NoikosError("Выберите текст, PDF, CSV, TSV, XLSX или изображение.")
             }
             let bytes = try Data(contentsOf: url)
             let encoding: String.Encoding = bytes.starts(with: [0xff, 0xfe]) || bytes.starts(with: [0xfe, 0xff]) ? .utf16 : .utf8
             guard let text = String(data: bytes, encoding: encoding), !text.contains("\0") else {
-                throw SuperGemError("Текст должен быть в UTF-8 или UTF-16.")
+                throw NoikosError("Текст должен быть в UTF-8 или UTF-16.")
             }
             content = text
         }
         let value = content.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !value.isEmpty || omittedPDFPages > 0 else { throw SuperGemError("В файле не найден текст.") }
-        guard value.count <= 100_000 else { throw SuperGemError("В файле больше 100 000 символов. Прикрепите нужный фрагмент.") }
+        guard !value.isEmpty || omittedPDFPages > 0 else { throw NoikosError("В файле не найден текст.") }
+        guard value.count <= 100_000 else { throw NoikosError("В файле больше 100 000 символов. Прикрепите нужный фрагмент.") }
         return .init(name: name, text: value, omittedPDFPages: omittedPDFPages)
     }
 
@@ -76,7 +76,7 @@ struct Attachment: Identifiable, Codable {
                 kCGImageSourceThumbnailMaxPixelSize: 1800
               ] as CFDictionary),
               let jpeg = NSBitmapImageRep(cgImage: image).representation(using: .jpeg, properties: [.compressionFactor: 0.8]) else {
-            throw SuperGemError("Не удалось открыть изображение до 32 МБ.")
+            throw NoikosError("Не удалось открыть изображение до 32 МБ.")
         }
         return .init(name: name, text: "", jpeg: jpeg)
     }
@@ -85,7 +85,7 @@ struct Attachment: Identifiable, Codable {
     // The multimodal path never runs Vision or sends its guesses to the model.
     func recognizingPhoto() throws -> Self {
         guard let jpeg, !usedOCR else { return self }
-        guard let image = NSBitmapImageRep(data: jpeg)?.cgImage else { throw SuperGemError("Не удалось открыть фото.") }
+        guard let image = NSBitmapImageRep(data: jpeg)?.cgImage else { throw NoikosError("Не удалось открыть фото.") }
         let text = try Self.recognize(image)
         let classifier = VNClassifyImageRequest()
         try? VNImageRequestHandler(cgImage: image).perform([classifier])
@@ -106,7 +106,7 @@ struct Attachment: Identifiable, Codable {
 
     private static func pdf(_ url: URL, recognizeScans: Bool) throws -> (text: String, omittedPages: Int) {
         guard let document = PDFDocument(url: url), !document.isLocked, document.pageCount <= 60 else {
-            throw SuperGemError("Нужен PDF без пароля объёмом до 60 страниц.")
+            throw NoikosError("Нужен PDF без пароля объёмом до 60 страниц.")
         }
         var result = ""
         var omittedPages = 0
@@ -124,7 +124,7 @@ struct Attachment: Identifiable, Codable {
                 return try recognize(image)
             }
             if !text.isEmpty { result += "\n[Страница \(index + 1)]\n" + text }
-            if result.utf8.count > 400_000 { throw SuperGemError("Слишком много текста в PDF.") }
+            if result.utf8.count > 400_000 { throw NoikosError("Слишком много текста в PDF.") }
         }
         return (result, omittedPages)
     }
@@ -147,17 +147,17 @@ private final class Workbook: NSObject, XMLParserDelegate {
         let workbook = Workbook()
         var budget = 32_000_000
         func parse(_ entry: Entry) throws {
-            guard entry.uncompressedSize <= UInt64(budget) else { throw SuperGemError("Слишком большая таблица.") }
+            guard entry.uncompressedSize <= UInt64(budget) else { throw NoikosError("Слишком большая таблица.") }
             var buffer = Data()
             _ = try archive.extract(entry) { part in
                 budget -= part.count
-                guard budget >= 0 else { throw SuperGemError("Слишком большая таблица.") }
+                guard budget >= 0 else { throw NoikosError("Слишком большая таблица.") }
                 buffer.append(part)
             }
             let parser = XMLParser(data: buffer)
             parser.delegate = workbook
             parser.shouldResolveExternalEntities = false
-            guard parser.parse(), !workbook.didOverflow else { throw SuperGemError("Не удалось прочитать лист XLSX или в нём слишком много ячеек.") }
+            guard parser.parse(), !workbook.didOverflow else { throw NoikosError("Не удалось прочитать лист XLSX или в нём слишком много ячеек.") }
         }
         if let strings = archive["xl/sharedStrings.xml"] {
             workbook.stringTable = true
@@ -166,7 +166,7 @@ private final class Workbook: NSObject, XMLParserDelegate {
         }
         let sheets = archive.filter { $0.path.hasPrefix("xl/worksheets/sheet") && $0.path.hasSuffix(".xml") }
             .sorted { $0.path.localizedStandardCompare($1.path) == .orderedAscending }
-        guard !sheets.isEmpty else { throw SuperGemError("Листы XLSX не найдены.") }
+        guard !sheets.isEmpty else { throw NoikosError("Листы XLSX не найдены.") }
         for sheet in sheets {
             try Task.checkCancellation()
             workbook.rows += "\n[\((sheet.path as NSString).lastPathComponent)]\n"

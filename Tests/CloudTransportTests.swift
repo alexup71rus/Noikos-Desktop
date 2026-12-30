@@ -1,9 +1,9 @@
 import Foundation
 import XCTest
-@testable import SuperGemDesktop
+@testable import NoikosDesktop
 
 final class CloudTransportTests: XCTestCase {
-    private let endpoints = [OpenAIResponses.endpoint, URL(string: "https://supergem.invalid/v1/chat/completions")!]
+    private let endpoints = [OpenAIResponses.endpoint, URL(string: "https://noikos.invalid/v1/chat/completions")!]
 
     func testReaderRejectsOversizedLineAndMultilineDataBeforeReadingMore() async throws {
         let limit = 32
@@ -15,7 +15,7 @@ final class CloudTransportTests: XCTestCase {
             do {
                 _ = try await reader.next(&source)
                 XCTFail("Expected rejection before reading past the size limit")
-            } catch let error as SuperGemError {
+            } catch let error as NoikosError {
                 XCTAssertEqual(error.message, "Слишком большой ответ.")
                 XCTAssertEqual(source.offset, input.utf8.count)
             }
