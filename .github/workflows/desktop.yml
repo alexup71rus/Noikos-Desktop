@@ -33,7 +33,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: alexup71rus/Noikos-Search
-          ref: da20e236dd5d6a053c71598622170b17aec96819
+          ref: aafb3b5114fe63c736e556e4d15c2005906b7eeb
           path: .deps/NoikosSearch
           persist-credentials: false
 
@@ -60,7 +60,7 @@ jobs:
         run: |
           export SDKROOT="$(xcrun --sdk macosx --show-sdk-path)"
           swift test -j "$JOBS" --disable-automatic-resolution \
-            --filter 'ChatConfigurationTests|ContextChangeTests|ContextGaugeTests|CompanionGazeTests|CompanionEmotionTests|WebSearchTests/testOfflineSearchAndReadNeverUseTheNetwork|VoiceRegressionTests/test(DefaultSpeech|SavedAidar)'
+            --filter 'ChatConfigurationTests|ContextChangeTests|ContextGaugeTests|CompanionGazeTests|CompanionEmotionTests|WebSearchTests/test(OfflineSearchAndReadNeverUseTheNetwork|StoppedRefreshSurvivesReopeningAndPreservesOfflineCopy)|VoiceRegressionTests/test(DefaultSpeech|SavedAidar)'
 
       - name: Check version and validate unpacked archive
         run: |

@@ -1,4 +1,7 @@
 import XCTest
+#if canImport(NoikosSearchKit)
+import NoikosSearchKit
+#endif
 @testable import NoikosDesktop
 
 final class WebSearchTests: XCTestCase {
@@ -31,6 +34,29 @@ final class WebSearchTests: XCTestCase {
         XCTAssertEqual(chat.items.last?.sources.first?.savedDate, "2000-01-01")
         XCTAssertNil(chat.items.last?.sources.first?.published)
         XCTAssertEqual(chat.items.last?.activities.first?.search?.provider, "Noikos Search")
+    }
+
+    @MainActor func testStoppedRefreshSurvivesReopeningAndPreservesOfflineCopy() async throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let database = folder.appendingPathComponent("search.sqlite3")
+        defer { try? FileManager.default.removeItem(at: folder) }
+        // Reserved domain. No network request can leave this test.
+        let url = "https://archive.test/article"
+        _ = try await PublicTools.localSearch(database, request: [
+            "op": "add", "url": url, "title": "Справка", "text": "Сохранённая копия"
+        ])
+        let stop = Progress(totalUnitCount: 1)
+        stop.cancel()
+        let paused = try await NoikosSearchCore.run(database, ["op": "refresh"], progress: stop)
+        XCTAssertEqual(paused["cancelled"] as? Bool, true)
+        let status = try await PublicTools.localSearch(database, request: ["op": "refresh_status"])
+        XCTAssertEqual(status["pending"] as? Int, 1)
+        let resumed = try await PublicTools.localSearch(database, request: ["op": "refresh", "limit": 1])
+        XCTAssertEqual(resumed["resumed"] as? Bool, true)
+        XCTAssertEqual(resumed["failures"] as? Int, 1)
+        XCTAssertEqual(resumed["pending"] as? Int, 0)
+        let saved = try await PublicTools.localSearch(database, request: ["op": "get", "url": url])
+        XCTAssertEqual(saved["text"] as? String, "Сохранённая копия")
     }
 
     @MainActor func testOfflineSearchAndReadNeverUseTheNetwork() async throws {
