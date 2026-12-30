@@ -6,13 +6,36 @@
 
 **Нойкос — ИИ-помощник для Mac.** Задайте вопрос из строки меню, обсудите документ в чате или попросите голосом объяснить, что происходит на экране. Можно запустить модель прямо на Mac или подключить облачную.
 
-**[Скачать для Mac](https://github.com/alexup71rus/Noikos-Desktop/releases/latest)** · Apple Silicon · macOS 15 и новее
+**[Скачать Noikos Desktop](https://github.com/alexup71rus/Noikos-Desktop/releases/latest)** · Mac с Apple Silicon · macOS 15 и новее
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="Screenshots/WeatherDark.png">
+  <img src="Screenshots/WeatherLight.png" width="100%" alt="Нойкос показывает прогноз погоды в Туле на три дня и помогает выбрать день для велопрогулки">
+</picture>
+
+На снимке — пример диалога с демонстрационным прогнозом. В чате также можно построить [график велопоездок](Screenshots/Cycling.png), открыть [карту неба над Казанью](Screenshots/Sky.png) или [рассчитать стоимость поездки на троих](Screenshots/Trip.png).
 
 ## Как начать
 
 1. Скачайте архив с пометкой `macOS-arm64.zip`, распакуйте его и перенесите **Noikos Desktop** в «Программы». Сборка без нотариального заверения Apple. Если macOS предупредит об этом, [прочитайте рекомендации Apple](https://support.apple.com/guide/mac-help/open-a-mac-app-from-an-unknown-developer-mh40616/mac).
 2. Откройте **Настройки → Модели**. Во вкладке **Рекомендуемое** скачайте модель для Mac. Если у вас уже есть доступ к серверу, выберите **Облако**.
 3. Нажмите на Нойкоса в строке меню и напишите первый вопрос. Для голосового сообщения удерживайте `⌥ Option` и отпустите, когда закончите говорить.
+
+## Как настроить под себя
+
+**Модели и навыки.** Выберите модель под возможности своего Mac. В «Навыках» можно включить готовые инструменты или описать свою задачу, например составление отчёта по итогам недели.
+
+<p align="center">
+  <a href="Screenshots/Models.png"><img src="Screenshots/Models.png" width="49%" alt="Каталог моделей с размерами файлов и кнопками загрузки"></a>
+  <a href="Screenshots/Skills.png"><img src="Screenshots/Skills.png" width="49%" alt="Встроенные навыки, импорт и создание собственного навыка"></a>
+</p>
+
+**Голос и персонаж.** Выберите голос и скорость речи, настройте клавишу для записи. Кота Нойкоса можно поселить на рабочем столе или заменить своей моделью Live2D.
+
+<p align="center">
+  <a href="Screenshots/Voice.png"><img src="Screenshots/Voice.png" width="49%" alt="Микрофон, озвучка, просмотр экрана и голосовое управление"></a>
+  <a href="Screenshots/Companion.png"><img src="Screenshots/Companion.png" width="49%" alt="Кот Нойкос, выбор персонажа, анимации и субтитры"></a>
+</p>
 
 ## Что попробовать
 
