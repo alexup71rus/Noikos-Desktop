@@ -251,19 +251,20 @@ struct Composer: View {
             Group {
                 if workspace.reading { ProgressView().controlSize(.small) }
                 else {
-                    Image(systemName: "plus").font(.system(size: 17, weight: .medium))
+                    Image(systemName: "plus").font(.system(size: 13, weight: .medium))
                         .foregroundStyle(Color.accentForeground)
                 }
             }
             .frame(width: 32, height: 32)
             .background(quick ? Color.clear : Color.primary.opacity(0.05), in: Circle())
-            .contentShape(Circle())
+            .frame(width: 40, height: 40)
+            .contentShape(Rectangle())
         }
+        // The native borderless popup only accepts clicks on its intrinsic label.
         .menuIndicator(.hidden)
-        .menuStyle(.borderlessButton)
-        .tint(.accentForeground)
-        .fixedSize()
-        .frame(width: 32, height: 32)
+        .menuStyle(.button)
+        .buttonStyle(.plain)
+        .padding(-4)
         .disabled(workspace.blocked)
         .accessibilityLabel("Вложения и инструменты")
         .accessibilityIdentifier("ComposerOptions")

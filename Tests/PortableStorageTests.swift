@@ -95,13 +95,16 @@ final class PortableStorageTests: XCTestCase {
         try files.createDirectory(at: temp, withIntermediateDirectories: true)
         defer { try? files.removeItem(at: temp) }
 
-        let oldVoice = temp.appending(path: "noikos-voice-old", directoryHint: .isDirectory)
-        let freshVoice = temp.appending(path: "noikos-voice-fresh", directoryHint: .isDirectory)
-        let oldZip = temp.appending(path: "live2d-stale.zip")
-        let oldSilero = temp.appending(path: "supergem-silero-stale.wav")
+        let oldVoice = temp.appending(path: "noikos-voice-\(UUID().uuidString)", directoryHint: .isDirectory)
+        let oldUSB = temp.appending(path: "Noikos-Kiwix-\(UUID().uuidString)", directoryHint: .isDirectory)
+        let freshVoice = temp.appending(path: "noikos-voice-\(UUID().uuidString)", directoryHint: .isDirectory)
+        let oldZip = temp.appending(path: "live2d-\(UUID().uuidString).zip")
+        let oldSilero = temp.appending(path: "supergem-silero-\(UUID().uuidString).wav")
         let unrelated = temp.appending(path: "other-app.tmp")
 
         try files.createDirectory(at: oldVoice, withIntermediateDirectories: true)
+        try files.createDirectory(at: oldUSB, withIntermediateDirectories: false)
+        try Data([1]).write(to: oldUSB.appending(path: "request.json"))
         try files.createDirectory(at: freshVoice, withIntermediateDirectories: true)
         try Data(repeating: 1, count: 512).write(to: oldVoice.appending(path: "a.wav"))
         try Data(repeating: 2, count: 256).write(to: freshVoice.appending(path: "b.wav"))
@@ -111,17 +114,38 @@ final class PortableStorageTests: XCTestCase {
 
         let staleDate = Date().addingTimeInterval(-7200)
         try files.setAttributes([.modificationDate: staleDate], ofItemAtPath: oldVoice.path)
+        try files.setAttributes([.modificationDate: staleDate], ofItemAtPath: oldUSB.path)
         try files.setAttributes([.modificationDate: staleDate], ofItemAtPath: oldZip.path)
         try files.setAttributes([.modificationDate: staleDate], ofItemAtPath: oldSilero.path)
         try files.setAttributes([.modificationDate: staleDate], ofItemAtPath: unrelated.path)
 
         let reclaimed = StorageMaintenance.cleanOrphanedTemporaryFiles(in: temp, olderThan: 3600)
-        XCTAssertEqual(reclaimed, 1600)
+        XCTAssertEqual(reclaimed, 1601)
+        XCTAssertFalse(files.fileExists(atPath: oldUSB.path))
         XCTAssertFalse(files.fileExists(atPath: oldVoice.path))
         XCTAssertFalse(files.fileExists(atPath: oldZip.path))
         XCTAssertFalse(files.fileExists(atPath: oldSilero.path))
         XCTAssertTrue(files.fileExists(atPath: freshVoice.path))
         XCTAssertTrue(files.fileExists(atPath: unrelated.path))
+    }
+
+    func testCleanupDoesNotClaimUnrelatedFilesWithSimilarNames() throws {
+        let files = FileManager.default
+        let temp = files.temporaryDirectory.appending(path: UUID().uuidString)
+        try files.createDirectory(at: temp, withIntermediateDirectories: false)
+        defer { try? files.removeItem(at: temp) }
+        let untouched = ["Noikos-Kiwix-\(UUID().uuidString).wav", "Noikos-Kiwix-notes", "live2d-character.zip", "noikos-voice-recording", "noikos-search-export-notes",
+                         "noikos-silero-\(UUID().uuidString).txt", "live2d-\(UUID().uuidString)"]
+        for name in untouched {
+            try Data([1]).write(to: temp.appending(path: name))
+        }
+        let directory = temp.appending(path: "live2d-\(UUID().uuidString).zip")
+        try files.createDirectory(at: directory, withIntermediateDirectories: false)
+        try Data([2]).write(to: directory.appending(path: "notes"))
+        let old = Date(timeIntervalSinceNow: 7200)
+        XCTAssertEqual(StorageMaintenance.cleanOrphanedTemporaryFiles(in: temp, now: old), 0)
+        XCTAssertEqual(StorageMaintenance.cleanOrphanedTemporaryFiles(in: temp, olderThan: 0), 0)
+        XCTAssertEqual(try files.contentsOfDirectory(atPath: temp.path).count, untouched.count + 1)
     }
 
     func testScanAndCleanTemporaryDataReportAccurateSizes() throws {
@@ -149,7 +173,7 @@ final class PortableStorageTests: XCTestCase {
         try Data(repeating: 0, count: 1000).write(to: kiwix.appending(path: "wiki.zim"))
         try Data(repeating: 0, count: 300).write(to: kiwix.appending(path: "dl.part"))
         try Data(repeating: 0, count: 700).write(to: silero.appending(path: "v5_ru.pt"))
-        try Data(repeating: 0, count: 200).write(to: temp.appending(path: "live2d-x.zip"))
+        try Data(repeating: 0, count: 200).write(to: temp.appending(path: "live2d-\(UUID().uuidString).zip"))
 
         let before = StorageMaintenance.scan(dataRoot: root, modelsDirectory: models,
                                              adapterDirectory: root.appending(path: "Adapters"), tempDirectory: temp)
@@ -226,6 +250,87 @@ final class PortableStorageTests: XCTestCase {
         XCTAssertEqual(PortableSettings.restoreIfFresh(into: fresh, from: root), 8)
         XCTAssertEqual(fresh.string(forKey: "desktopAppearance"), "dark")
         XCTAssertEqual(fresh.double(forKey: "companion.opacity"), 0.75, accuracy: 0.0001)
+    }
+
+    func testPortableAutosavePreservesFactsWhenExistingPreferencesSkipRestore() throws {
+        try withPortableSettings { root, owner, other in
+            let facts = try JSONEncoder().encode([PersonalFact(text: "Fact saved on the first Mac")])
+            owner.set(facts, forKey: "tools.facts")
+            try PortableSettings.export(from: owner, to: root)
+
+            other.set("dark", forKey: "desktopAppearance")
+            XCTAssertEqual(PortableSettings.restoreIfFresh(into: other, from: root), 0)
+            XCTAssertNil(other.data(forKey: "tools.facts"))
+            try PortableSettings.autosave(from: other, to: root)
+
+            owner.removeObject(forKey: "tools.facts")
+            try PortableSettings.restore(into: owner, from: root)
+            XCTAssertEqual(owner.data(forKey: "tools.facts"), facts)
+        }
+    }
+
+    func testPortableAutosaveCreatesSnapshotAndSavesChangesAfterRestore() throws {
+        try withPortableSettings { root, owner, other in
+            let initial = try JSONEncoder().encode([PersonalFact(text: "First fact")])
+            owner.set(initial, forKey: "tools.facts")
+            XCTAssertEqual(PortableSettings.restoreIfFresh(into: owner, from: root), 0)
+            try PortableSettings.autosave(from: owner, to: root)
+
+            XCTAssertEqual(PortableSettings.restoreIfFresh(into: other, from: root), 1)
+            XCTAssertEqual(other.data(forKey: "tools.facts"), initial)
+            let updated = try JSONEncoder().encode([PersonalFact(text: "Updated fact")])
+            other.set(updated, forKey: "tools.facts")
+            try PortableSettings.autosave(from: other, to: root)
+
+            owner.removeObject(forKey: "tools.facts")
+            try PortableSettings.restore(into: owner, from: root)
+            XCTAssertEqual(owner.data(forKey: "tools.facts"), updated)
+        }
+    }
+
+    func testPortableAutosaveDoesNotResurrectFactsRemovedAfterRestore() throws {
+        try withPortableSettings { root, owner, other in
+            let facts = try JSONEncoder().encode([PersonalFact(text: "Fact to delete")])
+            owner.set(facts, forKey: "tools.facts")
+            owner.set("dark", forKey: "desktopAppearance")
+            try PortableSettings.export(from: owner, to: root)
+
+            XCTAssertEqual(PortableSettings.restoreIfFresh(into: other, from: root), 2)
+            XCTAssertEqual(other.data(forKey: "tools.facts"), facts)
+            other.removeObject(forKey: "tools.facts")
+            try PortableSettings.autosave(from: other, to: root)
+
+            owner.removeObject(forKey: "tools.facts")
+            XCTAssertEqual(try PortableSettings.restore(into: owner, from: root), 1)
+            XCTAssertNil(owner.data(forKey: "tools.facts"))
+        }
+    }
+
+    func testPortableAutosaveNeverOverwritesAnExternallyReplacedFile() throws {
+        try withPortableSettings { root, owner, other in
+            owner.set("dark", forKey: "desktopAppearance")
+            let url = try PortableSettings.export(from: owner, to: root)
+            other.set("light", forKey: "desktopAppearance")
+            try PortableSettings.export(from: other, to: root)
+            let replacement = try Data(contentsOf: url)
+            try PortableSettings.autosave(from: owner, to: root)
+            XCTAssertEqual(try Data(contentsOf: url), replacement)
+        }
+    }
+
+    private func withPortableSettings(_ test: (URL, UserDefaults, UserDefaults) throws -> Void) throws {
+        let files = FileManager.default
+        let root = files.temporaryDirectory.appending(path: "NoikosSettings-\(UUID().uuidString)")
+        let ownerSuite = UUID().uuidString
+        let otherSuite = UUID().uuidString
+        let owner = try XCTUnwrap(UserDefaults(suiteName: ownerSuite))
+        let other = try XCTUnwrap(UserDefaults(suiteName: otherSuite))
+        defer {
+            try? files.removeItem(at: root)
+            owner.removePersistentDomain(forName: ownerSuite)
+            other.removePersistentDomain(forName: otherSuite)
+        }
+        try test(root, owner, other)
     }
 
     func testMovedProjectPathsRestoreStorageSkillsAndPortableCompanionSettings() throws {

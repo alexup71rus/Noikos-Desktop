@@ -237,6 +237,161 @@ final class KiwixTransferTests: XCTestCase {
         XCTAssertTrue(FileManager.default.fileExists(atPath: source.path))
     }
 
+    func testUSBPreviewDoesNotTransferAndRepeatedSyncDeduplicatesByContent() async throws {
+        let fixture = try Fixture()
+        defer { fixture.close() }
+        let source = fixture.directory.appending(path: "Example.zim")
+        let data = try Self.syntheticZIM()
+        try data.write(to: source)
+        let size = Int64(data.count)
+        let sha = try await KiwixUSB.digest(source, size: size)
+        let archive = KiwixArchive(id: UUID(), book: nil, title: "Test", size: size, indexed: false, enabled: false)
+        let entry = KiwixUSB.Entry(archive: archive, sha256: sha)
+        let phone = Phone(entries: [entry, .init(archive: .init(id: UUID(), book: nil, title: "Copy", size: size,
+                                                               indexed: false, enabled: true), sha256: sha)], content: data)
+        let store = fixture.open()
+        store.compareUSB(phone: phone)
+        try await waitForIdle(store)
+        XCTAssertEqual(store.usbPlan?.count, 1)
+        XCTAssertEqual(store.usbPlan?.downloadBytes, size)
+        XCTAssertTrue(store.archives.isEmpty)
+        let previewCopies = await phone.copies
+        XCTAssertEqual(previewCopies, 0)
+        store.dismissUSBPlan()
+        store.confirmUSB()
+        XCTAssertFalse(store.busy)
+        store.compareUSB(phone: phone)
+        try await waitForIdle(store)
+        store.confirmUSB()
+        try await waitForIdle(store)
+        XCTAssertNil(store.usbError)
+        let local = try XCTUnwrap(fixture.open().archives.first)
+        XCTAssertNotEqual(local.id, archive.id)
+        XCTAssertFalse(local.enabled)
+        XCTAssertEqual(try Data(contentsOf: fixture.archiveURL(local.id)), data)
+        store.setEnabled(true, for: local.id)
+        let result = try await store.search("zsig")
+        XCTAssertEqual(result.results.map(\.title), ["ZSIG"])
+        store.compareUSB(phone: phone)
+        try await waitForIdle(store)
+        XCTAssertNil(store.usbPlan)
+        XCTAssertNil(store.usbError)
+        XCTAssertEqual(store.enabledCount, 1)
+        let copies = await phone.copies
+        XCTAssertEqual(copies, 1)
+
+        let empty = Phone(entries: [], content: Data())
+        store.compareUSB(phone: empty)
+        try await waitForIdle(store)
+        XCTAssertEqual(store.usbPlan?.uploads.map(\.sha256), [sha])
+        store.confirmUSB()
+        try await waitForIdle(store)
+        XCTAssertNil(store.usbError)
+        let uploaded = await empty.content
+        XCTAssertEqual(uploaded, data)
+    }
+
+    func testUSBDoesNotSendMacArchiveReplacedAfterPreview() async throws {
+        let fixture = try Fixture()
+        defer { fixture.close() }
+        let source = fixture.directory.appending(path: "Example.zim")
+        let data = try Self.syntheticZIM()
+        try data.write(to: source)
+        let store = fixture.open()
+        store.importArchive(source)
+        try await waitForIdle(store)
+        let archive = try XCTUnwrap(store.archives.first)
+        let phone = Phone(entries: [], content: Data())
+
+        store.compareUSB(phone: phone)
+        try await waitForIdle(store)
+        XCTAssertEqual(store.usbPlan?.uploads.map(\.archive.id), [archive.id])
+
+        let installed = fixture.archiveURL(archive.id)
+        var replacement = data
+        replacement[replacement.startIndex + 8] ^= 0xff
+        try replacement.write(to: installed, options: .atomic)
+        store.confirmUSB()
+        try await waitForIdle(store)
+
+        let copies = await phone.copies
+        XCTAssertEqual(copies, 0)
+        XCTAssertNotNil(store.usbError)
+        XCTAssertEqual(store.archives.map(\.id), [archive.id])
+        XCTAssertEqual(try Data(contentsOf: installed), replacement)
+    }
+
+    func testUSBRejectsCorruptCopyAndInsufficientSpace() async throws {
+        let fixture = try Fixture()
+        defer { fixture.close() }
+        let data = try Self.syntheticZIM()
+        let archive = KiwixArchive(id: UUID(), book: nil, title: "Test", size: Int64(data.count), indexed: false, enabled: true)
+        let entry = KiwixUSB.Entry(archive: archive, sha256: String(repeating: "a", count: 64))
+        let phone = Phone(entries: [entry], content: data)
+        let store = fixture.open()
+        store.compareUSB(phone: phone)
+        try await waitForIdle(store)
+        store.confirmUSB()
+        try await waitForIdle(store)
+        XCTAssertNotNil(store.usbError)
+        XCTAssertTrue(store.archives.isEmpty)
+        XCTAssertTrue(try FileManager.default.contentsOfDirectory(atPath: fixture.directory.path).isEmpty)
+        XCTAssertThrowsError(try KiwixUSB.Plan(phone: phone, mac: [entry], remote: .init(id: UUID(), entries: [], availableBytes: 0), sources: [:]))
+    }
+
+    func testUSBIgnoresWiFiSimulatorsAndAmbiguousDevices() throws {
+        let id = UUID()
+        func record(_ transport: String, _ reality: String = "physical", paired: Bool = true) -> [String: Any] {
+            ["identifier": id.uuidString,
+             "hardwareProperties": ["deviceType": "iPhone", "reality": reality],
+             "connectionProperties": ["pairingState": paired ? "paired" : "unpaired", "transportType": transport]]
+        }
+        func list(_ devices: [[String: Any]]) throws -> Data {
+            try JSONSerialization.data(withJSONObject: ["result": ["devices": devices]])
+        }
+        let ignored = [record("localNetwork"), record("wired", "simulated"), record("wired", paired: false)]
+        XCTAssertThrowsError(try KiwixCable.wiredPhone(list(ignored)))
+        XCTAssertEqual(try KiwixCable.wiredPhone(list(ignored + [record("wired")])), id)
+        XCTAssertThrowsError(try KiwixCable.wiredPhone(list([record("wired"), record("wired")])))
+    }
+
+    func testUSBOnlySelectsOneAccessibleDeveloperBuildOfNoikos() throws {
+        func data(_ apps: [[String: Any]]) throws -> Data {
+            try JSONSerialization.data(withJSONObject: ["result": ["apps": apps]])
+        }
+        let app: [String: Any] = ["name": "Noikos", "builtByDeveloper": true, "containerAccessible": true,
+                                   "bundleIdentifier": "com.example.personal"]
+        let hidden = app.merging(["containerAccessible": false]) { _, new in new }
+        let other = app.merging(["name": "Other"]) { _, new in new }
+        XCTAssertEqual(try KiwixCable.noikosID(data([hidden, other, app])), "com.example.personal")
+        XCTAssertThrowsError(try KiwixCable.noikosID(data([other, hidden])))
+        XCTAssertThrowsError(try KiwixCable.noikosID(data([app, app])))
+    }
+
+    private actor Phone: KiwixUSBTransport {
+        var entries: [KiwixUSB.Entry]
+        var content: Data
+        var copies = 0
+
+        init(entries: [KiwixUSB.Entry], content: Data) {
+            self.entries = entries
+            self.content = content
+        }
+
+        func manifest() -> KiwixUSB.Reply { .init(id: UUID(), entries: entries, availableBytes: .max) }
+
+        func receive(_ entry: KiwixUSB.Entry, to url: URL) throws {
+            copies += 1
+            try content.write(to: url)
+        }
+
+        func send(_ entry: KiwixUSB.Entry, from url: URL) throws {
+            copies += 1
+            content = try Data(contentsOf: url)
+            entries.append(entry)
+        }
+    }
+
     private func waitForIdle(_ store: KiwixStore) async throws {
         let deadline = ContinuousClock.now.advanced(by: .seconds(6))
         while store.busy {

@@ -1,4 +1,5 @@
 import Foundation
+import CryptoKit
 
 enum StorageMaintenance {
     struct CategoryUsage: Identifiable, Sendable {
@@ -20,8 +21,24 @@ enum StorageMaintenance {
     static let defaultAttachmentRetentionDays = 30
 
     private static let tempPrefixes = [
-        "noikos-search-export-", "noikos-voice-", "noikos-silero-", "supergem-voice-", "supergem-silero-", "live2d-"
+        "Noikos-Kiwix-", "noikos-search-export-", "noikos-voice-", "noikos-silero-", "supergem-voice-", "supergem-silero-", "live2d-"
     ]
+
+    // TemporaryDirectory is shared with other apps on macOS. Match both
+    // the generational UUID and the type produced by our writers.
+    private static func ownsTemporaryItem(_ url: URL) -> Bool {
+        let name = url.lastPathComponent
+        guard let prefix = tempPrefixes.first(where: { name.hasPrefix($0) }),
+              let values = try? url.resourceValues(forKeys: [.isSymbolicLinkKey, .isRegularFileKey, .isDirectoryKey]),
+              values.isSymbolicLink == false else { return false }
+        let suffix = name.dropFirst(prefix.count)
+        if values.isDirectory == true {
+            return prefix != "live2d-" && UUID(uuidString: String(suffix)) != nil
+        }
+        let ext = prefix == "live2d-" ? ".zip" : ".wav"
+        return values.isRegularFile == true && prefix != "noikos-search-export-" && prefix != "Noikos-Kiwix-" &&
+            suffix.hasSuffix(ext) && UUID(uuidString: String(suffix.dropLast(ext.count))) != nil
+    }
 
     @discardableResult
     static func cleanOrphanedTemporaryFiles(
@@ -36,13 +53,9 @@ enum StorageMaintenance {
         ) else { return 0 }
         var reclaimed: Int64 = 0
         for entry in entries {
-            let name = entry.lastPathComponent
-            guard tempPrefixes.contains(where: { name.hasPrefix($0) }) else { continue }
-            guard let values = try? entry.resourceValues(forKeys: [.isSymbolicLinkKey, .contentModificationDateKey]),
-                  values.isSymbolicLink != true else { continue }
-            if let modified = values.contentModificationDate, now.timeIntervalSince(modified) < age {
-                continue
-            }
+            guard ownsTemporaryItem(entry),
+                  let modified = try? entry.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate,
+                  now.timeIntervalSince(modified) >= age else { continue }
             let size = directorySize(entry)
             if (try? files.removeItem(at: entry)) != nil {
                 reclaimed += size
@@ -126,8 +139,7 @@ enum StorageMaintenance {
     private static func orphanedTempSize(in directory: URL) -> Int64 {
         let entries = (try? FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: [.isSymbolicLinkKey])) ?? []
         return entries.reduce(0) { total, url in
-            guard tempPrefixes.contains(where: { url.lastPathComponent.hasPrefix($0) }),
-                  (try? url.resourceValues(forKeys: [.isSymbolicLinkKey]).isSymbolicLink) != true else { return total }
+            guard ownsTemporaryItem(url) else { return total }
             return total + directorySize(url)
         }
     }
@@ -264,6 +276,31 @@ enum StorageMaintenance {
 enum PortableSettings {
     static let filename = "Settings.json"
 
+    // This local marker is deliberately not included in portableKeys. A Mac
+    // may only overwrite a snapshot it wrote, loaded or recognized on launch.
+    private static let snapshotKey = "storage.portableSnapshots"
+
+    private static func track(_ data: Data, at url: URL, in defaults: UserDefaults) {
+        var known = defaults.dictionary(forKey: snapshotKey) as? [String: Data] ?? [:]
+        known[url.standardizedFileURL.path] = Data(SHA256.hash(data: data))
+        defaults.set(known, forKey: snapshotKey)
+    }
+
+    static func canAutosave(from defaults: UserDefaults, to dataRoot: URL) -> Bool {
+        let url = fileURL(in: dataRoot)
+        do {
+            let data = try Data(contentsOf: url)
+            let saved = defaults.dictionary(forKey: snapshotKey)?[url.standardizedFileURL.path] as? Data
+            return saved == Data(SHA256.hash(data: data))
+        } catch let error as CocoaError where error.code == .fileReadNoSuchFile { return true }
+        catch { return false }
+    }
+
+    static func autosave(from defaults: UserDefaults, to dataRoot: URL) throws {
+        guard canAutosave(from: defaults, to: dataRoot) else { return }
+        try export(from: defaults, to: dataRoot)
+    }
+
     static let portableKeys: [String] = [
         "desktopAppearance",
         "chat.tools",
@@ -322,8 +359,7 @@ enum PortableSettings {
         dataRoot.appending(path: filename)
     }
 
-    @discardableResult
-    static func export(from defaults: UserDefaults = .standard, to dataRoot: URL = DesktopPaths.root) throws -> URL {
+    private static func snapshot(from defaults: UserDefaults) -> [String: Entry] {
         var values: [String: Entry] = [:]
         for key in portableKeys {
             guard let raw = defaults.object(forKey: key) else { continue }
@@ -343,6 +379,12 @@ enum PortableSettings {
                 }
             }
         }
+        return values
+    }
+
+    @discardableResult
+    static func export(from defaults: UserDefaults = .standard, to dataRoot: URL = DesktopPaths.root) throws -> URL {
+        let values = snapshot(from: defaults)
         try FileManager.default.createDirectory(at: dataRoot, withIntermediateDirectories: true,
                                                 attributes: [.posixPermissions: 0o700])
         let encoder = JSONEncoder()
@@ -350,6 +392,7 @@ enum PortableSettings {
         let payload = try encoder.encode(Envelope(version: 1, values: values))
         let target = fileURL(in: dataRoot)
         try payload.write(to: target, options: .atomic)
+        track(payload, at: target, in: defaults)
         return target
     }
 
@@ -375,6 +418,7 @@ enum PortableSettings {
             restored += 1
         }
         DesktopPreferenceMigration.relocateCompanionPaths(in: defaults, home: home)
+        track(data, at: url, in: defaults)
         return restored
     }
 
@@ -385,7 +429,16 @@ enum PortableSettings {
         let url = fileURL(in: dataRoot)
         guard FileManager.default.fileExists(atPath: url.path) else { return 0 }
         let hasExisting = portableKeys.contains { defaults.object(forKey: $0) != nil }
-        guard !hasExisting else { return 0 }
+        if hasExisting {
+            // Previous releases did not record ownership. Adopt a matching
+            // file before controllers have a chance to change the defaults.
+            if let data = try? Data(contentsOf: url),
+               let saved = try? JSONDecoder().decode(Envelope.self, from: data), saved.version == 1,
+               saved.values == snapshot(from: defaults) {
+                track(data, at: url, in: defaults)
+            }
+            return 0
+        }
         return (try? restore(into: defaults, from: dataRoot)) ?? 0
     }
 }

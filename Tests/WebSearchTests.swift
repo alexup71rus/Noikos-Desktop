@@ -5,6 +5,74 @@ import NoikosSearchKit
 @testable import NoikosDesktop
 
 final class WebSearchTests: XCTestCase {
+    @MainActor func testProjectFolderAndLinkFailureMatchTheRecordedMenu() async throws {
+        let address = "https://github.com/alexup71rus/Noikos"
+        let data = try ChatFixture(webRead: { url in
+            XCTAssertEqual(url.absoluteString, address)
+            throw WebArticle.AddressError.synthetic
+        })
+        defer { data.close() }
+        try await data.withModel()
+        data.hub.webEnabled = true
+        let folder = data.root.appending(path: "DemoProject")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        try "Shared fixture".write(to: folder.appending(path: "README.md"), atomically: true, encoding: .utf8)
+        try await data.hub.documents.add([folder], kind: .folder)
+        let id = try XCTUnwrap(data.hub.documents.sources.first { !$0.isLocal }?.id)
+        let engine = ScriptedEngine([
+            { turns, tools in
+                let prompt = try XCTUnwrap(turns.first?.text)
+                XCTAssertTrue(prompt.contains("Noikos для macOS"))
+                XCTAssertTrue(prompt.contains("на этом Mac"))
+                XCTAssertTrue(prompt.contains(ChatDefaults.current.guidance.linkReader))
+                XCTAssertTrue(prompt.contains(ChatDefaults.current.guidance.sharedProjects))
+                XCTAssertFalse(tools.contains { $0.name == "web_read" })
+                XCTAssertTrue(tools.contains { $0.name == "library_list" })
+                return Reply(text: "", calls: [ToolCall(name: "library_list", arguments: [:])])
+            },
+            { turns, _ in
+                XCTAssertTrue(turns.last?.text.contains("DemoProject") == true)
+                return Reply(text: "", calls: [ToolCall(name: "library_list", arguments: ["path": id])])
+            },
+            { turns, _ in
+                XCTAssertTrue(turns.last?.text.contains("README.md") == true)
+                return Reply(text: "", calls: [ToolCall(name: "library_read", arguments: ["path": id + "/README.md"])])
+            },
+            { turns, _ in
+                XCTAssertTrue(turns.last?.text.contains("Shared fixture") == true)
+                return Reply(text: "Готово.")
+            },
+            { turns, tools in
+                XCTAssertFalse(turns[0].text.contains(ChatDefaults.current.guidance.linkReader))
+                XCTAssertTrue(tools.contains { $0.name == "web_read" })
+                return Reply(text: "", calls: [ToolCall(name: "web_read", arguments: ["url": address])])
+            },
+            { turns, _ in
+                XCTAssertTrue(turns.last?.text.contains("VPN") == true)
+                XCTAssertTrue(turns.last?.text.contains("next_step") == true)
+                return Reply(text: "Сбой чтения.")
+            }
+        ])
+        let chat = data.session(engine)
+        chat.draft = "Проверь проект DemoProject в общей папке."
+        chat.send()
+        try await data.wait { !chat.busy }
+        XCTAssertEqual(chat.items.last?.text, "Готово.")
+        XCTAssertEqual(chat.items.last?.guidanceByStep?.first?.awaitsLink, true)
+        chat.draft = "Изучи \(address)"
+        chat.send()
+        try await data.wait { chat.approval != nil || !chat.busy }
+        XCTAssertNotNil(chat.approval)
+        chat.answer(true)
+        try await data.wait { !chat.busy }
+        let answer = try XCTUnwrap(chat.items.last)
+        XCTAssertEqual(answer.activities.last?.result, WebArticle.AddressError.synthetic.localizedDescription)
+        XCTAssertEqual(answer.activities.last?.failed, true)
+        XCTAssertTrue(answer.toolNamesByStep?.first?.contains("web_read") == true)
+        XCTAssertTrue(answer.sources.isEmpty)
+        XCTAssertEqual(answer.text, "Сбой чтения.")
+    }
+
 #if canImport(NoikosSearchKit)
     @MainActor func testLocalModelSearchReturnsOfflineSourcesWithoutOutboundApproval() async throws {
         let data = try ChatFixture()

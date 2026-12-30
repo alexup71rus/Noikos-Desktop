@@ -142,16 +142,42 @@ struct WebArticle: Sendable {
             }
             defer { freeaddrinfo(head) }
             var current: UnsafeMutablePointer<addrinfo>? = head
+            var destinations = Set<Destination>()
             while let address = current?.pointee {
-                guard let socket = address.ai_addr, isPublic(socket) || usesSyntheticDNSRoute(socket) else {
-                    throw NoikosError("Чтение страниц в локальной сети недоступно.")
-                }
+                guard let socket = address.ai_addr else { throw AddressError.restricted }
+                destinations.insert(destination(socket, verifyTunnel: usesSyntheticDNSRoute))
                 current = address.ai_next
             }
+            try validate(destinations)
         }.value
     }
 
-    // Some macOS tunnels map public names to 198.18.0.0/15. Never open this range on a LAN.
+    enum Destination { case internet, local, synthetic, restricted }
+
+    enum AddressError: LocalizedError {
+        case local, synthetic, restricted, mixed
+
+        var errorDescription: String? {
+            switch self {
+            case .local: "DNS вернул локальный адрес. Чтение по этому адресу заблокировано."
+            case .synthetic: "DNS вернул служебный адрес. Не удалось подтвердить маршрут через VPN. Проверьте настройки VPN и DNS."
+            case .restricted: "DNS вернул непубличный адрес. Загрузка страницы остановлена."
+            case .mixed: "DNS вернул и публичные, и непубличные адреса. Загрузка остановлена. Проверьте настройки DNS или VPN."
+            }
+        }
+    }
+
+    // URLSession may use any of the records. Never discard an unsafe result
+    // just because another address for the same name passed the check.
+    static func validate(_ addresses: Set<Destination>) throws {
+        if addresses == [.internet] { return }
+        if addresses.contains(.internet) { throw AddressError.mixed }
+        if addresses.contains(.local) { throw AddressError.local }
+        if addresses == [.synthetic] { throw AddressError.synthetic }
+        throw AddressError.restricted
+    }
+
+    // Some tunnels map public names to 198.18.0.0/15. Never open this range on a LAN.
     private static func usesSyntheticDNSRoute(_ target: UnsafePointer<sockaddr>) -> Bool {
         guard Int32(target.pointee.sa_family) == AF_INET else { return false }
         func ipv4(_ socket: UnsafePointer<sockaddr>) -> UInt32 {
@@ -175,46 +201,65 @@ struct WebArticle: Sendable {
         guard getifaddrs(&interfaces) == 0, let head = interfaces else { return false }
         defer { freeifaddrs(head) }
         let required = UInt32(IFF_UP | IFF_RUNNING | IFF_POINTOPOINT)
+        var found = false
         var cursor: UnsafeMutablePointer<ifaddrs>? = head
         while let item = cursor?.pointee {
             defer { cursor = item.ifa_next }
             guard let address = item.ifa_addr, Int32(address.pointee.sa_family) == AF_INET,
-                  item.ifa_flags & required == required, ipv4(address) == local else { continue }
-            if String(cString: item.ifa_name).hasPrefix("utun") { return true }
+                  ipv4(address) == local else { continue }
+            // The chosen source must belong exclusively to an active tunnel.
+            guard item.ifa_flags & required == required,
+                  String(cString: item.ifa_name).hasPrefix("utun") else { return false }
+            found = true
         }
-        return false
+        return found
     }
 
     static func syntheticIPv4(_ address: UInt32) -> Bool {
         address & 0xFFFE_0000 == 0xC612_0000
     }
 
-    private static func isPublic(_ address: UnsafePointer<sockaddr>) -> Bool {
+    static func destination(_ address: UnsafePointer<sockaddr>,
+                            verifyTunnel: (UnsafePointer<sockaddr>) -> Bool) -> Destination {
         switch Int32(address.pointee.sa_family) {
         case AF_INET:
-            var raw = address.withMemoryRebound(to: sockaddr_in.self, capacity: 1) { $0.pointee.sin_addr }
-            return withUnsafeBytes(of: &raw) { p in
-                isPublicIPv4(p[0], p[1])
-            }
+            let raw = address.withMemoryRebound(to: sockaddr_in.self, capacity: 1) { $0.pointee.sin_addr }
+            let kind = withUnsafeBytes(of: raw) { destinationIPv4($0[0], $0[1], $0[2]) }
+            return kind == .synthetic && verifyTunnel(address) ? .internet : kind
         case AF_INET6:
-            var raw = address.withMemoryRebound(to: sockaddr_in6.self, capacity: 1) { $0.pointee.sin6_addr }
-            return withUnsafeBytes(of: &raw) { p in
-                if p.prefix(10).allSatisfy({ $0 == 0 }), p[10] == 255, p[11] == 255 {
-                    return isPublicIPv4(p[12], p[13])
+            let raw = address.withMemoryRebound(to: sockaddr_in6.self, capacity: 1) { $0.pointee.sin6_addr }
+            return withUnsafeBytes(of: raw) { p in
+                let mapped = p.prefix(10).allSatisfy { $0 == 0 } && p[10] == 255 && p[11] == 255
+                let nat64 = p.prefix(12).elementsEqual([0, 100, 255, 155, 0, 0, 0, 0, 0, 0, 0, 0])
+                if mapped {
+                    // IPv4-mapped sockets use the IPv4 route. NAT64 uses an actual IPv6
+                    // route, so the embedded IPv4 address cannot authorize a tunnel.
+                    var v4 = sockaddr_in()
+                    v4.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
+                    v4.sin_family = sa_family_t(AF_INET)
+                    v4.sin_port = in_port_t(443).bigEndian
+                    v4.sin_addr.s_addr = p.loadUnaligned(fromByteOffset: 12, as: UInt32.self)
+                    return withUnsafePointer(to: &v4) { ptr in
+                        ptr.withMemoryRebound(to: sockaddr.self, capacity: 1) { destination($0, verifyTunnel: verifyTunnel) }
+                    }
                 }
-                if p.prefix(12).elementsEqual([0, 100, 255, 155, 0, 0, 0, 0, 0, 0, 0, 0]) {
-                    return isPublicIPv4(p[12], p[13])
-                }
-                return p[0] & 0xe0 == 0x20
+                if nat64 { return destinationIPv4(p[12], p[13], p[14]) }
+                if p[0] & 0xfe == 0xfc || (p[0] == 0xfe && p[1] & 0xc0 == 0x80) ||
+                    (p.prefix(15).allSatisfy { $0 == 0 } && p[15] == 1) { return .local }
+                if p.prefix(4).elementsEqual([0x20, 1, 0x0d, 0xb8]) { return .restricted }
+                return p[0] & 0xe0 == 0x20 ? .internet : .restricted
             }
-        default: return false
+        default: return .restricted
         }
     }
 
-    static func isPublicIPv4(_ first: UInt8, _ second: UInt8) -> Bool {
-        first > 0 && first < 224 && first != 10 && first != 127 &&
-        !(first == 100 && (64...127).contains(second)) && !(first == 169 && second == 254) &&
-        !(first == 172 && (16...31).contains(second)) && !(first == 192 && second == 168) &&
-        !(first == 198 && (18...19).contains(second))
+    static func destinationIPv4(_ first: UInt8, _ second: UInt8, _ third: UInt8) -> Destination {
+        if syntheticIPv4(UInt32(first) << 24 | UInt32(second) << 16) { return .synthetic }
+        if first == 10 || first == 127 || (first == 169 && second == 254) ||
+            (first == 172 && (16...31).contains(second)) || (first == 192 && second == 168) { return .local }
+        if first == 0 || first >= 224 || (first == 100 && (64...127).contains(second)) ||
+            (first == 192 && second == 0 && third == 2) || (first == 198 && second == 51 && third == 100) ||
+            (first == 203 && second == 0 && third == 113) { return .restricted }
+        return .internet
     }
 }

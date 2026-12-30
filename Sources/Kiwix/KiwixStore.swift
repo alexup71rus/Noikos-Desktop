@@ -3,7 +3,7 @@ import Foundation
 import Combine
 
 
-struct KiwixArchive: Codable, Identifiable {
+struct KiwixArchive: Codable, Identifiable, Sendable {
     let id: UUID
     let book: KiwixBook?
     let title: String
@@ -40,6 +40,10 @@ final class KiwixStore: NSObject, ObservableObject {
     @Published private(set) var progress: Double?
     @Published private(set) var currentTitle = ""
     @Published var error: String?
+    @Published private(set) var syncingUSB = false
+    @Published private(set) var usbPlan: KiwixUSB.Plan?
+    @Published private(set) var usbMessage: String?
+    @Published private(set) var usbError: String?
     var backgroundCompletion: (() -> Void)?
     var busy: Bool { !status.isEmpty }
     var canPause: Bool { task != nil && transfer?.phase == .running }
@@ -327,6 +331,8 @@ final class KiwixStore: NSObject, ObservableObject {
     }
 
     func setEnabled(_ enabled: Bool, for id: UUID) {
+        guard !syncingUSB else { return }
+        dismissUSBPlan()
         guard let index = archives.firstIndex(where: { $0.id == id }) else { return }
         var updated = archives
         updated[index].enabled = enabled
@@ -337,6 +343,8 @@ final class KiwixStore: NSObject, ObservableObject {
     }
 
     func remove(_ archive: KiwixArchive) {
+        guard !syncingUSB else { return }
+        dismissUSBPlan()
         guard archives.contains(where: { $0.id == archive.id }) else { return }
         do {
             let url = location(archive.id)
@@ -356,6 +364,7 @@ final class KiwixStore: NSObject, ObservableObject {
     func download(_ book: KiwixBook) {
         guard !busy, !archives.contains(where: { $0.book?.id == book.id }) else { return }
         guard archiveIndexReadable else { error = "Файл индекса Kiwix недоступен."; return }
+        dismissUSBPlan()
         let id = UUID()
         error = nil
         job = id
@@ -448,6 +457,7 @@ final class KiwixStore: NSObject, ObservableObject {
     func importArchive(_ source: URL) {
         guard !busy else { return }
         guard archiveIndexReadable else { error = "Файл индекса Kiwix недоступен."; return }
+        dismissUSBPlan()
         guard source.pathExtension.lowercased() == "zim" else { error = "Выберите файл .zim."; return }
         let id = UUID()
         error = nil
@@ -635,6 +645,131 @@ final class KiwixStore: NSObject, ObservableObject {
             throw NoikosError("Список справочников изменился. Повторите поиск.")
         }
         return results
+    }
+}
+
+extension KiwixStore {
+    func dismissUSBPlan() {
+        usbPlan = nil
+        usbMessage = nil
+        usbError = nil
+    }
+
+    func compareUSB(phone: any KiwixUSBTransport = KiwixCable()) {
+        guard !busy else { return }
+        guard archiveIndexReadable else { error = "Файл индекса Kiwix недоступен."; return }
+        runUSB("Сверяю архивы с iPhone…") {
+            let remote = try await phone.manifest()
+            var local = [KiwixUSB.Entry]()
+            var sources = [UUID: KiwixUSB.FileStamp]()
+            for archive in self.archives {
+                self.currentTitle = archive.source
+                self.status = "Проверяю архивы на Mac…"
+                let url = self.location(archive.id)
+                let stamp = try KiwixUSB.FileStamp(url, size: archive.size)
+                let digest = try await KiwixUSB.digest(url, size: archive.size)
+                guard try KiwixUSB.FileStamp(url, size: archive.size) == stamp else {
+                    throw NoikosError("Архив на Mac изменился во время проверки. Повторите сверку.")
+                }
+                sources[archive.id] = stamp
+                local.append(.init(archive: archive, sha256: digest))
+            }
+            try Task.checkCancellation()
+            let plan = try KiwixUSB.Plan(phone: phone, mac: local, remote: remote, sources: sources)
+            if plan.count == 0 {
+                self.usbMessage = "На Mac и iPhone одинаковые архивы."
+            } else {
+                if plan.downloadBytes > 0 { try self.prepare(bytes: plan.downloadBytes) }
+                self.usbPlan = plan
+            }
+        }
+    }
+
+    func confirmUSB() {
+        guard !busy, let plan = usbPlan else { return }
+        runUSB("Проверяю подключение…") {
+            let remote = try await plan.phone.manifest()
+            // Never expand a confirmed plan if the phone changed while the
+            // preview was open. Recheck space and the original source files.
+            let ids = Set(remote.entries.map(\.sha256))
+            guard plan.downloads.allSatisfy({ entry in
+                remote.entries.contains { $0.archive.id == entry.archive.id && $0.sha256 == entry.sha256 }
+            }), plan.uploads.allSatisfy({ !ids.contains($0.sha256) }) else {
+                throw NoikosError("Архивы на iPhone изменились. Повторите сверку.")
+            }
+            var completed = 0
+            for entry in plan.downloads {
+                try Task.checkCancellation()
+                self.currentTitle = entry.archive.source
+                self.status = "На Mac · \(completed + 1) из \(plan.count)"
+                try self.prepare(bytes: entry.archive.size)
+                let id = UUID()
+                let url = self.staging(id)
+                defer { self.removeUnfinishedFile(url) }
+                try await plan.phone.receive(entry, to: url)
+                self.status = "Проверяю копию на Mac…"
+                let info = try await KiwixUSB.verify(url, entry: entry)
+                try Task.checkCancellation()
+                try self.installUSB(entry.archive, info: info, id: id, from: url)
+                completed += 1
+            }
+            var available = remote.availableBytes
+            for entry in plan.uploads {
+                try Task.checkCancellation()
+                guard available >= entry.archive.size else { throw NoikosError("На iPhone недостаточно места.") }
+                self.currentTitle = entry.archive.source
+                self.status = "На iPhone · \(completed + 1) из \(plan.count)"
+                let url = self.location(entry.archive.id)
+                guard try KiwixUSB.FileStamp(url, size: entry.archive.size) == plan.sources[entry.archive.id] else {
+                    throw NoikosError("Архив на Mac изменился. Повторите сверку.")
+                }
+                do {
+                    try await plan.phone.send(entry, from: url)
+                } catch where Task.isCancelled {
+                    // Once the request reached the phone it owns the final verification.
+                    self.usbMessage = "Передача остановлена. iPhone может закончить проверку уже полученного архива. Повторите сверку, чтобы увидеть результат."
+                    return
+                }
+                available -= entry.archive.size
+                completed += 1
+            }
+            self.usbMessage = "Готово. " + plan.summary
+        }
+    }
+
+    private func runUSB(_ title: String, work: @escaping @MainActor () async throws -> Void) {
+        dismissUSBPlan()
+        error = nil
+        job = UUID()
+        syncingUSB = true
+        status = title
+        operation = Task {
+            defer {
+                syncingUSB = false
+                finish()
+            }
+            do { try await work() }
+            catch {
+                if Task.isCancelled { usbMessage = "Синхронизация остановлена. Готовые копии сохранены." }
+                else { usbError = error.localizedDescription }
+            }
+        }
+    }
+
+    // An edition missing on one side is an addition, even if a different
+    // edition of that series was downloaded from the catalog.
+    private func installUSB(_ source: KiwixArchive, info: ZIMInfo, id: UUID, from url: URL) throws {
+        let target = location(id)
+        let archive = KiwixArchive(id: id, book: source.book, title: source.title, size: source.size,
+                                    indexed: info.hasFullText, enabled: source.enabled)
+        let updated = archives + [archive]
+        try FileManager.default.moveItem(at: url, to: target)
+        do { try writeArchiveIndex(updated) }
+        catch {
+            try? FileManager.default.removeItem(at: target)
+            throw error
+        }
+        archives = updated
     }
 }
 

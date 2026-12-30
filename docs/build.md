@@ -10,7 +10,7 @@
 
 ```sh
 git clone https://github.com/alexup71rus/Noikos-Search.git NoikosSearch
-git -C NoikosSearch checkout aafb3b5114fe63c736e556e4d15c2005906b7eeb
+git -C NoikosSearch checkout 9667be9882f8d80eec9f7b8986fe31a604c1477e
 git clone https://github.com/alexup71rus/Noikos-Desktop.git
 cd Noikos-Desktop
 ./build.sh

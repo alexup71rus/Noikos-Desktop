@@ -9,7 +9,7 @@ struct ChatDefaults: Decodable {
         let introduction, nextSentence, promise: String
         let promiseLength: Int
         let forceLookup, selectedSource, offlineOnly, noWeb: String
-        let textOnly, exhausted, authored: String
+        let textOnly, exhausted, authored, sharedProjects, linkReader, savedReader: String
     }
 
     struct Repair: Decodable {

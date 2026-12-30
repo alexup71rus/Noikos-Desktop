@@ -159,6 +159,7 @@ private struct StoragePreferencesSection: View {
     @State private var problem: String?
     @State private var pendingRoot: URL?
     @State private var settingsRestored = false
+    @State private var separateSettings = false
     @State private var storageExpanded = false
     @State private var summary: StorageMaintenance.Summary?
     @State private var scanning = false
@@ -244,6 +245,10 @@ private struct StoragePreferencesSection: View {
                             .disabled(!FileManager.default.fileExists(atPath: PortableSettings.fileURL(in: activeRoot).path))
                         Spacer()
                     }.controlSize(.small)
+                    if separateSettings {
+                        Text("В папке другая копия настроек. При выходе она сохранится без изменений. «Сохранить» заменит её настройками этого Mac, включая факты и роли.")
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
                     if let statusMessage {
                         Text(statusMessage).font(.caption).foregroundStyle(.secondary)
                     }
@@ -252,7 +257,10 @@ private struct StoragePreferencesSection: View {
                 Text("Занятое место и очистка")
             }
             .onChange(of: storageExpanded) { _, expanded in
-                if expanded && summary == nil { refreshUsage() }
+                if expanded {
+                    separateSettings = !PortableSettings.canAutosave(from: .standard, to: activeRoot)
+                    if summary == nil { refreshUsage() }
+                }
             }
         } header: {
             Text("Данные и переносимость")
@@ -349,6 +357,7 @@ private struct StoragePreferencesSection: View {
     private func exportSettings() {
         do {
             let file = try PortableSettings.export(from: .standard, to: activeRoot)
+            separateSettings = false
             statusMessage = "Настройки сохранены в \(file.lastPathComponent)."
         } catch {
             statusMessage = "Не удалось сохранить настройки: \(error.localizedDescription)"
@@ -359,6 +368,7 @@ private struct StoragePreferencesSection: View {
         do {
             let count = try PortableSettings.restore(into: .standard, from: activeRoot)
             settingsRestored = true
+            separateSettings = false
             statusMessage = "Восстановлено параметров: \(count). Перезапустите Noikos."
         } catch {
             statusMessage = "Не удалось восстановить настройки: \(error.localizedDescription)"

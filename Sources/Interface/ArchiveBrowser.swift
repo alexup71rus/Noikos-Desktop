@@ -103,7 +103,8 @@ struct ArchiveBrowser: View {
     }
 
     private func row(_ book: KiwixBook) -> some View {
-        let local = store.archives.first { $0.book?.series == book.series }
+        let local = store.archives.first { $0.book?.id == book.id }
+            ?? store.archives.first { $0.book?.series == book.series }
         return HStack(spacing: 12) {
             VStack(alignment: .leading, spacing: 4) {
                 Text(book.label).fontWeight(.medium).lineLimit(2)

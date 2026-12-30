@@ -30,11 +30,11 @@ enum CoreToolSpecs {
         ["query"], optional: ["section"])
 
     static let files: [ToolSpec] = [
-        .object("library_list", "Список документов или папок.",
+        .object("library_list", "Без path — подключённые файлы и папки, с path из списка — содержимое папки.",
                 optional: ["path", "offset"], typed: ["offset": "integer"]),
-        .object("library_read", "Прочитать документ по path.",
+        .object("library_read", "Прочитать файл по path из списка или поиска. Продолжение с next_offset.",
                 ["path"], optional: ["offset"], typed: ["offset": "integer"]),
-        .object("library_search", "Поиск по имени и тексту документов.",
+        .object("library_search", "Поиск по имени и тексту в подключённых источниках. Продолжение с next_cursor.",
                 ["query"], optional: ["path", "cursor"])
     ]
 

@@ -382,6 +382,16 @@ final class ChatSession: ObservableObject {
         return result
     }
 
+    func saveForTermination() async throws {
+        if let change = historyChange { try await change.value }
+        if let resetTask { await resetTask.value }
+        // Completed turns already queue their own save. Only streaming text
+        // needs an extra checkpoint before we drain and retry failed writes.
+        if busy { await saveForBackground() }
+        guard let store, !historyPaused, !items.isEmpty else { return }
+        try await store.finishWrites(recovering: historySnapshot)
+    }
+
     func saveForBackground() async {
         if let historyChange {
             try? await historyChange.value
@@ -404,9 +414,10 @@ final class ChatSession: ObservableObject {
     func saveChat(changedFrom row: Int, completion: (@Sendable () -> Void)? = nil) {
         guard let store, !historyPaused, resetTask == nil, !items.isEmpty else { completion?(); return }
         store.save(historySnapshot, changedFrom: row) { [weak self] result in
-            if case .failure = result {
+            if case .failure(let failure) = result {
+                let message = (failure as? ChatStore.MirrorFailure)?.errorDescription ?? "Не удалось сохранить историю чата."
                 Task { @MainActor in
-                    if self?.busy == false { self?.error = "Не удалось сохранить историю чата." }
+                    if self?.busy == false { self?.error = message }
                 }
             }
             completion?()

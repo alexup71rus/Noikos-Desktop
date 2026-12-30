@@ -76,6 +76,8 @@ extension ChatSession {
             try Task.checkCancellation()
             let atLimit = round == ToolSpec.maximumRounds || previousCalls.count >= ToolSpec.maximumCallsPerRequest
             var tools = atLimit ? [] : try toolCatalog(plan)
+            plan.awaitsLink = !links.forbidsReading && links.urls.isEmpty && items[index].sources.isEmpty &&
+                searchProvider == hub.webSearchProvider && tools.contains { $0.name == "web_read" }
             if searchProvider != hub.webSearchProvider {
                 tools.removeAll(where: ToolGroup.web.includes)
             } else if links.forbidsReading || (links.urls.isEmpty && items[index].sources.isEmpty) {
@@ -152,6 +154,9 @@ extension ChatSession {
                     result = try await execute(call, remote: request.remote != nil, limit: request.limit,
                                                preceding: messages + toolRound, voice: voice,
                                                allowedReadURLs: Set(items[index].sources.map(\.url)))
+                    if deferTools, plan.awaitsLink, call.name == "web_search", !items[index].sources.isEmpty {
+                        introducedTools = ["web_read"]
+                    }
                     if call.name == SkillLibrary.activationName {
                         plan.renderedInstantSkills.formUnion(active.values.filter(\.instant).map(\.id))
                     } else if let skill = active.values.first(where: { $0.instant && $0.tool?.name == call.name }) {
@@ -182,7 +187,12 @@ extension ChatSession {
                     }
                 } catch {
                     try Task.checkCancellation()
-                    result = Self.json(["error": error.localizedDescription])
+                    var failure = ["error": error.localizedDescription]
+                    if call.name == "web_read" {
+                        failure["tool"] = call.name
+                        failure["next_step"] = "Сообщи причину сбоя этой попытки. Если нужен текст страницы, предложи прислать его или приложить файл."
+                    }
+                    result = Self.json(failure)
                 }
                 let outcome = Turn(role: "tool", text: result, callID: call.id, introducedTools: introducedTools)
                 toolRound.append(outcome)

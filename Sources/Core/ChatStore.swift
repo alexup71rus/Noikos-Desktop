@@ -97,10 +97,22 @@ final class ChatStore: @unchecked Sendable {
     // Access only on queue.
     private var manifest: Manifest?
     private var firstUncommittedRow: Int?
+    private var pendingMirror: Data?
+
+    struct MirrorFailure: LocalizedError {
+        var errorDescription: String? { "Чат сохранён, но не удалось обновить резервную копию." }
+    }
+
+    private func updateMirror(_ data: Data) -> Bool {
+        let saved = (try? data.write(to: backupURL, options: .atomic)) != nil
+        pendingMirror = saved ? nil : data
+        return saved
+    }
     private var loadFailed = false
     // Keep references to unreadable rows while their neighbours are edited. The
     // original files may become readable again and must not be overwritten.
     private var damagedRows: [UUID: UUID] = [:]
+    private var recoveredRowID: UUID?
 
     init(directory: URL = DesktopPaths.root.appending(path: "ChatHistory", directoryHint: .isDirectory)) {
         self.directory = directory
@@ -190,6 +202,24 @@ final class ChatStore: @unchecked Sendable {
         var photos = Set<UUID>()
         var missingPhoto = false
         var damaged: [UUID: UUID] = [:]
+        var recoveredAnswer = false
+        // Only a different checkpoint of this exact in-flight turn can supply
+        // text. Never replay older tool calls, approvals, or hidden reasoning.
+        func checkpoint(_ position: Int, expected: UUID?) -> ChatItem? {
+            guard let latest, latest.generating, position == latest.rows.count - 1,
+                  let expected, let prior = try? decodeIndex(backup), prior.generating,
+                  prior.messageIDs == latest.messageIDs, prior.currentScope == latest.currentScope,
+                  prior.contextStart == latest.contextStart,
+                  prior.rows.dropLast() == latest.rows.dropLast(), prior.rows[position] != latest.rows[position],
+                  let data = try? read(rowURL(prior.rows[position])),
+                  let row = try? decoder.decode(Row.self, from: data),
+                  row.item.id == expected, !row.item.user, row.item.unavailable != true,
+                  row.item.removed != true, !row.item.isLegacyScreenEvent,
+                  !row.item.text.isEmpty, seen.insert(expected).inserted else { return nil }
+            recoveredAnswer = true
+            return ChatItem(id: expected, user: false, text: row.item.text, unavailable: true,
+                            createdAt: row.item.createdAt)
+        }
         func readItem(at position: Int) throws -> ChatItem {
             let id = index.rows[position]
             let user = position.isMultiple(of: 2)
@@ -197,6 +227,7 @@ final class ChatStore: @unchecked Sendable {
             guard let data = try read(rowURL(id)), var row = try? decoder.decode(Row.self, from: data),
                   row.item.user == user, expected == nil || row.item.id == expected,
                   seen.insert(row.item.id).inserted else {
+                if let answer = checkpoint(position, expected: expected) { return answer }
                 // Leaving the slot in place prevents pairing unrelated questions and replies.
                 let message = expected ?? UUID()
                 damaged[message] = id
@@ -228,16 +259,20 @@ final class ChatStore: @unchecked Sendable {
         guard damaged.count < items.count else { throw NoikosError("Не удалось прочитать сообщения чата.") }
         manifest = index
         damagedRows = damaged
+        recoveredRowID = recoveredAnswer ? index.rows.last : nil
         var result = ChatSnapshot(items: items, contextStart: index.contextStart, currentScope: index.currentScope,
                                   memory: index.memory, usage: index.usage, generating: index.generating)
         var notices: [String] = []
+        if recoveredAnswer || items.contains(where: { !$0.user && $0.unavailable == true && !$0.text.isEmpty }) {
+            notices.append("Начало прерванного ответа восстановлено из копии. Проверьте последние действия перед повтором.")
+        }
         if validated == nil {
             notices.append("Сообщения восстановлены. Модель начнёт с нового контекста.")
         } else if latest == nil {
             notices.append("Чат восстановлен из резервной копии. Проверьте последние действия перед повтором.")
         }
-        if !damaged.isEmpty {
-            notices.append("Часть сообщений недоступна.")
+        if !damaged.isEmpty { notices.append("Часть сообщений недоступна.") }
+        if !damaged.isEmpty || recoveredAnswer {
             result.memory = ContextMemory(start: index.contextStart)
             result.usage = 0
         }
@@ -253,7 +288,7 @@ final class ChatStore: @unchecked Sendable {
                 try data.write(to: indexURL, options: .atomic)
                 if backup != data { try data.write(to: backupURL, options: .atomic) }
             } catch { notices.append("Не удалось сохранить восстановленный индекс.") }
-        } else if let primary, backup != primary {
+        } else if !recoveredAnswer, let primary, backup != primary {
             do { try primary.write(to: backupURL, options: .atomic) }
             catch { notices.append("Не удалось сохранить резервный индекс.") }
         }
@@ -295,7 +330,7 @@ final class ChatStore: @unchecked Sendable {
                     let first = min(pair.lowerBound, self.firstUncommittedRow ?? pair.lowerBound,
                                     self.manifest?.rows.count ?? 0)
                     let mirrored = try self.write(snapshot, from: first, keepingLast: tail, editing: true)
-                    self.firstUncommittedRow = mirrored ? nil : snapshot.items.count
+                    self.firstUncommittedRow = nil
                     // Only remove files belonging to the deleted message. A
                     // different unreadable row may still own other attachments.
                     if !removedAttachments.isEmpty {
@@ -318,8 +353,9 @@ final class ChatStore: @unchecked Sendable {
         guard (0...snapshot.items.count).contains(row) else { throw NoikosError("Нарушена последовательность сообщений.") }
         let first = min(row, firstUncommittedRow ?? row, manifest?.rows.count ?? 0)
         firstUncommittedRow = first
-        guard try write(snapshot, from: first) else { throw NoikosError("Не удалось сохранить резервный индекс.") }
+        let mirrored = try write(snapshot, from: first)
         firstUncommittedRow = nil
+        if !mirrored { throw MirrorFailure() }
     }
 
     // Drain queued writes before a move or deletion. A recovered interrupted answer
@@ -328,8 +364,15 @@ final class ChatStore: @unchecked Sendable {
         try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
             queue.async {
                 continuation.resume(with: Result {
-                    guard let row = self.firstUncommittedRow, let snapshot else { return }
-                    try self.commit(snapshot, changedFrom: row)
+                    guard let snapshot else { return }
+                    // A failed primary still blocks navigation. Once committed, retry
+                    // only the mirror, without rewriting rows or trapping the user.
+                    if let row = self.firstUncommittedRow {
+                        do { try self.commit(snapshot, changedFrom: row) }
+                        catch is MirrorFailure { return }
+                    } else if let data = self.pendingMirror {
+                        _ = self.updateMirror(data)
+                    }
                 })
             }
         }
@@ -344,7 +387,9 @@ final class ChatStore: @unchecked Sendable {
                     // Clearing a new chat needs no disk write.
                 }
                 self.manifest = nil
+                self.pendingMirror = nil
                 self.damagedRows.removeAll()
+                self.recoveredRowID = nil
                 self.firstUncommittedRow = nil
                 self.loadFailed = false
             }
@@ -425,9 +470,17 @@ final class ChatStore: @unchecked Sendable {
         let encoder = PropertyListEncoder()
         encoder.outputFormat = .binary
         let options: Data.WritingOptions = [.atomic]
+        // Preserve the damaged revision before replacing it with an older
+        // text-only checkpoint. Normal orphan pruning never scans Recovery.
+        if let id = recoveredRowID, let original = try read(rowURL(id)) {
+            let folder = directory.appending(path: "Recovery", directoryHint: .isDirectory)
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            try original.write(to: folder.appending(path: id.uuidString + ".plist"), options: .atomic)
+        }
         let oldRows = manifest?.rows ?? []
         var rows = Array(oldRows.prefix(changedRow))
         var staged: [UUID] = []
+        var retiredMirror: URL?
         let data: Data
         do {
             for var item in snapshot.items.dropLast(tail).dropFirst(changedRow) {
@@ -467,17 +520,24 @@ final class ChatStore: @unchecked Sendable {
                 guard try decodeIndex(read(indexURL)) != nil else {
                     throw NoikosError("Не удалось проверить сохранённую историю чата.")
                 }
-                try FileManager.default.removeItem(at: backupURL)
+                let rollback = directory.appending(path: ".Index.backup-\(UUID()).plist")
+                try FileManager.default.moveItem(at: backupURL, to: rollback)
+                retiredMirror = rollback
             }
             try data.write(to: indexURL, options: options)
             manifest = index
+            recoveredRowID = nil
         } catch {
+            // The edit never committed. Put the previous mirror back, including
+            // any interrupted checkpoint that is only reachable through it.
+            if let retiredMirror { try? FileManager.default.moveItem(at: retiredMirror, to: backupURL) }
             for id in staged { try? FileManager.default.removeItem(at: rowURL(id)) }
             throw error
         }
+        if let retiredMirror { try? FileManager.default.removeItem(at: retiredMirror) }
         // A regular checkpoint can still have an older readable mirror. Keep its
         // rows until both copies point to the same committed revision.
-        let mirrored = (try? data.write(to: backupURL, options: options)) != nil
+        let mirrored = updateMirror(data)
         guard mirrored || editing else { return false }
         let retained = Set(rows)
         for id in oldRows.dropLast(tail).dropFirst(changedRow) where !retained.contains(id) {

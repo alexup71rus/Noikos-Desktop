@@ -38,10 +38,11 @@ extension ChatSession {
         let spoken = mode == .voice
         let enabled = capabilities.supportsTools(for: model.family) && toolsEnabled
         let voice = spoken ? VoiceSources.load(from: defaults) : nil
-        let plan = ChatToolPlan(pinnedSkill: nil, pinnedGroup: nil, allowTools: enabled, voice: voice)
+        var plan = ChatToolPlan(pinnedSkill: nil, pinnedGroup: nil, allowTools: enabled, voice: voice)
         var tools = try toolCatalog(plan)
         // Direct links, pinned skills and tool results are only known at send time.
         // The native prefix check will reject a different tool menu.
+        plan.awaitsLink = tools.contains { $0.name == "web_read" }
         tools.removeAll { $0.name == "web_read" }
         let offersLook = spoken && screen?.offersInspection(in: self) == true
         if enabled && offersLook { tools.append(ScreenRequestControl.look) }

@@ -33,7 +33,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: alexup71rus/Noikos-Search
-          ref: aafb3b5114fe63c736e556e4d15c2005906b7eeb
+          ref: 9667be9882f8d80eec9f7b8986fe31a604c1477e
           path: .deps/NoikosSearch
           persist-credentials: false
 

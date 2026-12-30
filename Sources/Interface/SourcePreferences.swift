@@ -88,6 +88,37 @@ struct KnowledgePreferences: View {
             } footer: {
                 Text("Добавьте энциклопедию или другой архив ZIM, чтобы искать информацию без интернета. При импорте Noikos создаст свою копию.")
             }
+            Section {
+                if store.syncingUSB {
+                    HStack {
+                        ProgressView().controlSize(.small)
+                        VStack(alignment: .leading) {
+                            Text(store.status)
+                            if !store.currentTitle.isEmpty {
+                                Text(store.currentTitle).font(.caption).foregroundStyle(.secondary)
+                            }
+                        }
+                        Spacer()
+                        Button("Остановить") { store.cancel() }.disabled(!store.canCancel)
+                    }
+                } else if let plan = store.usbPlan {
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text(plan.summary).monospacedDigit()
+                        HStack {
+                            Button("Скопировать") { store.confirmUSB() }.buttonStyle(.borderedProminent)
+                            Button("Отмена") { store.dismissUSBPlan() }
+                        }
+                    }
+                } else {
+                    Button("Синхронизировать с iPhone", systemImage: "cable.connector") { store.compareUSB() }
+                        .accessibilityIdentifier("KiwixUSBSync")
+                        .disabled(store.busy)
+                    if let message = store.usbMessage { Text(message).foregroundStyle(.secondary) }
+                    if let error = store.usbError { Text(error).foregroundStyle(Color.errorText) }
+                }
+            } footer: {
+                Text("Подключите iPhone кабелем и оставьте Noikos открытым. После сверки можно скопировать недостающие архивы в обе стороны. Нужен Xcode на Mac.")
+            }
             Section("Архивы на Mac") {
                 ForEach(store.archives) { archive in
                     HStack {
@@ -100,9 +131,9 @@ struct KnowledgePreferences: View {
                         }.toggleStyle(.checkbox)
                         Spacer()
                         RemoveButton("Удалить архив") { deleting = archive }
-                    }
+                    }.disabled(store.syncingUSB)
                 }
-                if store.busy {
+                if store.busy && !store.syncingUSB {
                     VStack(alignment: .leading, spacing: 6) {
                         Text(store.currentTitle)
                         HStack {

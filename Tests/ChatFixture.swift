@@ -12,6 +12,7 @@ final class ChatFixture {
 
     init(weights: [URL] = [], bundle: URL? = nil, mcp: MCPManager? = nil, kiwixArchives: [KiwixArchive] = [],
          weather: @escaping NativeSkillTools.Operation = { _ in throw NoikosError("No external HTTP during tests") },
+         webRead: @escaping ToolHub.WebRead = { _ in throw NoikosError("No external HTTP during tests") },
          webSearch: @escaping ToolHub.WebSearch = { _, _, _ in throw NoikosError("No external HTTP during tests") }) throws {
         root = FileManager.default.temporaryDirectory.appending(path: identity, directoryHint: .isDirectory)
         defaults = try XCTUnwrap(UserDefaults(suiteName: identity))
@@ -34,7 +35,7 @@ final class ChatFixture {
         hub = ToolHub(defaults: defaults, kiwix: kiwix, mcp: mcp, documentDirectory: root.appending(path: "Library"),
                       searchDatabase: root.appending(path: "Search/index.sqlite3"), hasSecret: { _ in false },
                       webSearch: webSearch,
-                      webRead: { _ in throw NoikosError("No external HTTP during tests") },
+                      webRead: webRead,
                       nativeSkills: NativeSkillTools(defaults: defaults, weather: weather))
         models = ModelCatalog(defaults: defaults, directory: directory)
     }

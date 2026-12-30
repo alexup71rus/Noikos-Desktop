@@ -60,30 +60,33 @@ struct ToolsPreferences: View {
                 Toggle("Серверы MCP", isOn: $hub.mcpEnabled)
             }.disabled(!chat.toolsEnabled)
             Section {
-                Toggle("Искать и читать ссылки", isOn: $hub.webEnabled)
-                if hub.webEnabled {
-                    Picker("Поиск", selection: $hub.webSearchProvider) {
-                        ForEach(hub.searchProviders, id: \.self) { provider in
-                            Text(provider.rawValue).tag(provider)
+                Group {
+                    Toggle("Искать и читать ссылки", isOn: $hub.webEnabled)
+                    if hub.webEnabled {
+                        Picker("Поиск", selection: $hub.webSearchProvider) {
+                            ForEach(hub.searchProviders, id: \.self) { provider in
+                                Text(provider.rawValue).tag(provider)
+                            }
+                        }
+#if !canImport(NoikosSearchKit)
+                        if hub.webSearchProvider == .noikos {
+                            Text("В этой сборке нет Noikos Search. Выберите другую поисковую систему.").foregroundStyle(.secondary)
+                        }
+#endif
+                        if hub.webSearchProvider == .duckDuckGo || hub.webSearchProvider == .langSearch {
+                            Toggle("Предпочитать русскоязычные сайты", isOn: $hub.preferRussianSearchDomains)
+                        }
+                        if hub.webSearchProvider == .langSearch {
+                            SearchKeyEditor(provider: .langSearch, hub: hub, draft: $langSearchKey, save: hub.setLangSearchKey)
+                        }
+                        if hub.webSearchProvider == .brave {
+                            SearchKeyEditor(provider: .brave, hub: hub, draft: $braveKey, save: hub.setBraveKey)
                         }
                     }
-                    if hub.webSearchProvider == .noikos {
+                }.disabled(!chat.toolsEnabled)
 #if canImport(NoikosSearchKit)
-                        NoikosSearchButton(database: hub.searchDatabase)
-#else
-                        Text("В этой сборке нет Noikos Search. Выберите другую поисковую систему.").foregroundStyle(.secondary)
+                NoikosSearchButton(database: hub.searchDatabase)
 #endif
-                    }
-                    if hub.webSearchProvider == .duckDuckGo || hub.webSearchProvider == .langSearch {
-                        Toggle("Предпочитать русскоязычные сайты", isOn: $hub.preferRussianSearchDomains)
-                    }
-                    if hub.webSearchProvider == .langSearch {
-                        SearchKeyEditor(provider: .langSearch, hub: hub, draft: $langSearchKey, save: hub.setLangSearchKey)
-                    }
-                    if hub.webSearchProvider == .brave {
-                        SearchKeyEditor(provider: .brave, hub: hub, draft: $braveKey, save: hub.setBraveKey)
-                    }
-                }
             } header: {
                 Text("Интернет")
             } footer: {
@@ -94,7 +97,7 @@ struct ToolsPreferences: View {
                 } else {
                     Text("DuckDuckGo и Википедия работают без ключа. Ключи LangSearch и Brave Search хранятся в Связке ключей macOS.")
                 }
-            }.disabled(!chat.toolsEnabled)
+            }
         }.formStyle(.grouped)
     }
 }

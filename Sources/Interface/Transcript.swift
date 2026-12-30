@@ -1,5 +1,21 @@
 import SwiftUI
 
+private struct AnswerStart: Hashable {
+    let id: UUID
+}
+
+private struct AnswerLayout: Equatable {
+    let id: UUID
+    let bytes: Int
+    let height: CGFloat
+    let finished: Bool
+}
+
+private struct NewAnswer {
+    let id: UUID
+    var firstBytes: Int?
+}
+
 struct Transcript: View {
     @EnvironmentObject private var app: ApplicationController
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -11,9 +27,11 @@ struct Transcript: View {
     @State private var editing: ChatItem?
     @State private var deleting: ChatItem?
     @State private var follow = true
-    @State private var position = ScrollPosition(edge: .bottom)
     @State private var nearEnd = true
     @State private var scrolling = false
+    @State private var viewportHeight: CGFloat = 0
+    @State private var newAnswer: NewAnswer?
+    @State private var latestAnswerLayout: AnswerLayout?
     @Namespace private var end
 
     var body: some View {
@@ -54,16 +72,26 @@ struct Transcript: View {
         }
     }
 
-    private func row(_ item: ChatItem) -> some View {
+    private func row(_ item: ChatItem, scrollToAnswer: @escaping (UUID) -> Void,
+                     scrollToEnd: @escaping () -> Void) -> some View {
         let arriving = !reduceMotion && incomingMessages.contains(item.id)
         let pop = Animation.spring(duration: 0.46, bounce: 0.32).delay(item.user ? 0 : 0.09)
-        return MessageRow(item: item, responding: chat.busy && chat.approval == nil && chat.items.last?.id == item.id,
-                   awaitingApproval: chat.approval != nil && chat.items.last?.id == item.id, quick: quick,
-                   locked: workspace.blocked || talking,
+        let last = chat.items.last?.id == item.id
+        let writing = last && chat.busy
+        return MessageRow(item: item, responding: writing && chat.approval == nil,
+                   awaitingApproval: last && chat.approval != nil, quick: quick,
+                   locked: workspace.blocked || talking, finished: !writing,
+                   answerLayout: { layout in
+                       guard newAnswer?.id == layout.id || incomingMessages.contains(layout.id) else { return }
+                       latestAnswerLayout = layout
+                       settleNewAnswer(scrollToAnswer: scrollToAnswer, scrollToEnd: scrollToEnd)
+                   },
                    edit: { editing = item }, delete: { deleting = item })
             .opacity(arriving ? 0 : 1)
-            .scaleEffect(arriving ? 0.78 : 1, anchor: item.user ? .bottomTrailing : .bottomLeading)
-            .offset(y: arriving ? 38 : 0)
+            // Scaling an assistant row from its bottom moves the start of a long response
+            // hundreds of points while it appears.
+            .scaleEffect(arriving ? 0.78 : 1, anchor: item.user ? .bottomTrailing : .topLeading)
+            .offset(y: arriving && item.user ? 38 : 0)
             .animation(reduceMotion ? nil : pop, value: arriving)
             .frame(maxWidth: 706, alignment: item.user ? .trailing : .leading)
             .frame(maxWidth: .infinity)
@@ -74,19 +102,30 @@ struct Transcript: View {
 
     private var quickHistory: some View {
         ScrollViewReader { reader in
+            let scrollToEnd = { reader.scrollTo(end, anchor: .bottom) }
+            let scrollToAnswer: (UUID) -> Void = { reader.scrollTo(AnswerStart(id: $0), anchor: .top) }
+            let items = chat.messages
+            let spacing: CGFloat = 13
+            let lazy = CGFloat(items.count - 1) * spacing >= ApplicationController.maximumTranscriptHeight
+            let rows = ForEach(Array(items.enumerated()), id: \.element.id) { index, item in
+                VStack(spacing: spacing) {
+                    if index == 0 || item.createdAt.timeIntervalSince(items[index - 1].createdAt) > 1800 {
+                        Text(verbatim: item.createdAt.formatted(.dateTime.day().month().hour().minute()
+                            .locale(Locale(identifier: "ru_RU"))))
+                            .font(.caption.weight(.medium)).foregroundStyle(.secondary)
+                            .frame(maxWidth: .infinity)
+                    }
+                    row(item, scrollToAnswer: scrollToAnswer, scrollToEnd: scrollToEnd)
+                }
+            }
             let history = ScrollView {
-                // Panel height must come from measured rows, never a lazy estimate
-                // that changes when a long reply or a tool trace enters the viewport.
-                VStack(alignment: .leading, spacing: 13) {
-                    let items = chat.messages
-                    ForEach(Array(items.enumerated()), id: \.element.id) { index, item in
-                        if index == 0 || item.createdAt.timeIntervalSince(items[index - 1].createdAt) > 1800 {
-                            Text(verbatim: item.createdAt.formatted(.dateTime.day().month().hour().minute()
-                                .locale(Locale(identifier: "ru_RU"))))
-                                .font(.caption.weight(.medium)).foregroundStyle(.secondary)
-                                .frame(maxWidth: .infinity)
-                        }
-                        row(item)
+                // Measure short conversations exactly. Once spacing alone fills the
+                // panel, offscreen rows cannot affect its size.
+                Group {
+                    if lazy {
+                        LazyVStack(alignment: .leading, spacing: spacing) { rows }
+                    } else {
+                        VStack(alignment: .leading, spacing: spacing) { rows }
                     }
                 }
                 .padding(.horizontal, 2)
@@ -98,7 +137,7 @@ struct Transcript: View {
             }
             .defaultScrollAnchor(.bottom, for: .initialOffset)
             .defaultScrollAnchor(.top, for: .alignment)
-            trackHistory(history) { reader.scrollTo(end, anchor: .bottom) }
+            trackHistory(history, last: items.last, scrollToAnswer: scrollToAnswer, scrollToEnd: scrollToEnd)
                 .mask {
                     VStack(spacing: 0) {
                         LinearGradient(colors: [.clear, .black], startPoint: .top, endPoint: .bottom).frame(height: 8)
@@ -107,31 +146,31 @@ struct Transcript: View {
                     }
                 }
                 .overlay(alignment: .bottom) {
-                    jumpButton { reader.scrollTo(end, anchor: .bottom) }
+                    jumpButton(scrollToEnd)
                 }
         }
     }
 
     private var mainHistory: some View {
-        let history = ScrollView {
-            LazyVStack(alignment: .leading, spacing: 23) {
-                ForEach(chat.messages) { row($0) }
+        ScrollViewReader { reader in
+            let scrollToEnd = { reader.scrollTo(end, anchor: .bottom) }
+            let scrollToAnswer: (UUID) -> Void = { reader.scrollTo(AnswerStart(id: $0), anchor: .top) }
+            let items = chat.messages
+            let history = ScrollView {
+                LazyVStack(alignment: .leading, spacing: 23) {
+                    ForEach(items) { row($0, scrollToAnswer: scrollToAnswer, scrollToEnd: scrollToEnd) }
+                }
+                .padding(.horizontal, 28)
+                .padding(.vertical, 18)
+                .id(end)
             }
-            .padding(.horizontal, 28)
-            .padding(.vertical, 18)
+            .defaultScrollAnchor(.bottom, for: .initialOffset)
+            .defaultScrollAnchor(.top, for: .alignment)
+            trackHistory(history, last: items.last, scrollToAnswer: scrollToAnswer, scrollToEnd: scrollToEnd)
+                .overlay(alignment: .bottom) {
+                    jumpButton(scrollToEnd)
+                }
         }
-        .scrollPosition($position)
-        .defaultScrollAnchor(.bottom, for: .initialOffset)
-        .defaultScrollAnchor(.top, for: .alignment)
-        return trackHistory(history) { position.scrollTo(edge: .bottom) }
-            .overlay(alignment: .bottom) {
-                jumpButton { position.scrollTo(edge: .bottom) }
-            }
-    }
-
-    private struct HistoryTail: Equatable {
-        let last: UUID?
-        let lastUser: UUID?
     }
 
     private struct HistoryGeometry: Equatable {
@@ -139,17 +178,27 @@ struct Transcript: View {
         let visible: CGRect
     }
 
-    private func trackHistory<History: View>(_ history: History, scroll: @escaping () -> Void) -> some View {
-        let tail = HistoryTail(last: chat.items.last(where: { $0.removed != true })?.id,
-                               lastUser: chat.items.last(where: { $0.user && $0.removed != true })?.id)
+    private func trackHistory<History: View>(_ history: History, last: ChatItem?,
+                                             scrollToAnswer: @escaping (UUID) -> Void,
+                                             scrollToEnd: @escaping () -> Void) -> some View {
+        let arriving = incomingMessages
         return history
-            .onScrollPhaseChange { _, phase in
+            .onAppear {
+                if let last, !last.user, chat.busy || arriving.contains(last.id) {
+                    newAnswer = NewAnswer(id: last.id)
+                    settleNewAnswer(scrollToAnswer: scrollToAnswer, scrollToEnd: scrollToEnd)
+                }
+            }
+            .onScrollPhaseChange { _, phase, context in
                 switch phase {
                 case .tracking, .interacting, .decelerating:
                     scrolling = true
                     follow = false
+                    newAnswer = nil
                 case .idle where scrolling:
                     scrolling = false
+                    nearEnd = isNearEnd(contentHeight: context.geometry.contentSize.height,
+                                        visible: context.geometry.visibleRect)
                     follow = nearEnd
                 default:
                     break
@@ -158,27 +207,71 @@ struct Transcript: View {
             .onScrollGeometryChange(for: HistoryGeometry.self) { geometry in
                 HistoryGeometry(contentHeight: geometry.contentSize.height, visible: geometry.visibleRect)
             } action: { old, current in
-                nearEnd = current.contentHeight - current.visible.maxY <= (quick ? 1 : 24)
+                viewportHeight = current.visible.height
+                nearEnd = isNearEnd(contentHeight: current.contentHeight, visible: current.visible)
+                settleNewAnswer(scrollToAnswer: scrollToAnswer, scrollToEnd: scrollToEnd)
                 let resized = old.contentHeight != current.contentHeight || old.visible.size != current.visible.size
                 guard !scrolling else { return }
                 if resized {
-                    if follow && !nearEnd { scroll() }
+                    let waitingForLayout = newAnswer?.id == last?.id && last?.text.isEmpty == false &&
+                        (latestAnswerLayout?.id != newAnswer?.id || (latestAnswerLayout?.height ?? 0) > viewportHeight)
+                    if follow && !nearEnd && !waitingForLayout { scrollToEnd() }
+                } else if old.visible.maxY > old.contentHeight + 1 && follow {
+                    // AppKit clamps the offset after a resize or a lazy height correction.
+                    // This is not a wheel gesture, and the last row may still need layout.
+                    if !nearEnd { scrollToEnd() }
                 } else if current.visible.minY < old.visible.minY && !nearEnd {
                     // A plain mouse wheel can move the offset without a tracking phase.
                     follow = false
+                    newAnswer = nil
                 } else if nearEnd {
                     follow = true
                 }
             }
-            .onChange(of: tail) { previous, current in
-                if previous.lastUser != current.lastUser && chat.busy { follow = true }
-                if follow && !scrolling { scroll() }
+            .onReceive(chat.messageSent) { turn in
+                // A reply can finish before SwiftUI renders the new pair.
+                if !scrolling { follow = true }
+                newAnswer = NewAnswer(id: turn.answer)
             }
+            .onChange(of: last?.id) { _, _ in
+                if follow && !scrolling { scrollToEnd() }
+            }
+    }
+
+    private func settleNewAnswer(scrollToAnswer: (UUID) -> Void, scrollToEnd: () -> Void) {
+        guard let layout = latestAnswerLayout, var answer = newAnswer, answer.id == layout.id, viewportHeight > 0 else { return }
+        if let firstBytes = answer.firstBytes, firstBytes != layout.bytes {
+            // Text already arrived in several updates. Keep the usual streaming behavior.
+            newAnswer = nil
+            if follow && !scrolling { scrollToEnd() }
+            return
+        }
+        if answer.firstBytes == nil {
+            answer.firstBytes = layout.bytes
+            newAnswer = answer
+        }
+        guard layout.finished else { return }
+        newAnswer = nil
+        guard follow && !scrolling else { return }
+        if layout.height > viewportHeight {
+            follow = false
+            scrollToAnswer(layout.id)
+        } else {
+            scrollToEnd()
+        }
+    }
+
+    private func isNearEnd(contentHeight: CGFloat, visible: CGRect) -> Bool {
+        contentHeight - visible.maxY <= (quick ? 1 : 24)
     }
 
     @ViewBuilder private func jumpButton(_ scroll: @escaping () -> Void) -> some View {
         if !nearEnd && !follow {
-            Button { follow = true; scroll() } label: {
+            Button {
+                newAnswer = nil
+                follow = true
+                scroll()
+            } label: {
                 Image(systemName: "arrow.down").frame(width: 29, height: 29)
             }
             .buttonStyle(.plain)
@@ -200,13 +293,15 @@ private struct MessageRow: View {
     let awaitingApproval: Bool
     let quick: Bool
     let locked: Bool
+    let finished: Bool
+    let answerLayout: (AnswerLayout) -> Void
     let edit: () -> Void
     let delete: () -> Void
     @State private var copied = false
 
     var body: some View {
         VStack(alignment: item.user ? .trailing : .leading, spacing: 9) {
-            if item.unavailable == true {
+            if item.unavailable == true && (item.user || item.text.isEmpty) {
                 HStack {
                     Label(item.user ? "Сообщение недоступно" : "Ответ недоступен", systemImage: "exclamationmark.triangle")
                         .font(.callout).foregroundStyle(.secondary)
@@ -272,6 +367,15 @@ private struct MessageRow: View {
                     .padding(.horizontal, quick ? 13 : 0)
                     .padding(.vertical, quick ? 10 : 0)
                     .background(.primary.opacity(quick ? 0.12 : 0), in: RoundedRectangle(cornerRadius: 19, style: .continuous))
+                    .background(alignment: .top) {
+                        Color.clear.frame(height: 1).id(AnswerStart(id: item.id))
+                            .allowsHitTesting(false).accessibilityHidden(true)
+                    }
+                    .onGeometryChange(for: AnswerLayout.self) { geometry in
+                        AnswerLayout(id: item.id, bytes: item.text.utf8.count, height: geometry.size.height, finished: finished)
+                    } action: { layout in
+                        answerLayout(layout)
+                    }
                     .overlay { textMenu }
                     .padding(.trailing, quick ? 12 : 0)
                 }

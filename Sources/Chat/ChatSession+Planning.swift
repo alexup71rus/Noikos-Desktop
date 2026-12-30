@@ -9,6 +9,7 @@ struct ChatToolPlan {
     let voice: VoiceSources?
     var renderedInstantSkills = Set<String>()
     var webUnavailable = false
+    var awaitsLink = false
     var unavailableMCP: String?
 }
 
@@ -59,7 +60,7 @@ extension ChatSession {
             let scoped = active.values.filter {
                 !$0.instructions.isEmpty && !$0.scopesInstructionsToRenderer && $0.id != previousRenderer && !plan.renderedInstantSkills.contains($0.id)
             }.sorted { $0.id < $1.id }
-            instructions = [ChatGuidance.base, role] + scoped.map(\.instructions)
+            instructions = [ChatGuidance.base, runtime, role] + scoped.map(\.instructions)
             if !scoped.isEmpty { generation.systemSkills = skills.bundledIDs(in: scoped.map(\.id)) }
         }
         if plan.voice != nil && active.isEmpty {
@@ -77,7 +78,8 @@ extension ChatSession {
             }
         }
         let guidance = ChatGuidance(group: plan.pinnedGroup ?? active.values.first(where: \.isAuthored)?.source,
-                                    automaticSearch: plan.pinnedSkill == nil, hasSkill: !active.isEmpty, atLimit: atLimit)
+                                    automaticSearch: plan.pinnedSkill == nil, hasSkill: !active.isEmpty, atLimit: atLimit,
+                                    awaitsLink: plan.awaitsLink ? true : nil)
         let system = usesJoyCaption ? instructions.joined(separator: "\n")
             : guidance.instruction(tools: tools, prefix: instructions, search: hub.webSearchProvider)
         return (system, guidance, generation)

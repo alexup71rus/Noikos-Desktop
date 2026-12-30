@@ -220,6 +220,84 @@ final class SessionTests: XCTestCase {
         XCTAssertTrue(data.workspace(engine).conversations.isEmpty)
     }
 
+    @MainActor func testCanSwitchWhenOnlyBackupIndexCannotBeWritten() async throws {
+        let data = try ChatFixture()
+        defer { data.close() }
+        try await data.withModel()
+        let engine = ScriptedEngine([{ _, _ in Reply(text: "First reply") },
+                                     { _, _ in Reply(text: "Latest reply") }])
+        let app = data.workspace(engine)
+        app.chat.toolsEnabled = false
+        let first = app.tab.id
+        let folder = data.root.appending(path: "conversations/\(first)")
+        let backup = folder.appending(path: "Index.backup.plist")
+        app.chat.draft = "First question"
+        app.submit()
+        try await data.wait { !app.chat.busy }
+        await app.chat.saveForBackground()
+        try FileManager.default.removeItem(at: backup)
+        try FileManager.default.createDirectory(at: backup, withIntermediateDirectories: false)
+
+        app.chat.draft = "Latest question"
+        app.submit()
+        try await data.wait { !app.chat.busy }
+        await app.chat.saveForBackground()
+        let expected = ["First question", "First reply", "Latest question", "Latest reply"]
+        XCTAssertEqual(app.chat.items.map(\.text), expected)
+        try await app.chat.saveForTermination()
+
+        await app.newChat()
+        XCTAssertNotEqual(app.tab.id, first)
+        XCTAssertTrue(app.chat.items.isEmpty)
+
+        await app.select(first)
+        XCTAssertEqual(app.chat.items.map(\.text), expected)
+        let reopened = data.workspace(engine)
+        await reopened.chat.waitForHistory()
+        XCTAssertEqual(reopened.chat.items.map(\.text), expected)
+    }
+
+    @MainActor func testSwitchKeepsChatOpenUntilPrimaryIndexCanBeWritten() async throws {
+        let data = try ChatFixture()
+        defer { data.close() }
+        try await data.withModel()
+        let engine = ScriptedEngine([{ _, _ in Reply(text: "First reply") },
+                                     { _, _ in Reply(text: "Latest reply") }])
+        let app = data.workspace(engine)
+        app.chat.toolsEnabled = false
+        let first = app.tab.id
+        let folder = data.root.appending(path: "conversations/\(first)")
+        let primary = folder.appending(path: "Index.plist")
+        app.chat.draft = "First question"
+        app.submit()
+        try await data.wait { !app.chat.busy }
+        await app.chat.saveForBackground()
+        try FileManager.default.removeItem(at: primary)
+        try FileManager.default.createDirectory(at: primary, withIntermediateDirectories: false)
+
+        app.chat.draft = "Latest question"
+        app.submit()
+        try await data.wait { !app.chat.busy }
+        let expected = ["First question", "First reply", "Latest question", "Latest reply"]
+        do {
+            try await app.chat.saveForTermination()
+            XCTFail("Quit must warn when the latest turn exists only in memory")
+        } catch { }
+        await app.newChat()
+        XCTAssertEqual(app.tab.id, first)
+        XCTAssertEqual(app.chat.items.map(\.text), expected)
+        XCTAssertNotNil(app.message)
+
+        try FileManager.default.removeItem(at: primary)
+        try await app.chat.saveForTermination()
+        let committed = try ChatStore(directory: folder).load()
+        XCTAssertEqual(committed?.items.map(\.text), expected)
+        await app.newChat()
+        XCTAssertNotEqual(app.tab.id, first)
+        await app.select(first)
+        XCTAssertEqual(app.chat.items.map(\.text), expected)
+    }
+
     @MainActor func testToolsStayOffAndInvalidCallsNeverExecute() async throws {
         let data = try ChatFixture()
         defer { data.close() }

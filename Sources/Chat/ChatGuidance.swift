@@ -24,6 +24,7 @@ struct ChatGuidance: Codable, Equatable, Sendable {
     var automaticSearch = true
     var hasSkill = false
     var atLimit = false
+    var awaitsLink: Bool?
 
     // Keep system guidance minimal and non-redundant: tool schemas themselves
     // describe available functions. Only add non-obvious routing constraints.
@@ -31,6 +32,12 @@ struct ChatGuidance: Codable, Equatable, Sendable {
         let rules = ChatDefaults.current.guidance
         var instructions = prefix
         let names = Set(tools.map(\.name))
+        if !hasSkill && names.contains("library_list") {
+            instructions.append(rules.sharedProjects)
+        }
+        if awaitsLink == true && names.contains("web_search") && !names.contains("web_read") {
+            instructions.append(search == .noikos ? rules.savedReader : rules.linkReader)
+        }
         if let group {
             if tools.count == 1, [.kiwix, .web].contains(group) {
                 instructions.append(DefaultResources.render(rules.forceLookup, ["group": group.rawValue, "tool": tools[0].name]))

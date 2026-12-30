@@ -323,8 +323,10 @@ final class ApplicationController: NSObject, NSApplicationDelegate, ObservableOb
         workspace.focus += 1
     }
 
+    static let maximumTranscriptHeight: CGFloat = 512
+
     func fitTranscript(_ height: CGFloat) {
-        let next = min(512, max(125, ceil(height) + 10))
+        let next = min(Self.maximumTranscriptHeight, max(125, ceil(height) + 10))
         guard next != transcriptHeight else { return }
         transcriptHeight = next
         resizePanel()
@@ -530,24 +532,39 @@ final class ApplicationController: NSObject, NSApplicationDelegate, ObservableOb
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         if closing { return .terminateLater }
         closing = true
-        panelObservers.removeAll()
-        menuIcon.stop()
-        voicePointer.stop()
-        voiceShortcut.stop()
-        workspace.modelMemory.stop()
-        localServer.shutdown()
-        companion.dismiss()
-        dialogue.screenViewing.canInspect = false
         dialogue.end()
-        VoiceDucking.shared.endAll()
         voice.stop()
         workspace.chat.stop()
-        workspace.hub.mcp.shutdown()
         Task {
+            do {
+                try await workspace.chat.saveForTermination()
+            } catch {
+                let alert = NSAlert()
+                alert.alertStyle = .warning
+                alert.messageText = "Не удалось сохранить переписку"
+                alert.informativeText = "Если выйти сейчас, последние изменения могут потеряться. Проверьте свободное место и доступ к папке чатов."
+                alert.addButton(withTitle: "Остаться")
+                alert.addButton(withTitle: "Выйти без сохранения")
+                guard alert.runModal() == .alertSecondButtonReturn else {
+                    closing = false
+                    sender.reply(toApplicationShouldTerminate: false)
+                    return
+                }
+            }
+            panelObservers.removeAll()
+            menuIcon.stop()
+            voicePointer.stop()
+            voiceShortcut.stop()
+            workspace.modelMemory.stop()
+            localServer.shutdown()
+            companion.dismiss()
+            dialogue.screenViewing.canInspect = false
+            VoiceDucking.shared.endAll()
+            workspace.hub.mcp.shutdown()
             await workspace.engine.shutdown()
             await voices.stopSynthesis()
             await workspace.chat.saveForBackground()
-            _ = try? PortableSettings.export(from: .standard, to: DesktopPaths.root)
+            try? PortableSettings.autosave(from: .standard, to: DesktopPaths.root)
             sender.reply(toApplicationShouldTerminate: true)
         }
         return .terminateLater
