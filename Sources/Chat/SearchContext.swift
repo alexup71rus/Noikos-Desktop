@@ -68,7 +68,7 @@ extension ContextMemory {
             for (index, page) in evidence.pages.enumerated() {
                 let title = Self.label(page.title, bytes: 144)
                 let address = Self.address(page.url)
-                let date = page.published.map { " · " + Self.label($0, bytes: 40) } ?? ""
+                let date = (page.savedDateLabel ?? page.published).map { " · " + Self.label($0, bytes: 40) } ?? ""
                 // Providers sometimes prepend the same title to the extract.
                 let facts = Self.facts(page.snippet ?? "").filter { Self.normalized($0) != Self.normalized(title) }
                 sources.append(Source(id: Self.webID(address),

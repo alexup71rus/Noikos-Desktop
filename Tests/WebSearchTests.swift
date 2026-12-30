@@ -2,6 +2,75 @@ import XCTest
 @testable import NoikosDesktop
 
 final class WebSearchTests: XCTestCase {
+#if canImport(NoikosSearchKit)
+    @MainActor func testLocalModelSearchReturnsOfflineSourcesWithoutOutboundApproval() async throws {
+        let data = try ChatFixture()
+        defer { data.close() }
+        try await data.withModel()
+        data.hub.webEnabled = true
+        data.hub.webSearchProvider = .noikos
+        let url = "https://example.org/stars"
+        _ = try await PublicTools.localSearch(data.hub.searchDatabase, request: [
+            "op": "add", "url": url, "title": "Небо", "text": "Полярная звезда входит в Малую Медведицу.",
+            "updated_at": 946684800
+        ])
+        let chat = data.session(ScriptedEngine([
+            { _, _ in Reply(text: "", calls: [ToolCall(name: "web_search", arguments: ["query": "полярная звезда"])]) },
+            { turns, _ in
+                XCTAssertTrue(turns.contains { $0.role == "tool" && $0.text.contains("Малую Медведицу") &&
+                    $0.text.contains("Копия от 2000-01-01") })
+                return Reply(text: "Готово.")
+            }
+        ]))
+        chat.selectedGroup = .web
+        chat.draft = "Найди сведения о Полярной звезде"
+        chat.send()
+        try await data.wait { chat.approval != nil || !chat.busy }
+        XCTAssertNil(chat.approval)
+        XCTAssertEqual(chat.items.last?.sources.first?.url.absoluteString, url)
+        XCTAssertEqual(chat.items.last?.sources.first?.savedDate, "2000-01-01")
+        XCTAssertNil(chat.items.last?.sources.first?.published)
+        XCTAssertEqual(chat.items.last?.activities.first?.search?.provider, "Noikos Search")
+    }
+
+    @MainActor func testOfflineSearchAndReadNeverUseTheNetwork() async throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let database = folder.appendingPathComponent("search.sqlite3")
+        let suite = UUID().uuidString
+        let store = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer {
+            try? FileManager.default.removeItem(at: folder)
+            store.removePersistentDomain(forName: suite)
+        }
+        let hub = ToolHub(defaults: store, searchDatabase: database, hasSecret: { _ in false },
+                          webSearch: { _, _, _ in XCTFail("Unexpected online search"); return "" },
+                          webRead: { _ in XCTFail("Unexpected page download"); throw NoikosError("Test") })
+        hub.webEnabled = true
+        hub.webSearchProvider = .noikos
+        XCTAssertEqual(ToolHub(defaults: store, searchDatabase: database).webSearchProvider, .noikos)
+        XCTAssertTrue(hub.specs().first { $0.name == "web_search" }?.summary.contains("локальным") == true)
+        let url = "https://example.org/help"
+        _ = try await PublicTools.localSearch(database, request: [
+            "op": "add", "url": url, "title": "Справка", "text": "Создайте резервную копию чатов.",
+            "updated_at": 946684800
+        ])
+        let result = try await hub.execute(ToolCall(name: "web_search", arguments: ["query": "резервные копии чата"]))
+        XCTAssertTrue(result.contains(url) && result.contains("Создайте") && result.contains("Noikos Search"))
+        let question = "Прочитай без интернета \(url)"
+        XCTAssertTrue(ArticleLinks(question).forbidsReading)
+        XCTAssertEqual(ArticleLinks(question, offline: true).direct?.absoluteString, url)
+        XCTAssertTrue(ArticleLinks("Без интернета, не открывай \(url)", offline: true).forbidsReading)
+        let read = try await hub.execute(ToolCall(name: "web_read", arguments: ["url": url]), question: question)
+        XCTAssertTrue(read.contains("Создайте") && read.contains("Noikos Search"))
+        XCTAssertEqual(try SearchEvidence.web(read).pages.first?.savedDate, "2000-01-01")
+        let missing = "https://example.org/missing"
+        do {
+            _ = try await hub.execute(ToolCall(name: "web_read", arguments: ["url": missing]), question: missing)
+            XCTFail("Missing offline page should fail")
+        } catch { XCTAssertTrue(error.localizedDescription.contains("индексе")) }
+    }
+#endif
+
     @MainActor func testSearchSurvivesOutputLimitAndReopeningWithoutRepeatingTheLookup() async throws {
         let data = try ChatFixture(webSearch: { _, provider, _ in
             try toolJSON(["provider": provider.rawValue, "results": [
@@ -70,7 +139,11 @@ final class WebSearchTests: XCTestCase {
         data.hub.webEnabled = true
         let hub = data.hub
         XCTAssertEqual(hub.webSearchProvider, .duckDuckGo)
-        XCTAssertEqual(hub.searchProviders, [.duckDuckGo, .wikipedia])
+#if canImport(NoikosSearchKit)
+        XCTAssertEqual(hub.searchProviders, [.noikos, .duckDuckGo, .wikipedia, .langSearch, .brave])
+#else
+        XCTAssertEqual(hub.searchProviders, [.duckDuckGo, .wikipedia, .langSearch, .brave])
+#endif
         XCTAssertTrue(try XCTUnwrap(hub.specs().first { $0.name == "web_search" }).summary.contains("интернету"))
         hub.webSearchProvider = .wikipedia
         XCTAssertTrue(try XCTUnwrap(hub.specs().first { $0.name == "web_search" }).summary.contains("Википедии"))
@@ -79,6 +152,49 @@ final class WebSearchTests: XCTestCase {
         XCTAssertEqual(reopened.webSearchProvider, .wikipedia)
         reopened.webEnabled = false
         XCTAssertFalse(reopened.specs().contains(where: ToolGroup.web.includes))
+    }
+
+    @MainActor func testMissingKeyPreservesSelectionAndBlocksNetworkUntilExplicitCopy() async throws {
+        let data = try ChatFixture()
+        defer { data.close() }
+        data.hub.webEnabled = true
+        let call = ToolCall(name: "web_search", arguments: ["query": "запрос"])
+        for provider in [SearchProvider.langSearch, .brave] {
+            let other: SearchProvider = provider == .langSearch ? .brave : .langSearch
+            data.hub.webSearchProvider = provider
+            var requests = [SearchProvider]()
+            let hub = ToolHub(defaults: data.defaults, kiwix: data.hub.kiwix, mcp: data.hub.mcp,
+                              documentDirectory: data.root, hasSecret: { $0 == other.keyAccount },
+                              webSearch: { _, selected, _ in requests.append(selected); return "ok" })
+            XCTAssertEqual(hub.webSearchProvider, provider)
+            XCTAssertTrue(hub.needsSearchKey(provider))
+            do {
+                _ = try await hub.execute(call)
+                XCTFail("Missing key must stop the search")
+            } catch {
+                XCTAssertTrue(error.localizedDescription.contains(provider.rawValue))
+                XCTAssertFalse(error is ToolHub.WebUnavailable)
+            }
+            XCTAssertTrue(requests.isEmpty)
+            XCTAssertThrowsError(try hub.copySuperGemKey(provider) { _ in throw NoikosError("Denied") })
+            XCTAssertTrue(hub.needsSearchKey(provider))
+            var copies = [SearchProvider]()
+            try hub.copySuperGemKey(provider) { copies.append($0) }
+            try hub.copySuperGemKey(provider) { copies.append($0) }
+            try hub.copySuperGemKey(.noikos) { copies.append($0) }
+            XCTAssertEqual(copies, [provider])
+            XCTAssertFalse(hub.needsSearchKey(provider))
+            _ = try await hub.execute(call)
+            XCTAssertEqual(requests, [provider])
+        }
+    }
+
+    @MainActor func testOnlySearchAccountsCanOfferAKeyCopy() {
+        XCTAssertEqual(SearchProvider.langSearch.keyAccount, "langsearch")
+        XCTAssertEqual(SearchProvider.brave.keyAccount, "brave")
+        for provider in [SearchProvider.duckDuckGo, .wikipedia, .noikos] {
+            XCTAssertNil(provider.keyAccount)
+        }
     }
 
     @MainActor func testChangingProviderInvalidatesPendingApproval() async throws {

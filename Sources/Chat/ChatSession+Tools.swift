@@ -80,9 +80,10 @@ extension ChatSession {
         let mcpCall = binding == nil && renderer == nil ? try hub.proposal(for: call) : nil
         let detail = Self.json(mcpCall?.arguments ?? call.arguments)
         let mcpTitle = mcpCall.map { $0.command.route.server + " · " + $0.command.name }
-        let title = mcpTitle ?? binding?.title ?? availableSkills.first { $0.artifactTool == call.name }?.title ?? ToolActivity.label(call.name)
+        let localSearch = hub.webSearchProvider == .noikos && ToolGroup.web.toolNames.contains(call.name)
+        let title = localSearch ? "Noikos Search" : mcpTitle ?? binding?.title ?? availableSkills.first { $0.artifactTool == call.name }?.title ?? ToolActivity.label(call.name)
         self[response: row].status = nil
-        let readsPersonalData = mcpCall != nil || binding?.destination != nil ||
+        let readsPersonalData = localSearch || mcpCall != nil || binding?.destination != nil ||
             (binding?.privateRead ?? (call.name.hasPrefix("library_") || ["fact_search", "kiwix_search"].contains(call.name)))
         let mutates = mcpCall != nil || binding?.destination != nil ||
             (binding?.mutates ?? ["fact_add", "fact_delete", "fact_update", "mcp_call"].contains(call.name))
@@ -101,7 +102,7 @@ extension ChatSession {
         }
         do {
             let privateRead = remote && readsPersonalData
-            let outbound = binding?.network ?? ToolGroup.web.toolNames.contains(call.name)
+            let outbound = !localSearch && (binding?.network ?? ToolGroup.web.toolNames.contains(call.name))
             let searchProvider = hub.webSearchProvider
             let trusted = active.values.allSatisfy { skills.isBundled($0.id) }
             let weather = trusted && binding.map { hub.isBuiltInWeather($0, skills: skills) } == true
@@ -117,7 +118,7 @@ extension ChatSession {
                     explanation += "MCP · \(destination)\n\n"
                 } else if let server = binding?.declaration.server, let tool = binding?.declaration.remoteName {
                     explanation += "MCP · \(server.displayEndpoint) → \(tool)\n\n"
-                } else if call.name == "web_search" {
+                } else if call.name == "web_search", !localSearch {
                     explanation += "Запрос получит \(searchProvider.rawValue).\n\n"
                 } else if outbound { explanation += "Этот запрос будет отправлен в интернет.\n\n" }
                 if call.name == "fact_add", hub.facts.count == ToolHub.factLimit, let oldest = hub.facts.last {
@@ -132,7 +133,7 @@ extension ChatSession {
                 }
                 if approved || keepLookups { self[response: row].interruption = nil }
                 guard approved else { throw ToolApprovalDenied() }
-                if call.name == "web_search", searchProvider != hub.webSearchProvider {
+                if ToolGroup.web.toolNames.contains(call.name), searchProvider != hub.webSearchProvider {
                     throw NoikosError("Поисковая система изменилась. Подтвердите новый запрос.")
                 }
             }

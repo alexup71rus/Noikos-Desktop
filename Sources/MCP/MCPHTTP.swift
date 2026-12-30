@@ -16,9 +16,44 @@ func validMCPEndpoint(_ url: URL) -> Bool {
 enum ToolSecrets {
     private static let service = (Bundle.main.bundleIdentifier ?? "com.khodyrev.supergemdesktop.dev") + ".tools"
 
-    private static func query(_ account: String) -> [String: Any] {
+    private static func query(_ account: String, service: String = service) -> [String: Any] {
         [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: service,
          kSecAttrAccount as String: account]
+    }
+
+    // A provider picker needs only the presence of the record, never the secret.
+    static func contains(_ account: String) -> Bool {
+        exists(query(account))
+    }
+
+    private static func exists(_ request: [String: Any]) -> Bool {
+        var request = request
+        request[kSecReturnAttributes as String] = true
+        request[kSecMatchLimit as String] = kSecMatchLimitOne
+        return SecItemCopyMatching(request as CFDictionary, nil) == errSecSuccess
+    }
+
+    private static let superGemService = "SuperGem.tools"
+
+    static func hasSuperGemKey(_ provider: SearchProvider) -> Bool {
+        guard let account = provider.keyAccount else { return false }
+        return exists(query(account, service: superGemService))
+    }
+
+    // Only the explicit copy button can read this separate store. Add rather
+    // than update, so a newer Desktop key cannot be overwritten by a race.
+    static func copySuperGemKey(_ provider: SearchProvider) throws {
+        guard let account = provider.keyAccount,
+              let value = try read(account, service: superGemService),
+              !value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            throw NoikosError("В Связке ключей нет сохранённого ключа для этого сервиса.")
+        }
+        var request = query(account)
+        request[kSecValueData as String] = Data(value.utf8)
+        let status = SecItemAdd(request as CFDictionary, nil)
+        guard status == errSecSuccess || status == errSecDuplicateItem else {
+            throw NoikosError("Не удалось скопировать ключ в Noikos.")
+        }
     }
 
     static func get(_ account: String) -> String? {
@@ -26,7 +61,11 @@ enum ToolSecrets {
     }
 
     static func read(_ account: String) throws -> String? {
-        var request = query(account)
+        try read(account, service: service)
+    }
+
+    private static func read(_ account: String, service: String) throws -> String? {
+        var request = query(account, service: service)
         request[kSecReturnData as String] = true
         request[kSecMatchLimit as String] = kSecMatchLimitOne
         var item: CFTypeRef?

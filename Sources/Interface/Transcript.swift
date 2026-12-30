@@ -287,8 +287,13 @@ private struct MessageRow: View {
                         VStack(alignment: .leading, spacing: 7) {
                             ForEach(item.sources) { source in
                                 if ["https", "http"].contains(source.url.scheme?.lowercased()) {
-                                    Link(source.title, destination: source.url).help(source.url.absoluteString)
-                                        .buttonStyle(AccentLinkStyle())
+                                    HStack {
+                                        Link(source.title, destination: source.url).help(source.url.absoluteString)
+                                            .buttonStyle(AccentLinkStyle())
+                                        if let date = source.savedDateLabel {
+                                            Text(date).font(.caption).foregroundStyle(.secondary)
+                                        }
+                                    }
                                 }
                             }
                             ForEach(item.references) { reference in

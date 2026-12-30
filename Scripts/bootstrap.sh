@@ -32,6 +32,7 @@ for file in Core/{AdapterImport,ChatReplay} Engines/{CloudDiscovery,OpenAIRespon
 done
 # Desktop uses its own document reader without the iOS PDF cache.
 /usr/bin/patch -s -f -F 0 "$stage/Shared/DocumentSources.swift" < Scripts/DocumentSources.patch
+/usr/bin/patch -s -f -F 0 "$stage/Shared/ChatReplay.swift" < Scripts/ChatReplay.patch
 mkdir -p Vendor/Noikos Sources/Shared Bridge/Generated Bridge/include
 ditto "$stage/Noikos" Vendor/Noikos
 cp -p "$stage/Shared/"*.swift Sources/Shared/
@@ -53,3 +54,13 @@ fi
 
 ./Scripts/tinyasr-build.sh
 ./Scripts/voices-bootstrap.sh
+
+# Noikos Search is a sibling checkout during development. Existing standalone
+# builds keep the other search providers when the optional dependency is absent.
+search_root="${NOIKOS_SEARCH_ROOT:-$PWD/../NoikosSearch}"
+if [[ -f "$search_root/apple/build.sh" ]]; then
+    "$search_root/apple/build.sh" macos "$PWD/Vendor/NoikosSearch"
+elif [[ -n ${NOIKOS_SEARCH_ROOT:-} ]]; then
+    echo "Missing Noikos Search project at $search_root" >&2
+    exit 1
+fi

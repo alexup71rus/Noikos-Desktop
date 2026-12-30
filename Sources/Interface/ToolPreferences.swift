@@ -1,4 +1,7 @@
 import SwiftUI
+#if canImport(NoikosSearchKit)
+import NoikosSearchKit
+#endif
 
 struct SkillServerPreferences: View {
     @ObservedObject var hub: ToolHub
@@ -39,6 +42,9 @@ struct ToolsPreferences: View {
     @ObservedObject var chat: ChatSession
     @ObservedObject var hub: ToolHub
 
+    @State private var langSearchKey = ""
+    @State private var braveKey = ""
+
     var body: some View {
         Form {
             Section {
@@ -61,45 +67,92 @@ struct ToolsPreferences: View {
                             Text(provider.rawValue).tag(provider)
                         }
                     }
+                    if hub.webSearchProvider == .noikos {
+#if canImport(NoikosSearchKit)
+                        NoikosSearchButton(database: hub.searchDatabase)
+#else
+                        Text("В этой сборке нет Noikos Search. Выберите другую поисковую систему.").foregroundStyle(.secondary)
+#endif
+                    }
                     if hub.webSearchProvider == .duckDuckGo || hub.webSearchProvider == .langSearch {
                         Toggle("Предпочитать русскоязычные сайты", isOn: $hub.preferRussianSearchDomains)
                     }
-                    DisclosureGroup("Ключи API") {
-                        SecretEditor(provider: "LangSearch", saved: hub.hasLangSearchKey, save: hub.setLangSearchKey)
-                        SecretEditor(provider: "Brave Search", saved: hub.hasBraveKey, save: hub.setBraveKey)
+                    if hub.webSearchProvider == .langSearch {
+                        SearchKeyEditor(provider: .langSearch, hub: hub, draft: $langSearchKey, save: hub.setLangSearchKey)
+                    }
+                    if hub.webSearchProvider == .brave {
+                        SearchKeyEditor(provider: .brave, hub: hub, draft: $braveKey, save: hub.setBraveKey)
                     }
                 }
             } header: {
                 Text("Интернет")
             } footer: {
-                Text("DuckDuckGo и Википедия работают без ключа. LangSearch и Brave Search появятся в списке после сохранения ключа в Связке ключей macOS.")
+                if hub.webSearchProvider == .noikos {
+                    Text("Поиск и чтение ссылок используют только сохранённые страницы. Сначала запустите индексацию или перенесите базу с другого устройства.")
+                } else if hub.needsSearchKey(hub.webSearchProvider) {
+                    Text("Добавьте ключ \(hub.webSearchProvider.rawValue), чтобы начать поиск.")
+                } else {
+                    Text("DuckDuckGo и Википедия работают без ключа. Ключи LangSearch и Brave Search хранятся в Связке ключей macOS.")
+                }
             }.disabled(!chat.toolsEnabled)
         }.formStyle(.grouped)
+    }
+}
+
+private struct SearchKeyEditor: View {
+    let provider: SearchProvider
+    @ObservedObject var hub: ToolHub
+    let draft: Binding<String>
+    let save: (String) throws -> Void
+    @State private var canCopy = false
+    @State private var problem: String?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            SecretEditor(provider: provider.rawValue, saved: !hub.needsSearchKey(provider), draft: draft, save: save)
+            if canCopy && hub.needsSearchKey(provider) {
+                Button("Скопировать ключ \(provider.rawValue) из SuperGem") {
+                    do { try hub.copySuperGemKey(provider) }
+                    catch { problem = error.localizedDescription }
+                }
+                .buttonStyle(.link)
+                if let problem { Text(problem).font(.caption).foregroundStyle(Color.errorText) }
+            }
+        }
+        .onChange(of: hub.needsSearchKey(provider), initial: true) { _, missing in
+            canCopy = missing && ToolSecrets.hasSuperGemKey(provider)
+            problem = nil
+        }
     }
 }
 
 private struct SecretEditor: View {
     let provider: String
     let saved: Bool
+    var draft: Binding<String>? = nil
     var save: (String) throws -> Void
-    @State private var key = ""
+    @State private var localKey = ""
     @State private var installed: Bool?
     @State private var confirm = false
     @State private var problem: String?
 
+    private var key: Binding<String> { draft ?? $localKey }
+
     var body: some View {
         VStack(alignment: .leading) {
             HStack {
-                SecureField((installed ?? saved) ? "Новый ключ \(provider)" : "Ключ \(provider)", text: $key)
+                SecureField((installed ?? saved) ? "Новый ключ \(provider)" : "Ключ \(provider)", text: key)
                     .textFieldStyle(.roundedBorder)
-                Button("Сохранить") { update(key) }.disabled(key.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                Button("Сохранить") { update(key.wrappedValue) }
+                    .disabled(key.wrappedValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 if installed ?? saved {
                     Button("Удалить…", role: .destructive) { confirm = true }
                 }
             }
             if let problem { Text(problem).font(.caption).foregroundStyle(Color.errorText) }
         }
-        .alert("Удалить ключ \(provider) с Mac?", isPresented: $confirm) {
+        .onChange(of: saved) { _, _ in installed = nil }
+        .alert("Удалить ключ \(provider) из Noikos?", isPresented: $confirm) {
             Button("Отмена", role: .cancel) {}
             Button("Удалить", role: .destructive) { update("") }
         }
@@ -110,7 +163,7 @@ private struct SecretEditor: View {
             try save(value)
             installed = !value.isEmpty
             problem = nil
-            key = ""
+            key.wrappedValue = ""
         } catch { problem = error.localizedDescription }
     }
 }

@@ -309,13 +309,25 @@ struct Composer: View {
             RoundButton("mic.slash.fill", "Завершить диктовку", diameter: 32, action: voice.stop)
                 .foregroundStyle(Color.accentForeground)
         }
-        if action == .voice {
-            VoiceHoldButton(symbol: dialogue.symbol)
-                .frame(width: 33, height: 33)
-                .background(Color.actionFill, in: Circle())
-                .opacity(workspace.blocked || (!dialogue.usesGPTLive && models.checkingModel) ? 0.5 : 1)
-                .disabled(workspace.blocked || (!dialogue.usesGPTLive && models.checkingModel))
-        } else { sendControl(action) }
+        let voiceBlocked = action == .voice && (workspace.blocked || (!dialogue.usesGPTLive && models.checkingModel))
+        // Switch input handling immediately. Only the shared glyph animates.
+        ZStack {
+            if action == .voice {
+                VoiceHoldButton()
+                    .background(Color.actionFill, in: Circle())
+                    .disabled(voiceBlocked)
+            } else {
+                sendControl(action)
+            }
+        }
+        .frame(width: 33, height: 33)
+        .overlay {
+            ComposerGlyph(action: action, voiceSymbol: dialogue.symbol)
+                .foregroundStyle(.white)
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
+        }
+        .opacity(voiceBlocked ? 0.5 : 1)
     }
 
     private func sendControl(_ action: ComposerAction) -> some View {
@@ -324,17 +336,72 @@ struct Composer: View {
         return Button {
             if chat.busy { chat.stop() } else { send() }
         } label: {
-            Image(systemName: action == .stop ? "stop.fill" : action == .selectModel ? "cpu" : "arrow.up")
-                .font(.system(size: chat.busy ? 14 : 18, weight: .semibold))
-                .foregroundStyle(.white)
-                .frame(width: 33, height: 33)
-                .background(Color.actionFill.opacity(active ? 1 : 0.44), in: Circle())
+            Circle().fill(Color.actionFill.opacity(active ? 1 : 0.44))
                 .contentShape(Circle())
         }.buttonStyle(.plain)
         .disabled(!active)
         .help(label)
         .accessibilityLabel(label)
         .accessibilityIdentifier("SendMessage")
+    }
+}
+
+private struct ComposerGlyph: View {
+    let action: ComposerAction
+    let voiceSymbol: String
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        switch action {
+        case .voice, .send:
+            if voiceSymbol == "waveform" {
+                WaveformArrow(progress: action == .voice ? 0 : 1)
+                    .frame(width: 18, height: 18)
+                    .animation(reduceMotion ? nil : .timingCurve(0.26, 0.02, 0.18, 1, duration: 0.24), value: action)
+            } else {
+                Image(systemName: action == .voice ? voiceSymbol : "arrow.up")
+                    .font(.system(size: action == .voice ? 16 : 18, weight: .semibold))
+                    .contentTransition(reduceMotion ? .identity : .symbolEffect(.replace))
+            }
+        case .stop:
+            Image(systemName: "stop.fill").font(.system(size: 14, weight: .semibold))
+        case .selectModel:
+            Image(systemName: "cpu").font(.system(size: 18, weight: .semibold))
+        }
+    }
+}
+
+private struct WaveformArrow: Shape {
+    var progress: CGFloat
+    var animatableData: CGFloat {
+        get { progress }
+        set { progress = newValue }
+    }
+
+    func path(in rect: CGRect) -> Path {
+        let t = progress
+        let fold = sin(.pi * t)
+        let scale = min(rect.width, rect.height) / 18 * (1 - 0.14 * fold)
+        var path = Path()
+        // Each pair of bars joins into one stroke of the arrow.
+        func bar(_ x: CGFloat, _ halfHeight: CGFloat, from start: CGPoint, to end: CGPoint) {
+            func point(_ y: CGFloat, _ target: CGPoint) -> CGPoint {
+                CGPoint(x: rect.midX + scale * (x + (target.x - x) * t),
+                        y: rect.midY + scale * (y + (target.y - y) * t - fold))
+            }
+            path.move(to: point(-halfHeight, start))
+            path.addLine(to: point(halfHeight, end))
+        }
+        let tip = CGPoint(x: 0, y: -7.2)
+        let left = CGPoint(x: -3, y: -4.25)
+        let right = CGPoint(x: 3, y: -4.25)
+        bar(-6.9, 1.5, from: left, to: CGPoint(x: -5.9, y: -1.4))
+        bar(-4.15, 4.6, from: tip, to: left)
+        bar(-1.38, 7.65, from: tip, to: CGPoint(x: 0, y: 7.2))
+        bar(1.38, 3.55, from: tip, to: CGPoint(x: 0, y: -2))
+        bar(4.15, 5.9, from: tip, to: right)
+        bar(6.9, 2.1, from: right, to: CGPoint(x: 5.9, y: -1.4))
+        return path.strokedPath(.init(lineWidth: scale * (1.55 + 0.7 * t), lineCap: .round))
     }
 }
 

@@ -139,9 +139,11 @@ final class PortableStorageTests: XCTestCase {
         let staging = models.appending(path: ".staging", directoryHint: .isDirectory)
         let kiwix = root.appending(path: "Kiwix", directoryHint: .isDirectory)
         let silero = root.appending(path: "Silero", directoryHint: .isDirectory)
-        for dir in [models, staging, kiwix, silero] {
+        let search = root.appending(path: "Search", directoryHint: .isDirectory)
+        for dir in [models, staging, kiwix, silero, search] {
             try files.createDirectory(at: dir, withIntermediateDirectories: true)
         }
+        try Data(repeating: 0, count: 1200).write(to: search.appending(path: "noikos-search.sqlite3"))
         try Data(repeating: 0, count: 2000).write(to: models.appending(path: "m.gguf"))
         try Data(repeating: 0, count: 500).write(to: staging.appending(path: "half.partial"))
         try Data(repeating: 0, count: 1000).write(to: kiwix.appending(path: "wiki.zim"))
@@ -154,6 +156,7 @@ final class PortableStorageTests: XCTestCase {
         XCTAssertEqual(before.categories.first { $0.id == "models" }?.bytes, 2000)
         XCTAssertEqual(before.categories.first { $0.id == "kiwix" }?.bytes, 1000)
         XCTAssertEqual(before.categories.first { $0.id == "voices" }?.bytes, 700)
+        XCTAssertEqual(before.categories.first { $0.id == "search" }?.bytes, 1200)
         XCTAssertEqual(before.temporaryBytes, 1000)
 
         let reclaimed = StorageMaintenance.cleanTemporaryData(
@@ -163,6 +166,7 @@ final class PortableStorageTests: XCTestCase {
         XCTAssertEqual(reclaimed, 1000)
         let after = StorageMaintenance.scan(dataRoot: root, modelsDirectory: models,
                                             adapterDirectory: root.appending(path: "Adapters"), tempDirectory: temp)
+        XCTAssertEqual(after.categories.first { $0.id == "search" }?.bytes, 1200)
         XCTAssertEqual(after.temporaryBytes, 0)
         XCTAssertEqual(after.categories.first { $0.id == "models" }?.bytes, 2000)
         XCTAssertEqual(after.categories.first { $0.id == "kiwix" }?.bytes, 1000)
@@ -185,6 +189,8 @@ final class PortableStorageTests: XCTestCase {
 
         src.set("dark", forKey: "desktopAppearance")
         src.set(true, forKey: "tools.web")
+        src.set(5, forKey: "noikosSearch.capacityGB")
+        src.set(50, forKey: "noikosSearch.batch")
         src.set(15, forKey: "local.idleMinutes")
         src.set(0.75, forKey: "companion.opacity")
         src.set(["/tmp/model-a", "/tmp/model-b"], forKey: "companion.recent")
@@ -197,7 +203,9 @@ final class PortableStorageTests: XCTestCase {
         XCTAssertFalse(raw.contains("top-secret-token"))
 
         let count = try PortableSettings.restore(into: dst, from: root)
-        XCTAssertEqual(count, 6)
+        XCTAssertEqual(count, 8)
+        XCTAssertEqual(dst.integer(forKey: "noikosSearch.capacityGB"), 5)
+        XCTAssertEqual(dst.integer(forKey: "noikosSearch.batch"), 50)
         XCTAssertEqual(dst.string(forKey: "desktopAppearance"), "dark")
         XCTAssertEqual(dst.bool(forKey: "tools.web"), true)
         XCTAssertEqual(dst.integer(forKey: "local.idleMinutes"), 15)
@@ -215,7 +223,7 @@ final class PortableStorageTests: XCTestCase {
         let freshSuite = UUID().uuidString
         let fresh = try XCTUnwrap(UserDefaults(suiteName: freshSuite))
         defer { fresh.removePersistentDomain(forName: freshSuite) }
-        XCTAssertEqual(PortableSettings.restoreIfFresh(into: fresh, from: root), 6)
+        XCTAssertEqual(PortableSettings.restoreIfFresh(into: fresh, from: root), 8)
         XCTAssertEqual(fresh.string(forKey: "desktopAppearance"), "dark")
         XCTAssertEqual(fresh.double(forKey: "companion.opacity"), 0.75, accuracy: 0.0001)
     }

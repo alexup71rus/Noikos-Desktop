@@ -58,7 +58,7 @@ struct NoikosCat: View {
                               animateIdle: animateIdle, clicked: clicked, dragging: dragging, revision: revision)
     }
 
-    private static let artworkSide: CGFloat = 1254
+    private static let artworkSide = CatCoatMesh.artworkSide
     private static let center = CGPoint(x: artworkSide / 2, y: artworkSide / 2)
     private static let coatBounds = CGRect(x: 0, y: 0, width: artworkSide, height: artworkSide)
 
@@ -70,10 +70,10 @@ struct NoikosCat: View {
         guard let url, let source = CGImageSourceCreateWithURL(url as CFURL, nil) else { return nil }
         return CGImageSourceCreateImageAtIndex(source, 0, [kCGImageSourceShouldCacheImmediately: true] as CFDictionary)
     }()
-    private static let fur = coat.map { Image(decorative: $0, scale: 1).interpolation(.high) }
+    private static let renderer = coat.flatMap(CatCoatRenderer.init)
 
     func portrait(pose: CatPose) -> some View {
-        Canvas { context, size in
+        Canvas(rendersAsynchronously: true) { context, size in
             let scale = min(size.width, size.height) / Self.artworkSide * 0.93
             context.translateBy(x: size.width / 2, y: size.height / 2)
             context.scaleBy(x: scale, y: scale)
@@ -90,27 +90,36 @@ struct NoikosCat: View {
         let tilt = min(15, max(-15, g.tilt))
         let lift = min(59, max(-14, g.lift)) + 6 * pose.ready
         // Keep room for the tall flyaways at the top of a leap.
-        let room = max(0, tilt - 7) * 3.8
-        let margin = 1 - 0.025 * pose.dance - max(0, lift + room - 30) / 680
+        let room = max(0, abs(tilt) - 7) * 3.8
+        let airborne = CompanionPointer.smoothstep((lift - 8) / 42)
+        let margin = 1 - 0.025 * pose.dance - max(0, lift + room - 26) / 680
         let width = margin * (1 + compression * 0.48)
         let height = margin * (1 - compression)
-        let x = Self.center.x + min(46, max(-46, g.lean))
-        let y = Self.center.y + 514 * compression - lift
+        let lean = min(46, max(-46, g.lean))
+        let x = Self.center.x + lean
+        // Stretch around the centre of mass in the air.
+        let y = Self.center.y + 514 * compression * (1 - airborne) - lift
         c.translateBy(x: x, y: y)
         c.rotate(by: .degrees(tilt))
         c.scaleBy(x: width, y: height)
         c.translateBy(x: -Self.center.x, y: -Self.center.y)
 
-        guard let fur = Self.fur, let coat = Self.coat else {
+        guard let original = Self.coat else {
             // A resource error leaves the companion transparent and click-through.
             hitRegion?.update { _ in false }
             return
         }
+        let displayPixels = min(size.width, size.height) * c.environment.displayScale
+        let pixels = Int(min(CatCoatMesh.bounds.width, max(224, displayPixels * 1.8)))
+        let warped = CatCoatMesh(gesture: g, lean: lean, tilt: tilt, compression: compression, airborne: airborne)
+            .flatMap { Self.renderer?.render($0, pixels: pixels) }
+        let coat = warped ?? original
+        let bounds = warped == nil ? Self.coatBounds : CatCoatMesh.bounds
         let ear = Ear(angle: g.ear)
-        ear.draw(fur, in: c)
+        ear.draw(Image(decorative: coat, scale: 1).interpolation(.high), in: c, bounds: bounds)
         if let hitRegion {
             let inverse = c.transform.inverted()
-            hitRegion.update { [bounds = Self.coatBounds] unit in
+            hitRegion.update { unit in
                 let point = CGPoint(x: unit.x * size.width, y: unit.y * size.height).applying(inverse)
                 return ear.covers(point, bounds: bounds, coat: coat)
             }
@@ -124,7 +133,7 @@ struct NoikosCat: View {
         let distance = max(1, hypot(gaze.x, gaze.y))
         gaze.x /= distance
         gaze.y /= distance
-        let pupil = Self.pupilRadius * (1 + min(0.47, max(-0.1, g.pupil)))
+        let pupil = Self.pupilRadius + (g.pupil < 0 ? 8 : 4) * min(0.47, max(-1, g.pupil))
         for (index, x) in [513.0, 723.0].enumerated() {
             let concentration = pose.thinking * (index == 0 ? 0.26 : 0.14)
             let smile = pose.happy * (0.57 + 0.15 * pose.dance)
@@ -166,16 +175,16 @@ struct NoikosCat: View {
                 .translatedBy(x: -976, y: -581)
         }
 
-        func draw(_ fur: Image, in c: GraphicsContext) {
+        func draw(_ fur: Image, in c: GraphicsContext, bounds: CGRect) {
             var head = c
             if let transform {
                 var ear = c
                 ear.concatenate(transform)
                 ear.clip(to: Self.piece)
-                ear.draw(fur, in: NoikosCat.coatBounds)
+                ear.draw(fur, in: bounds)
                 head.clip(to: Self.socket, options: .inverse)
             }
-            head.draw(fur, in: NoikosCat.coatBounds)
+            head.draw(fur, in: bounds)
         }
 
         func covers(_ point: CGPoint, bounds: CGRect, coat: CGImage) -> Bool {
@@ -189,8 +198,7 @@ struct NoikosCat: View {
     }
 
     private static let eyeRadius = 77.0
-    private static let pupilRadius = 35.0
-    private static let pupilTravel = 34.0
+    private static let pupilRadius = 51.0
     private static let sclera = Color(.sRGB, red: 255 / 255, green: 248 / 255, blue: 234 / 255)
     private static let pupil = Color(.sRGB, red: 25 / 255, green: 22 / 255, blue: 27 / 255)
     private static let lid = Color(.sRGB, red: 20 / 255, green: 12 / 255, blue: 29 / 255)
@@ -219,7 +227,7 @@ struct NoikosCat: View {
                 eye.clip(to: opening)
             }
             eye.fill(disc(center: .zero, radius: r), with: .color(Self.sclera))
-            let travel = min(Self.pupilTravel, r - pupil - 4)
+            let travel = r - pupil - 4
             let pupilCenter = CGPoint(x: gaze.x * travel, y: gaze.y * travel)
             eye.fill(disc(center: pupilCenter, radius: pupil), with: .color(Self.pupil))
         }

@@ -153,8 +153,6 @@ private struct MainConversation: View {
                 } else {
                     NoikosMark(size: 70)
                     Text("Noikos").font(.system(size: 28, weight: .semibold)).padding(.top, 12)
-                    Text("Выберите модель для первого чата.")
-                        .foregroundStyle(.secondary).padding(.top, 6)
                     HStack(spacing: 10) {
                         Button("Скачать модель") { app.openSettings(.models, source: .recommended) }.buttonStyle(.borderedProminent).tint(.actionFill)
                         Button("На Mac") { app.openSettings(.models, source: .local) }

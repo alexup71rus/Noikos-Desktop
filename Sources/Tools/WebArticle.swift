@@ -5,17 +5,20 @@ struct WebArticle: Sendable {
     let url: URL
     let title: String
     let text: String
+    var savedDate: String?
     static let maxBytes = 4 * 1024 * 1024
 
     static func budget(_ limit: Int) -> Int { min(18_000, max(1_600, limit * 5 / 4)) }
 
     /// Keep a lead and excerpts throughout a long article, including the conclusion.
     /// Pass whole paragraphs where possible so tables and short headings stay intact.
-    func evidence(bytes: Int) throws -> String {
+    func evidence(bytes: Int, offline: Bool = false) throws -> String {
         let shortened = text.utf8.count > bytes
         let snippet = shortened ? Self.excerpts(text, bytes: bytes) : text
-        return try toolJSON(["provider": shortened ? "Страница · выдержки" : "Страница",
-                             "results": [["url": url.absoluteString, "title": title, "snippet": snippet]]])
+        let source = offline ? SearchProvider.noikos.rawValue : "Страница"
+        var result = ["url": url.absoluteString, "title": title, "snippet": snippet]
+        result["savedDate"] = savedDate
+        return try toolJSON(["provider": shortened ? source + " · выдержки" : source, "results": [result]])
     }
 
     static func excerpts(_ text: String, bytes: Int) -> String {

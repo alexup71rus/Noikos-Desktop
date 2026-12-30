@@ -1,4 +1,5 @@
 import AppKit
+import Metal
 import SwiftUI
 import XCTest
 @testable import NoikosDesktop
@@ -163,6 +164,54 @@ final class CompanionMotionTests: XCTestCase {
         }
     }
 
+    @MainActor func testCatPupilsStayLargeAndMatchedThroughReactions() throws {
+        let cat = NoikosCat(phase: .idle)
+        func diameter(_ response: Double) throws -> Int {
+            var pose = CatPose()
+            pose.gesture.pupil = response
+            let frame = cat.portrait(pose: pose).frame(width: 640, height: 640)
+            let pixels = NSBitmapImageRep(cgImage: try XCTUnwrap(ImageRenderer(content: frame).cgImage))
+            // Count dark pixels through the middle of each open eye, inside the sclera.
+            let diameters = try [266, 366].map { center in
+                try (center - 30...center + 30).filter { x in
+                    let color = try XCTUnwrap(pixels.colorAt(x: x, y: 351)?.usingColorSpace(.sRGB))
+                    return color.redComponent < 0.5
+                }.count
+            }
+            XCTAssertEqual(diameters[0], diameters[1], accuracy: 1)
+            return diameters[0]
+        }
+        let widths = try [-0.1, 0, 0.33, 0.8].map(diameter)
+        XCTAssertGreaterThanOrEqual(try XCTUnwrap(widths.min()), 47)
+        XCTAssertLessThanOrEqual(try XCTUnwrap(widths.max()), 51)
+        XCTAssertEqual(try diameter(-1), 41, accuracy: 1)
+    }
+
+    @MainActor func testMovingTuftChangesHitMaskWithoutMovingFace() throws {
+        guard MTLCreateSystemDefaultDevice() != nil else { throw XCTSkip("Metal unavailable") }
+        let region = CompanionHitRegion()
+        let cat = NoikosCat(phase: .idle, hitRegion: region)
+        func tip(_ breeze: CGPoint) throws -> CGFloat {
+            var pose = CatPose()
+            pose.gesture.breeze = breeze
+            let frame = cat.portrait(pose: pose).frame(width: 400, height: 400)
+            XCTAssertNotNil(ImageRenderer(content: frame).cgImage)
+            XCTAssertTrue(region.contains(CGPoint(x: 0.5, y: 0.55)))
+            XCTAssertFalse(region.contains(CGPoint(x: 0.04, y: 0.04)))
+            // Only the tallest lock crosses this row.
+            let hair = (180...235).filter { region.contains(CGPoint(x: Double($0) / 400, y: 0.063)) }
+            return CGFloat(try XCTUnwrap(hair.first) + XCTUnwrap(hair.last)) / 2
+        }
+        let motion = CatMotion()
+        let breeze = (0...60).map { frame in
+            motion.advance(time: Double(frame) / 30, phase: .idle, level: 0, pointer: .neutral).gesture.breeze
+        }
+        let left = try tip(XCTUnwrap(breeze.min { $0.x < $1.x }))
+        let right = try tip(XCTUnwrap(breeze.max { $0.x < $1.x }))
+        // The lock alone should travel at least five points at the default 98 pt size.
+        XCTAssertGreaterThan((right - left) * 98 / 400, 5)
+    }
+
     @MainActor func testCatHitMaskMovesWithRenderedPose() throws {
         let size = 184.0
         let region = CompanionHitRegion()
@@ -197,14 +246,20 @@ final class CompanionMotionTests: XCTestCase {
             var tilts = [Double]()
             for revision: UInt64 in [1, 2] {
                 var samples = [CatGesture]()
+                var pointer = CompanionPointer()
+                pointer.hover = revision == 2 ? 1 : 0
                 for _ in 0..<rate.rawValue {
-                    let pose = motion.advance(time: time, phase: .happy, level: 0, pointer: .neutral,
+                    let pose = motion.advance(time: time, phase: .happy, level: 0, pointer: pointer,
                                               animateIdle: false, clicked: true, revision: revision)
                     samples.append(pose.gesture)
                     time += rate.interval
                 }
                 let peak = samples.indices.max { samples[$0].lift < samples[$1].lift }!
                 XCTAssertGreaterThan(samples[peak].lift, 35)
+                XCTAssertLessThan(samples[peak].compression, 0)
+                XCTAssertLessThan(samples[peak].pupil, -0.7)
+                XCTAssertGreaterThan(samples[Int(0.55 * Double(rate.rawValue))].pupil, -0.1)
+                XCTAssertTrue(samples.contains { abs($0.followThrough.y) > 5 })
                 XCTAssertGreaterThan(samples[..<peak].map(\.compression).max() ?? 0, 0.08)
                 XCTAssertGreaterThan(samples[peak...].map(\.compression).max() ?? 0, 0.06)
                 XCTAssertLessThan(abs(samples.last!.lift), 1)
@@ -216,18 +271,22 @@ final class CompanionMotionTests: XCTestCase {
 
     func testCatOnlyFidgetsWhenEnabledAndStillFollowsThePointer() {
         let motion = CatMotion()
-        var flick = 0.0
+        var flick = 0.0, breeze = 0.0
         for frame in 0...60 {
             let pose = motion.advance(time: Double(frame) / 30, phase: .idle, level: 0, pointer: .neutral)
             flick = max(flick, abs(pose.gesture.ear))
+            breeze = max(breeze, abs(pose.gesture.breeze.x))
         }
         XCTAssertGreaterThan(flick, 10)
+        XCTAssertGreaterThan(breeze, 10)
         motion.reset()
         for frame in 0...180 {
             let pose = motion.advance(time: Double(frame) / 30, phase: .idle, level: 0,
                                       pointer: .neutral, animateIdle: false)
             XCTAssertEqual(pose.gesture.ear, 0)
             XCTAssertEqual(pose.gesture.compression, 0)
+            XCTAssertEqual(pose.gesture.breeze, .zero)
+            XCTAssertEqual(pose.gesture.followThrough, .zero)
             XCTAssertEqual(pose.eyeOpening, 1)
         }
         var pointer = CompanionPointer()

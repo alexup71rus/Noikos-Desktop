@@ -67,6 +67,7 @@ final class ToolHub: ObservableObject {
     typealias WebSearch = @MainActor (_ query: String, _ provider: SearchProvider, _ preferRussianDomains: Bool) async throws -> String
     typealias SkillMCPCall = @MainActor (_ url: URL, _ token: String?, _ tool: String, _ arguments: [String: Any]) async throws -> String
     typealias WebRead = @Sendable (URL) async throws -> WebArticle
+    let searchDatabase: URL
     private let webRead: WebRead
     private let webSearch: WebSearch
     let skillMCPCall: SkillMCPCall
@@ -106,16 +107,28 @@ final class ToolHub: ObservableObject {
     let defaults: UserDefaults
 
     var searchProviders: [SearchProvider] {
-        var available: [SearchProvider] = [.duckDuckGo, .wikipedia]
-        if hasLangSearchKey { available.append(.langSearch) }
-        if hasBraveKey { available.append(.brave) }
-        return available
+        var available: [SearchProvider] = []
+#if canImport(NoikosSearchKit)
+        available.append(.noikos)
+#else
+        // Never silently send a previously local query to an online service.
+        if searchPreference == .noikos { available.append(.noikos) }
+#endif
+        return available + [.duckDuckGo, .wikipedia, .langSearch, .brave]
+    }
+
+    func needsSearchKey(_ provider: SearchProvider) -> Bool {
+        switch provider {
+        case .langSearch: !hasLangSearchKey
+        case .brave: !hasBraveKey
+        case .duckDuckGo, .wikipedia, .noikos: false
+        }
     }
 
     @Published private var searchPreference: SearchProvider?
     var webSearchProvider: SearchProvider {
         get {
-            if let searchPreference, searchProviders.contains(searchPreference) { return searchPreference }
+            if let searchPreference { return searchPreference }
             if hasLangSearchKey { return .langSearch }
             if hasBraveKey { return .brave }
             return .duckDuckGo
@@ -129,7 +142,8 @@ final class ToolHub: ObservableObject {
 
     init(defaults: UserDefaults = .standard, kiwix: KiwixStore? = nil, mcp: MCPManager? = nil,
          documentDirectory: URL = ReadOnlyLibrary.defaultURL,
-         hasSecret: (String) -> Bool = { ToolSecrets.get($0) != nil },
+         searchDatabase: URL = PublicTools.indexURL,
+         hasSecret: (String) -> Bool = ToolSecrets.contains,
          webSearch: @escaping WebSearch = { query, provider, preferRussianDomains in
              try await PublicTools.search(query, provider: provider, preferRussianDomains: preferRussianDomains)
          },
@@ -138,6 +152,7 @@ final class ToolHub: ObservableObject {
          skillMCPCall: @escaping SkillMCPCall = { url, token, tool, arguments in
              try await MCPHTTP.call(url: url, token: token, name: tool, args: arguments)
          }) {
+        self.searchDatabase = searchDatabase
         self.webSearch = webSearch
         self.webRead = webRead
         self.skillMCPCall = skillMCPCall
@@ -170,8 +185,13 @@ final class ToolHub: ObservableObject {
     func specs(excludingMCP server: String? = nil) -> [ToolSpec] {
         var tools: [ToolSpec] = []
         if webEnabled {
-            tools.append(CoreToolSpecs.webSearch(hasSearchProvider: webSearchProvider != .wikipedia))
-            tools.append(CoreToolSpecs.webRead)
+            if webSearchProvider == .noikos {
+                tools.append(.object("web_search", "Поиск по локальным копиям сайтов. Сведения могут устареть.", ["query"]))
+                tools.append(.object("web_read", "Прочитать сохранённую копию HTTPS-страницы по ссылке из сообщения или поиска.", ["url"]))
+            } else {
+                tools.append(CoreToolSpecs.webSearch(hasSearchProvider: webSearchProvider != .wikipedia))
+                tools.append(CoreToolSpecs.webRead)
+            }
         }
         if factsEnabled {
             tools += CoreToolSpecs.facts
@@ -203,7 +223,7 @@ final class ToolHub: ObservableObject {
         switch call.name {
         case "web_read":
             let raw = try required("url")
-            let links = ArticleLinks(question ?? "")
+            let links = ArticleLinks(question ?? "", offline: webSearchProvider == .noikos)
             guard !links.forbidsReading else {
                 throw NoikosError("Чтение ссылок запрещено в этом сообщении.")
             }
@@ -217,20 +237,28 @@ final class ToolHub: ObservableObject {
             }
             _ = try WebArticle.publicHost(url)
             onRead()
-            let page = try await webRead(url)
+            let provider = webSearchProvider
+            let page = try await provider == .noikos
+                ? PublicTools.savedPage(url, database: searchDatabase) : webRead(url)
             try Task.checkCancellation()
-            guard webEnabled else { throw NoikosError("Веб-поиск выключен.") }
-            return try page.evidence(bytes: WebArticle.budget(contextLimit) - 480)
+            guard webEnabled, webSearchProvider == provider else { throw NoikosError("Настройки поиска изменились.") }
+            return try page.evidence(bytes: WebArticle.budget(contextLimit) - 480, offline: provider == .noikos)
         case "web_search":
             let query = try required("query")
             guard ArticleLinks(query).urls.isEmpty else {
                 throw NoikosError("Для страницы по ссылке используй web_read. В поиск передавай только ключевые слова.")
             }
+            let provider = webSearchProvider
+            guard !needsSearchKey(provider) else {
+                throw NoikosError("Сохраните ключ \(provider.rawValue) в настройках инструментов.")
+            }
             do {
                 onRead()
-                let result = try await webSearch(query, webSearchProvider, preferRussianSearchDomains)
+                let result = try await provider == .noikos
+                    ? PublicTools.search(query, provider: provider, preferRussianDomains: false, database: searchDatabase)
+                    : webSearch(query, provider, preferRussianSearchDomains)
                 try Task.checkCancellation()
-                guard webEnabled else { throw NoikosError("Веб-поиск выключен.") }
+                guard webEnabled, webSearchProvider == provider else { throw NoikosError("Настройки поиска изменились.") }
                 return result
             } catch is CancellationError {
                 throw CancellationError()
@@ -326,6 +354,14 @@ final class ToolHub: ObservableObject {
     private func factID(_ text: String) throws -> UUID {
         guard let id = UUID(uuidString: text) else { throw NoikosError("Факт не найден.") }
         return id
+    }
+
+    func copySuperGemKey(_ provider: SearchProvider,
+                         copy: (SearchProvider) throws -> Void = ToolSecrets.copySuperGemKey) throws {
+        guard needsSearchKey(provider) else { return }
+        try copy(provider)
+        if provider == .langSearch { hasLangSearchKey = true }
+        if provider == .brave { hasBraveKey = true }
     }
 
     func setLangSearchKey(_ key: String) throws {

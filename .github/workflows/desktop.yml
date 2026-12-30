@@ -28,6 +28,14 @@ jobs:
         with:
           persist-credentials: false
 
+      - name: Check out Noikos Search
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: alexup71rus/Noikos-Search
+          ref: da20e236dd5d6a053c71598622170b17aec96819
+          path: .deps/NoikosSearch
+          persist-credentials: false
+
       - name: Check toolchain and Piper support
         run: |
           test "$(uname -m)" = arm64
@@ -38,13 +46,19 @@ jobs:
           fi
 
       - name: Build and verify the app
-        run: ./build.sh
+        env:
+          NOIKOS_SEARCH_ROOT: ${{ github.workspace }}/.deps/NoikosSearch
+        run: |
+          ./build.sh
+          test -s Vendor/NoikosSearch/macosx/libnoikos_search.a
+          test -s Vendor/NoikosSearch/macosx/libNoikosSearchKit.a
+          LC_ALL=C grep -aFq 'noikos-search-offline-v1' 'dist/Noikos Desktop.app/Contents/MacOS/NoikosDesktop'
 
       - name: Run non-interactive regression checks
         run: |
           export SDKROOT="$(xcrun --sdk macosx --show-sdk-path)"
           swift test -j "$JOBS" --disable-automatic-resolution \
-            --filter 'ChatConfigurationTests|ContextChangeTests|ContextGaugeTests|CompanionGazeTests|CompanionEmotionTests|VoiceRegressionTests/test(DefaultSpeech|SavedAidar)'
+            --filter 'ChatConfigurationTests|ContextChangeTests|ContextGaugeTests|CompanionGazeTests|CompanionEmotionTests|WebSearchTests/testOfflineSearchAndReadNeverUseTheNetwork|VoiceRegressionTests/test(DefaultSpeech|SavedAidar)'
 
       - name: Check version and validate unpacked archive
         run: |

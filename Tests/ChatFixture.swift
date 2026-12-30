@@ -31,7 +31,8 @@ final class ChatFixture {
             defaults.set(try JSONEncoder().encode(kiwixArchives), forKey: "kiwix.archives")
         }
         let kiwix = KiwixStore(directory: kiwixDirectory, defaults: defaults)
-        hub = ToolHub(defaults: defaults, kiwix: kiwix, mcp: mcp, documentDirectory: root.appending(path: "Library"), hasSecret: { _ in false },
+        hub = ToolHub(defaults: defaults, kiwix: kiwix, mcp: mcp, documentDirectory: root.appending(path: "Library"),
+                      searchDatabase: root.appending(path: "Search/index.sqlite3"), hasSecret: { _ in false },
                       webSearch: webSearch,
                       webRead: { _ in throw NoikosError("No external HTTP during tests") },
                       nativeSkills: NativeSkillTools(defaults: defaults, weather: weather))

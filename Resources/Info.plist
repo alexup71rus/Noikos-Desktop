@@ -7,8 +7,8 @@
     <key>CFBundleExecutable</key><string>NoikosDesktop</string>
     <key>CFBundleIdentifier</key><string>com.khodyrev.supergemdesktop</string>
     <key>CFBundleIconFile</key><string>AppIcon</string>
-    <key>CFBundleVersion</key><string>68</string>
-    <key>CFBundleShortVersionString</key><string>1.2.42</string>
+    <key>CFBundleVersion</key><string>74</string>
+    <key>CFBundleShortVersionString</key><string>1.2.43</string>
     <key>CFBundlePackageType</key><string>APPL</string>
     <key>CFBundleDevelopmentRegion</key><string>ru</string>
     <key>CFBundleLocalizations</key><array><string>ru</string></array>
@@ -21,7 +21,8 @@
     <key>NSMicrophoneUsageDescription</key><string>Для диктовки и разговора с моделью чата речь распознаётся на Mac. В режиме GPT Live звук передаётся в OpenAI.</string>
     <key>NSSpeechRecognitionUsageDescription</key><string>Речь преобразуется в текст сообщения на этом Mac.</string>
     <key>NSRemindersFullAccessUsageDescription</key><string>Навык «Напоминания» читает и меняет напоминания Noikos по вашему запросу.</string>
-    <key>NSLocalNetworkUsageDescription</key><string>Noikos подключается к выбранным серверам и по вашему запросу принимает вызовы модели с других устройств в локальной сети.</string>
+    <key>NSBonjourServices</key><array><string>_noikos-search._tcp</string></array>
+    <key>NSLocalNetworkUsageDescription</key><string>Для подключения к выбранным серверам, приёма вызовов модели и синхронизации страниц Noikos Search с устройством рядом.</string>
     <key>NSAppTransportSecurity</key>
     <dict><key>NSAllowsLocalNetworking</key><true/></dict>
 </dict>

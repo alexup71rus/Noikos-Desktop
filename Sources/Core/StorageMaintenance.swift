@@ -20,7 +20,7 @@ enum StorageMaintenance {
     static let defaultAttachmentRetentionDays = 30
 
     private static let tempPrefixes = [
-        "noikos-voice-", "noikos-silero-", "supergem-voice-", "supergem-silero-", "live2d-"
+        "noikos-search-export-", "noikos-voice-", "noikos-silero-", "supergem-voice-", "supergem-silero-", "live2d-"
     ]
 
     @discardableResult
@@ -73,6 +73,7 @@ enum StorageMaintenance {
             .init(id: "models", title: "Модели", bytes: models),
             .init(id: "adapters", title: "Адаптеры LoRA", bytes: adapters),
             .init(id: "kiwix", title: "База знаний Kiwix", bytes: kiwix),
+            .init(id: "search", title: "Noikos Search", bytes: directorySize(dataRoot.appending(path: "Search"))),
             .init(id: "voices", title: "Голоса и Silero", bytes: voices),
             .init(id: "conversations", title: "Чаты и вложения", bytes: conversations),
             .init(id: "live2d", title: "Персонажи", bytes: live2d),
@@ -275,6 +276,8 @@ enum PortableSettings {
         "tools.mcp.enabled",
         "tools.web",
         "tools.web.provider",
+        "noikosSearch.capacityGB",
+        "noikosSearch.batch",
         "tools.web.preferRussianDomains",
         "companion.screenComments",
         "local.preload",

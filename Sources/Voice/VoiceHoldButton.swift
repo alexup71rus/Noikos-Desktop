@@ -76,7 +76,6 @@ final class VoicePointer {
 struct VoiceHoldButton: NSViewRepresentable {
     @EnvironmentObject private var app: ApplicationController
     @Environment(\.isEnabled) private var enabled
-    let symbol: String
 
     final class Control: NSButton {
         weak var controller: ApplicationController?
@@ -119,9 +118,6 @@ struct VoiceHoldButton: NSViewRepresentable {
         view.bezelStyle = .regularSquare
         view.title = ""
         view.focusRingType = .exterior
-        view.imagePosition = .imageOnly
-        view.contentTintColor = .white
-        view.imageScaling = .scaleNone
         view.setAccessibilityIdentifier("StartDialogue")
         view.setAccessibilityLabel("Записать голосовое сообщение")
         view.setAccessibilityHelp("Удерживайте для записи. Потяните вверх для Live. Для выбора действия откройте меню.")
@@ -134,10 +130,6 @@ struct VoiceHoldButton: NSViewRepresentable {
 
     func updateNSView(_ view: Control, context: Context) {
         view.controller = app
-        view.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)?
-            .withSymbolConfiguration(.init(pointSize: 16, weight: .semibold))
         view.isEnabled = enabled
-        view.alphaValue = enabled ? 1 : 0.44
-        view.needsDisplay = true
     }
 }

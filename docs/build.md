@@ -6,9 +6,11 @@
 
 ## Из исходников
 
-Подготовьте Mac с Apple Silicon и macOS 15 или новее, Xcode с macOS SDK 26 или новее, Git и Rust с Cargo (edition 2024). Для встроенного Piper нужна Rosetta 2. При первой сборке скрипт загружает зависимости и общие файлы Noikos. Скачивать проект для iPhone отдельно не нужно.
+Подготовьте Mac с Apple Silicon и macOS 15 или новее, Xcode с macOS SDK 26 или новее, Git и Rust через rustup с Cargo (edition 2024). Для встроенного Piper нужна Rosetta 2. При первой сборке скрипт загружает зависимости и общие файлы Noikos. Скачивать проект для iPhone отдельно не нужно.
 
 ```sh
+git clone https://github.com/alexup71rus/Noikos-Search.git NoikosSearch
+git -C NoikosSearch checkout da20e236dd5d6a053c71598622170b17aec96819
 git clone https://github.com/alexup71rus/Noikos-Desktop.git
 cd Noikos-Desktop
 ./build.sh
@@ -28,9 +30,15 @@ open "dist/Noikos Desktop.app"
 
 Перед установкой закройте запущенную копию Noikos Desktop. [Общие исходники, настройки и дополнительные проверки](configuration.md)
 
+## Встроенный Noikos Search
+
+GitHub Actions собирает приложение с [Noikos Search](https://github.com/alexup71rus/Noikos-Search) и проверяет автономный поиск. Команды выше используют ту же версию движка.
+
+Скрипт ищет движок в соседней папке `NoikosSearch`. Для другой папки задайте её абсолютный путь в `NOIKOS_SEARCH_ROOT`. После обновления движка повторите `./build.sh`, чтобы пересобрать библиотеки в `Vendor/NoikosSearch`. В чистой сборке без исходников поисковика остаются обычные провайдеры.
+
 ## Сборки на GitHub
 
-[GitHub Actions](https://github.com/alexup71rus/Noikos-Desktop/actions/workflows/desktop.yml) собирает приложение при изменении `main`, при проверке pull request, по тегу `v*` или вручную через **Run workflow**. На [стандартном Mac с Apple Silicon](https://docs.github.com/en/actions/reference/runners/github-hosted-runners) выполняются сборка, выборочные проверки чата, голоса и персонажа, затем повторная проверка распакованного архива. Полный набор тестов запускайте на Mac с графическим сеансом, Metal и русским системным голосом Milena.
+[GitHub Actions](https://github.com/alexup71rus/Noikos-Desktop/actions/workflows/desktop.yml) собирает приложение при изменении `main`, при проверке pull request, по тегу `v*` или вручную через **Run workflow**. На [стандартном Mac с Apple Silicon](https://docs.github.com/en/actions/reference/runners/github-hosted-runners) выполняются сборка, выборочные проверки чата, поиска, голоса и персонажа, затем повторная проверка распакованного архива. Полный набор тестов запускайте на Mac с графическим сеансом, Metal и русским системным голосом Milena.
 
 В **Artifacts** 14 дней доступны архив приложения и его контрольная сумма. Обычная сборка ветки не создаёт публичный релиз.
 

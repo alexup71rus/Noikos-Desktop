@@ -192,6 +192,8 @@ struct CatGesture {
     // from the resting height, with the bottom of the coat planted on landing.
     var lean = 0.0, lift = 0.0, tilt = 0.0, compression = 0.0
     var ear = 0.0, pupil = 0.0, squint = 0.0
+    var breeze = CGPoint.zero
+    var followThrough = CGPoint.zero
     var look = CGPoint.zero
 
     mutating func react(to pose: CatPose, phase: CompanionPhase, age t: Double, clicked: Bool, side: Double,
@@ -242,12 +244,13 @@ struct CatGesture {
             let jump = beat(t, 0.115, 0.245, 0.27, 0.43)
             let land = beat(t, 0.35, 0.44, 0.48, 0.62)
             let stare = beat(t, 0.46, 0.72, 1.02, 1.47)
-            compression += 0.126 * crouch + 0.094 * land
+            compression += 0.126 * crouch + 0.094 * land - 0.029 * jump
             lift += 54 * jump
             tilt += side * (11 * jump - 12 * stare)
             lean += side * (32 * jump - 21 * stare)
             ear += 16 * crouch - 18 * jump + 10 * land
-            pupil += 0.43 * beat(t, 0.1, 0.22, 0.9, 1.43)
+            // The leap briefly overrides the wider pupils from hovering.
+            pupil = pupil * (1 - jump) - jump + 0.43 * stare
             squint += 0.95 * crouch
         } else if phase == .happy || phase == .dance {
             let bow = beat(t, 0, 0.115, 0.17, 0.35)
@@ -255,7 +258,7 @@ struct CatGesture {
             let grin = beat(t, 0.33, 0.57, 0.82, 1.33)
             let sway = sin(t * 9.6)
             let step = sway * pose.dance
-            compression += 0.076 * bow + 0.045 * (1 - abs(sway)) * pose.dance
+            compression += 0.076 * bow + 0.045 * (1 - abs(sway)) * pose.dance - 0.018 * rise
             lift += 27 * rise + 32 * abs(step)
             tilt += 6 * grin + 12 * step
             lean += 39 * step
@@ -275,11 +278,16 @@ private struct CatIdle {
         // The inhale is shorter than the exhale. Never let a periodic breath
         // turn into a repeating sequence of identical gestures.
         let breath = sin(1.86 * time + 0.31 * sin(0.73 * time))
-        g.compression = 0.011 * (1 - breath)
+        g.compression = 0.008 - 0.015 * breath
+        let drift = 2.85 * time + 0.48 * sin(1.1 * time)
+        g.breeze.x = 50 * sin(drift) + 10 * sin(5.2 * time)
+        g.breeze.y = 42 * cos(drift) + 8 * sin(4.1 * time)
         guard resting else {
             start = max(start, time + 1.6)
             return g
         }
+        g.tilt = 1.15 * sin(1.28 * time + 0.28 * breath)
+        g.lean = 5 * sin(1.28 * time)
         let t = time - start
         guard t >= 0 else { return g }
         if t >= 2.4 {
@@ -291,25 +299,25 @@ private struct CatIdle {
         switch habit {
         case .flick:
             g.ear = -18 * beat(t, 0, 0.08, 0.105, 0.22) - 10 * beat(t, 0.29, 0.36, 0.38, 0.54)
-            g.tilt = 5 * beat(t, 0.12, 0.36, 0.68, 1.28)
+            g.tilt += 5 * beat(t, 0.12, 0.36, 0.68, 1.28)
         case .sniff:
             let sniff = beat(t, 0, 0.1, 0.13, 0.25) + 0.8 * beat(t, 0.3, 0.39, 0.43, 0.59)
             g.lift = 24 * sniff
             g.pupil = 0.2 * sniff
             g.look.y = -0.62 * sniff
-            g.tilt = side * 4 * sniff
+            g.tilt += side * 4 * sniff
         case .drowse:
             let nod = beat(t, 0, 0.96, 1.28, 1.49)
             g.compression += 0.062 * nod
             g.squint = 0.86 * nod
-            g.tilt = side * 7 * nod
+            g.tilt += side * 7 * nod
             g.ear = 10 * nod
             g.pupil = 0.3 * beat(t, 1.31, 1.48, 1.66, 2.18)
         case .peek:
             let peek = beat(t, 0, 0.32, 0.93, 1.6)
             g.look.x = side * beat(t, 0, 0.13, 0.83, 1.28)
-            g.tilt = 9 * side * peek
-            g.lean = 26 * side * peek
+            g.tilt += 9 * side * peek
+            g.lean += 26 * side * peek
             g.ear = -10 * peek
         }
         return g
@@ -339,6 +347,8 @@ private struct CatJoints {
     private var lean = CatSpring(), lift = CatSpring(), tilt = CatSpring()
     private var ear = CatSpring(), compression = CatSpring(), pupil = CatSpring()
     private var lookX = CatSpring(), lookY = CatSpring(), lids = CatSpring()
+    private var breezeX = CatSpring(), breezeY = CatSpring()
+    private var tipsX = CatSpring(), tipsY = CatSpring()
 
     mutating func follow(_ target: CatGesture, delta: Double) -> CatGesture {
         var g = target
@@ -351,6 +361,14 @@ private struct CatJoints {
         g.compression = compression.follow(target.compression, delta: delta, frequency: 29, decay: 25)
         g.pupil = pupil.follow(target.pupil, delta: delta, frequency: 16, decay: 17)
         g.ear = ear.follow(target.ear - 0.65 * (target.tilt - g.tilt), delta: delta, frequency: 24, decay: 16)
+        g.breeze.x = breezeX.follow(target.breeze.x, delta: delta, frequency: 15, decay: 15)
+        g.breeze.y = breezeY.follow(target.breeze.y, delta: delta, frequency: 15, decay: 15)
+        // The tips trail the crown on turns and rebound after a landing.
+        let crownX = g.lean + 8.5 * g.tilt
+        let crownY = 870 * g.compression - g.lift
+        let trailX = tipsX.follow(crownX, delta: delta, frequency: 17, decay: 11) - crownX
+        let trailY = tipsY.follow(crownY, delta: delta, frequency: 21, decay: 14) - crownY
+        g.followThrough = CGPoint(x: 45 * tanh(trailX / 80), y: 23 * tanh(trailY / 110))
         return g
     }
 }

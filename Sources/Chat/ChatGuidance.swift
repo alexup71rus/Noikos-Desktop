@@ -42,7 +42,7 @@ struct ChatGuidance: Codable, Equatable, Sendable {
             let offline = tools.contains(where: ToolGroup.kiwix.includes)
             if web {
                 if search == .wikipedia { instructions.append(rules.wikipedia) }
-                if offline { instructions.append(rules.offlineOnly) }
+                if offline && search != .noikos { instructions.append(rules.offlineOnly) }
             } else if offline {
                 instructions.append(rules.noWeb)
             }

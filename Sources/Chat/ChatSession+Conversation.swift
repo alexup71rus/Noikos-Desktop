@@ -62,7 +62,8 @@ extension ChatSession {
         let runtime = Self.runtimeDescription(profile: request.remote, localID: request.model?.id ?? "",
                                               limit: request.limit, vision: request.capabilities.vision)
         var previousCalls = Set<String>()
-        let links = ArticleLinks(items[index - 1].text)
+        let searchProvider = hub.webSearchProvider
+        let links = ArticleLinks(items[index - 1].text, offline: searchProvider == .noikos)
         var repairs = 0
         var toolNamesByStep: [[String]] = []
         var guidanceByStep = [ChatGuidance]()
@@ -75,7 +76,9 @@ extension ChatSession {
             try Task.checkCancellation()
             let atLimit = round == ToolSpec.maximumRounds || previousCalls.count >= ToolSpec.maximumCallsPerRequest
             var tools = atLimit ? [] : try toolCatalog(plan)
-            if links.forbidsReading || (links.urls.isEmpty && items[index].sources.isEmpty) {
+            if searchProvider != hub.webSearchProvider {
+                tools.removeAll(where: ToolGroup.web.includes)
+            } else if links.forbidsReading || (links.urls.isEmpty && items[index].sources.isEmpty) {
                 tools.removeAll { $0.name == "web_read" }
             }
             if let screenControl, round == 0, allowTools, toolsEnabled {
@@ -142,6 +145,9 @@ extension ChatSession {
                     let available = try toolCatalog(plan)
                     guard available.contains(where: { $0.name == call.name }) else {
                         throw NoikosError("Инструмент больше недоступен.")
+                    }
+                    if ToolGroup.web.toolNames.contains(call.name), searchProvider != hub.webSearchProvider {
+                        throw NoikosError("Поисковая система изменилась. Повторите запрос.")
                     }
                     result = try await execute(call, remote: request.remote != nil, limit: request.limit,
                                                preceding: messages + toolRound, voice: voice,

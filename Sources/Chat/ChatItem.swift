@@ -45,6 +45,8 @@ struct SearchPage: Codable, Identifiable {
     let url: URL
     var snippet: String?
     var published: String?
+    var savedDate: String?
+    var savedDateLabel: String? { savedDate.map { "Копия от \($0)" } }
     var id: URL { url }
 }
 

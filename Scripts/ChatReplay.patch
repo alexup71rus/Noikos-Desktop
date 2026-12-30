@@ -1,0 +1,25 @@
+--- ChatReplay.swift
++++ ChatReplay.swift
+@@ -8,7 +8,10 @@
+     let urls: [URL]
+     let request: String
+
+-    init(_ text: String) {
++    private let offline: Bool
++
++    init(_ text: String, offline: Bool = false) {
++        self.offline = offline
+         let input = text.replacingOccurrences(of: #"\:"#, with: ":").replacingOccurrences(of: #"\/"#, with: "/")
+         var found: [URL] = []
+         var prompt = input
+@@ -44,7 +47,9 @@
+     }
+
+     var forbidsReading: Bool {
+-        request.range(of: #"\b(?:не (?:надо |нужно |стоит )?(?:открыва|открыт|чита|прочита|переход|заход|загружа|ходи|используй интернет|лезь)|без (?:перехода|интернета|открытия)|do not (?:open|read|visit|fetch)|don['’]t (?:open|read|visit|fetch))"#, options: .regularExpression) != nil
++        if !offline, request.range(of: #"\b(?:не (?:надо |нужно |стоит )?используй интернет|без интернета)"#,
++                                   options: .regularExpression) != nil { return true }
++        return request.range(of: #"\b(?:не (?:надо |нужно |стоит )?(?:открыва|открыт|чита|прочита|переход|заход|загружа|ходи|лезь)|без (?:перехода|открытия)|do not (?:open|read|visit|fetch)|don['’]t (?:open|read|visit|fetch))"#, options: .regularExpression) != nil
+     }
+
+     func resolve(_ argument: String) throws -> URL {
