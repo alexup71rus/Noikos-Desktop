@@ -18,9 +18,10 @@ concurrency:
 jobs:
   mac:
     name: macOS · Apple Silicon
-    runs-on: macos-26
+    runs-on: xcode-27
     timeout-minutes: 45
     env:
+      DEVELOPER_DIR: /Applications/Xcode_27.3.app/Contents/Developer
       SIGN_IDENTITY: '-'
       JOBS: '3'
     steps:
@@ -40,6 +41,7 @@ jobs:
         run: |
           test "$(uname -m)" = arm64
           xcodebuild -version
+          swift --version
           cargo --version
           if ! arch -x86_64 /usr/bin/true; then
             sudo softwareupdate --install-rosetta --agree-to-license
