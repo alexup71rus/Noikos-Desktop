@@ -16,7 +16,7 @@
          if let data = defaults.data(forKey: Self.key),
             let saved = try? JSONDecoder().decode([DocumentSource].self, from: data) {
              sources = saved
-@@ -159,23 +156,18 @@
+@@ -159,23 +156,19 @@
          } onCancel: { task.cancel() }
          guard !Task.isCancelled else { return }
          for source in snapshot where sources.contains(source) {
@@ -29,10 +29,11 @@
          }
      }
 
--    func execute(name: String, path: String, query: String, offset: Int, cursor: String = "",
+     func execute(name: String, path: String, query: String, offset: Int, cursor: String = "",
 -                 resultBytes: Int = 16_384) async throws -> String {
-+    func execute(name: String, path: String, query: String, offset: Int, cursor: String = "") async throws -> String {
-         let enabled = sources.filter(\.enabled)
+-        let enabled = sources.filter(\.enabled)
++                 allowedSources: [String: String]? = nil) async throws -> String {
++        let enabled = sources.filter { $0.enabled && (allowedSources == nil || allowedSources?[$0.id] == $0.chatAccessID) }
          let localURL = localURL
 -        let pdfCache = pdfCache
          let id = UUID()
@@ -43,7 +44,7 @@
          }
          operations[id] = task
          defer { operations.removeValue(forKey: id) }
-@@ -194,12 +186,9 @@
+@@ -194,12 +187,9 @@
          }
      }
 

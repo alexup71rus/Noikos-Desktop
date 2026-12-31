@@ -543,17 +543,21 @@ final class WebSearchTests: XCTestCase {
         }
     }
 
-    @MainActor func testChangingProviderInvalidatesPendingApproval() async throws {
-        let data = try ChatFixture(webSearch: { _, _, _ in
-            XCTFail("Search sent to a different provider")
-            return ""
+    @MainActor func testChangingDefaultProviderKeepsTheApprovedDestination() async throws {
+        let data = try ChatFixture(webSearch: { query, provider, _ in
+            XCTAssertEqual(query, "Swift")
+            XCTAssertEqual(provider, .duckDuckGo)
+            return try toolJSON(["provider": provider.rawValue, "results": [["url": "https://swift.org", "title": "Swift"]]])
         })
         defer { data.close() }
         try await data.withModel()
         data.hub.webEnabled = true
         let chat = data.session(ScriptedEngine([
             { _, _ in Reply(text: "", calls: [ToolCall(name: "web_search", arguments: ["query": "Swift"])]) },
-            { _, _ in Reply(text: "Поиск отменён.") }
+            { messages, _ in
+                XCTAssertTrue(messages.last?.text.contains("DuckDuckGo") == true)
+                return Reply(text: "Поиск завершён.")
+            }
         ]))
         chat.toolsEnabled = true
         chat.selectedGroup = .web
@@ -564,7 +568,7 @@ final class WebSearchTests: XCTestCase {
         data.hub.webSearchProvider = .wikipedia
         chat.answer(true)
         try await data.wait { !chat.busy }
-        XCTAssertTrue(chat.items.last?.activities.first?.failed == true)
+        XCTAssertEqual(chat.items.last?.activities.first?.search?.provider, "DuckDuckGo")
     }
 
     @MainActor func testApprovedSearchProvidesEvidenceAndClickableSources() async throws {

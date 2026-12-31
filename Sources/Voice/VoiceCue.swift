@@ -15,7 +15,7 @@ enum VoiceCue: String, CaseIterable, Codable {
         switch tool {
         case "web_search": self = .web
         case "web_read": self = .page
-        case "kiwix_search", "render_quiz": self = .knowledge
+        case "kiwix_search": self = .knowledge
         case "fact_search": self = .memory
         case "library_list", "library_search", "library_read": self = .documents
         case "weather": self = .weather

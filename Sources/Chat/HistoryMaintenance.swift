@@ -36,8 +36,9 @@ final class HistoryMaintenance {
             if case .ready(let key, _) = state { return key }
             return nil
         }.removeDuplicates().sink { [weak self] key in
-            if key == nil { self?.interrupt() }
-            else { self?.schedule(.opened) }
+            guard let self else { return }
+            if key == nil { interrupt() }
+            else if running != .answered { schedule(.opened) }
         }.store(in: &subscriptions)
         memory.releasing.sink { [weak self] in self?.interrupt() }.store(in: &subscriptions)
         memory.$target.dropFirst().sink { [weak self] _ in self?.interrupt() }.store(in: &subscriptions)
@@ -58,31 +59,6 @@ final class HistoryMaintenance {
                 self?.interrupt(prioritizingInput: true)
             } else { self?.schedule(.answered) }
         }.store(in: &subscriptions)
-        chat.$settings.map { [weak chat] value in
-            (value.effectiveLimit(chat?.capabilities ?? .init()), value.autoCompact, value.thinking)
-        }
-            .removeDuplicates(by: ==).dropFirst().sink { [weak self] _ in
-                self?.schedule(.opened)
-            }.store(in: &subscriptions)
-        // A renamed role has the same prompt. Sampling settings and edits to
-        // other roles must leave an in-flight prefill or summary undisturbed.
-        chat.roles.$entries.combineLatest(chat.roles.$defaultID, chat.roles.$selection)
-            .map { entries, fallback, selected in
-                entries.first { $0.id == (selected ?? fallback) }?.instructions
-                    ?? entries.first { $0.id == fallback }?.instructions ?? AssistantRole.standard.instructions
-            }
-            .removeDuplicates().dropFirst().sink { [weak self] _ in
-                self?.schedule(.opened)
-            }.store(in: &subscriptions)
-        let sources = chat.hub.$webEnabled.combineLatest(chat.hub.$kiwixEnabled, chat.hub.$factsEnabled, chat.hub.$libraryEnabled)
-        chat.$toolsEnabled.combineLatest(sources, chat.hub.$mcpEnabled)
-            .map { enabled, sources, mcp in enabled ? [sources.0, sources.1, sources.2, sources.3, mcp] : [] }
-            .removeDuplicates().dropFirst().sink { [weak self] _ in
-                self?.schedule(.opened)
-            }.store(in: &subscriptions)
-        chat.adapters.selectionChanged
-            .debounce(for: .milliseconds(300), scheduler: DispatchQueue.main)
-            .sink { [weak self] in self?.schedule(.opened) }.store(in: &subscriptions)
         workspace.$switching.dropFirst().filter { $0 }
             .sink { [weak self] _ in self?.interrupt() }.store(in: &subscriptions)
         workspace.$changingMessage.dropFirst().sink { [weak self] changing in
@@ -139,10 +115,11 @@ final class HistoryMaintenance {
             defer { if id == ticket { finish() } }
             let memory = workspace.modelMemory
             let chat = workspace.chat
-            guard memory.isLoaded, !workspace.switching, !workspace.changingMessage else { return }
-            if trigger == .opened && !memory.shouldPrepareHistory { return }
+            guard case .ready(let resident, _) = memory.state, resident == chat.conversationWeightTarget,
+                  !workspace.switching, !workspace.changingMessage else { return }
+            if trigger == .opened && !(memory.preloadEnabled && memory.preloadHistoryEnabled) { return }
             if trigger == .answered {
-                guard chat.settings.autoCompact, let last = chat.items.last, last.problem == nil,
+                guard chat.conversationSettings.autoCompact, let last = chat.items.last, last.problem == nil,
                       !last.failedToolResponse, last.interruption == nil,
                       ContextUsage(tokens: chat.usage, limit: chat.contextLimit).reachedCompactionThreshold else { return }
             }

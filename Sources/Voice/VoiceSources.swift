@@ -49,7 +49,6 @@ struct VoiceSources: Codable, Equatable {
     @MainActor
     func excludes(_ info: SkillInfo) -> Bool {
         guard skills, info.servers.isEmpty else { return true }
-        if !knowledge && (info.cardSkillID ?? info.id) == "quiz" { return true }
         return info.uses.contains { name in
             if name == "weather" { return !weather }
             if ["exchange_rates", "reminder_list"].contains(name) { return false }

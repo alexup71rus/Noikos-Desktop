@@ -22,6 +22,7 @@ struct SkillServerPreferences: View {
                                 Text(server.displayEndpoint).foregroundStyle(.secondary).font(.caption).textSelection(.enabled)
                             }
                         }
+                        .disabled(!hub.mcpEnabled && !hub.isApproved(server))
                         if server.url.scheme?.lowercased() == "https" && hub.isApproved(server) {
                             SecretEditor(provider: "Bearer", saved: ToolSecrets.get(hub.skillSecretAccount(server.url)) != nil) {
                                 try hub.setSkillBearer($0, for: server)
@@ -33,7 +34,7 @@ struct SkillServerPreferences: View {
                 Text("Серверы из навыков")
             } footer: {
                 Text("Включайте только знакомые адреса. Разрешение действует для навыков с этим адресом. Каждый вызов потребует отдельного подтверждения.")
-            }.disabled(!hub.mcpEnabled)
+            }
         }
     }
 }
@@ -50,8 +51,7 @@ struct ToolsPreferences: View {
             Section {
                 Toggle("Использовать инструменты и навыки", isOn: $chat.toolsEnabled)
             } footer: {
-                Text("Модель видит только включённые источники. Запуск программ и команд из чата недоступен.")
-                if let advice = chat.toolChangeAdvice { Text(advice) }
+                Text("Набор инструментов выбирается при первом сообщении.")
             }
             Section {
                 Toggle("Память", isOn: $hub.factsEnabled)

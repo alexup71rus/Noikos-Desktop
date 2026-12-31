@@ -88,10 +88,16 @@ final class DocumentTests: XCTestCase {
         try "За пределами папки".write(to: outside, atomically: true, encoding: .utf8)
         try FileManager.default.createSymbolicLink(at: folder.appending(path: "link.txt"), withDestinationURL: outside)
 
+        let beforeSelection = data.hub.chatPreferences
         try await data.hub.documents.add([folder], kind: .folder)
         let sources = DocumentSources(defaults: data.defaults, localURL: data.root.appending(path: "Library"))
         let source = try XCTUnwrap(sources.sources.first(where: { !$0.isLocal }))
         let path = source.id + "/Смета/май.txt"
+        do {
+            _ = try await data.hub.execute(ToolCall(name: "library_read", arguments: ["path": path]),
+                                           preferences: beforeSelection)
+            XCTFail("An existing chat read a source enabled after it began")
+        } catch { }
         let found = try await sources.execute(name: "library_search", path: "", query: "видимый", offset: 0)
         XCTAssertTrue(found.contains("Видимый текст"))
         let contents = try await sources.execute(name: "library_read", path: path, query: "", offset: 0)

@@ -311,6 +311,7 @@ final class SessionTests: XCTestCase {
                 ])
             },
             { _, _ in Reply(text: "Unavailable") },
+            { _, tools in XCTAssertTrue(tools.contains { $0.name == "fact_search" }); return Reply(text: "Still enabled") },
             { _, tools in XCTAssertTrue(tools.isEmpty); return Reply(text: "Offline") }
         ])
         let session = data.session(engine)
@@ -324,11 +325,16 @@ final class SessionTests: XCTestCase {
         session.selectedGroup = .facts
         session.toolsEnabled = false
         XCTAssertNil(session.selectedGroup)
-        session.draft = "No tools"
+        session.draft = "Continue"
         session.send()
         try await data.wait { !session.busy }
-        XCTAssertEqual(session.items.last?.text, "Offline")
-        await session.saveForBackground()
+        XCTAssertEqual(session.items.last?.text, "Still enabled")
+        let next = data.session(engine, history: "new")
+        next.draft = "No tools"
+        next.send()
+        try await data.wait { !next.busy }
+        XCTAssertEqual(next.items.last?.text, "Offline")
+        await next.saveForBackground()
     }
 
     @MainActor func testDecliningSecondCallPreservesOnlyTheFirstResult() async throws {

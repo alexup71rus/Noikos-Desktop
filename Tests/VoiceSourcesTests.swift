@@ -105,8 +105,8 @@ final class VoiceSourcesTests: XCTestCase {
                 return Reply(text: "Default sources")
             },
             { _, tools in
-                XCTAssertEqual(Set(tools.map(\.name)), ["kiwix_search"])
-                return Reply(text: "Web disabled globally")
+                XCTAssertEqual(Set(tools.map(\.name)), ["web_search", "kiwix_search"])
+                return Reply(text: "Original sources")
             },
             { _, tools in
                 XCTAssertEqual(Set(tools.map(\.name)), ["fact_search", "library_list", "library_read", "library_search",
@@ -122,8 +122,11 @@ final class VoiceSourcesTests: XCTestCase {
                 return Reply(text: "Tools off")
             }
         ])
-        let chat = ChatSession(catalog: fixture.models, skills: fixture.skills, hub: hub, engine: engine,
-                               defaults: fixture.defaults)
+        func session() -> ChatSession {
+            ChatSession(catalog: fixture.models, skills: fixture.skills, hub: hub, engine: engine,
+                        defaults: fixture.defaults)
+        }
+        let chat = session()
         defer { chat.stop() }
 
         chat.send(spokenText: "Hello", voiceSources: VoiceSources())
@@ -133,7 +136,7 @@ final class VoiceSourcesTests: XCTestCase {
         hub.webEnabled = false
         chat.send(spokenText: "Hello again", voiceSources: VoiceSources())
         try await fixture.wait { !chat.busy }
-        XCTAssertEqual(chat.items.last?.text, "Web disabled globally")
+        XCTAssertEqual(chat.items.last?.text, "Original sources")
 
         hub.webEnabled = true
         var sources = VoiceSources()
@@ -142,20 +145,23 @@ final class VoiceSourcesTests: XCTestCase {
         sources.memory = true
         sources.documents = true
         sources.skills = true
-        chat.send(spokenText: "Use selected sources", voiceSources: sources)
-        try await fixture.wait { !chat.busy }
-        XCTAssertEqual(chat.items.last?.text, "Selected sources")
+        let selected = session()
+        selected.send(spokenText: "Use selected sources", voiceSources: sources)
+        try await fixture.wait { !selected.busy }
+        XCTAssertEqual(selected.items.last?.text, "Selected sources")
 
-        chat.selectedGroup = .web
-        chat.draft = "Use the typed web source"
-        chat.send()
-        try await fixture.wait { !chat.busy }
-        XCTAssertEqual(chat.items.last?.text, "Typed with web")
+        let typed = session()
+        typed.selectedGroup = .web
+        typed.draft = "Use the typed web source"
+        typed.send()
+        try await fixture.wait { !typed.busy }
+        XCTAssertEqual(typed.items.last?.text, "Typed with web")
 
-        chat.toolsEnabled = false
-        chat.send(spokenText: "Answer from model knowledge", voiceSources: sources)
-        try await fixture.wait { !chat.busy }
-        XCTAssertEqual(chat.items.last?.text, "Tools off")
+        typed.toolsEnabled = false
+        let disabled = session()
+        disabled.send(spokenText: "Answer from model knowledge", voiceSources: sources)
+        try await fixture.wait { !disabled.busy }
+        XCTAssertEqual(disabled.items.last?.text, "Tools off")
     }
 
     func testOptedInVoiceCanReadAFactAndAnImportedDocument() async throws {

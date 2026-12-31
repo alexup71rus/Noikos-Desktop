@@ -2,27 +2,18 @@ import Foundation
 
 extension ChatSession {
     func loadSkill(_ id: String) throws -> ActiveSkill {
-        try skills.activate(ToolCall(name: SkillLibrary.activationName, arguments: ["name": id]))
+        try withConversationSkills {
+            try skills.activate(ToolCall(name: SkillLibrary.activationName, arguments: ["name": id]))
+        }
     }
 
     // Explicit local preview from the picker. It never submits a prompt,
     // changes the selected tool or registers a skill server.
     func openCard(_ id: String) async throws -> Artifact {
         guard skills.canOpenCard(id) else { throw NoikosError("Карточка недоступна без параметров.") }
-        let skill = try loadSkill(id)
-        let deck = try await quizDeck(for: skill, arguments: [:])
+        let skill = try skills.activate(ToolCall(name: SkillLibrary.activationName, arguments: ["name": id]))
         try Task.checkCancellation()
-        return try skill.render([:], quiz: deck)
-    }
-
-    private func quizDeck(for skill: ActiveSkill, arguments: [String: Any], onRead: () -> Void = {}) async throws -> QuizDeck? {
-        guard skill.builtInCard == .quiz else { return nil }
-        if skill.isAuthored && !skill.requestedTools.contains("kiwix_search") {
-            return QuizDeck(notice: "В навыке не выбран Kiwix.")
-        }
-        guard hub.kiwixEnabled else { return QuizDeck(notice: "Kiwix выключен.") }
-        if hub.kiwix.enabledCount > 0 { onRead() }
-        return try await hub.kiwix.quiz(topic: arguments["topic"] as? String ?? "")
+        return try skill.render([:])
     }
 
     func updateActiveServers() {
@@ -32,11 +23,11 @@ extension ChatSession {
     func activate(_ skill: ActiveSkill, callID: String? = nil, continuing: Bool = false,
                           voice: VoiceSources? = nil) throws {
         if let voice {
-            guard let info = availableSkills.first(where: { $0.id == skill.id }), !voice.excludes(info),
+            guard let info = conversationSkills.first(where: { $0.id == skill.id }), !voice.excludes(info),
                   skill.servers.isEmpty else { throw NoikosError("Навык недоступен в голосовом режиме.") }
         }
         try SkillRuntime.check(skill)
-        if let tool = skill.renderer, tool.name == ChatToolCatalog.toolName || hub.specs().contains(where: { $0.name == tool.name }) {
+        if let tool = skill.renderer, tool.name == ChatToolCatalog.toolName || hub.specs(preferences: conversationToolPreferences).contains(where: { $0.name == tool.name }) {
             throw NoikosError("Имя инструмента навыка совпадает со встроенным.")
         }
         let previous = active
@@ -44,7 +35,7 @@ extension ChatSession {
         updated[skill.id] = skill
         setActiveSkills(updated)
         do {
-            try checkSources(for: skill, tools: voice?.tools(in: runtime) ?? availableTools, voice: voice)
+            try checkSources(for: skill, tools: conversationToolSpecs(voice: voice), voice: voice)
         } catch {
             setActiveSkills(previous)
             throw error
@@ -58,7 +49,7 @@ extension ChatSession {
         if let source = skill.source, !tools.contains(where: source.includes) {
             throw NoikosError("Источник «\(source.rawValue)» недоступен. Проверьте настройки.")
         }
-        guard skill.servers.isEmpty || hub.mcpEnabled && skill.servers.allSatisfy(hub.isApproved) else {
+        guard skill.servers.isEmpty || conversationToolPreferences.mcpEnabled && hub.mcpEnabled && skill.servers.allSatisfy(conversationMCPApproved) else {
             throw NoikosError("Включите MCP и разрешите серверы навыка в настройках «Серверы MCP».")
         }
         let names = Set(tools.map(\.name))
@@ -74,15 +65,16 @@ extension ChatSession {
                  allowedReadURLs: Set<URL> = [], includeKiwix: Bool = false) async throws -> String {
         let row = items.count - 1
         let idx = items[row].activities.count
-        let binding = runtime.binding(call.name)
+        let binding = withConversationSkills { runtime.binding(call.name) }
+        let toolPreferences = conversationToolPreferences
         let renderer = active.values.first(where: { $0.renderer?.name == call.name })
         let permission = hub.permissionRevision
         let mcpCall = binding == nil && renderer == nil ? try hub.proposal(for: call) : nil
         let detail = Self.json(mcpCall?.arguments ?? call.arguments)
         let mcpTitle = mcpCall.map { $0.command.route.server + " · " + $0.command.name }
-        let localSearch = hub.webSearchProvider == .noikos && ToolGroup.web.toolNames.contains(call.name)
+        let localSearch = toolPreferences.searchProvider == .noikos && ToolGroup.web.toolNames.contains(call.name)
         let searchTitle = includeKiwix ? "Noikos Search + Kiwix" : "Noikos Search"
-        let title = localSearch ? searchTitle : mcpTitle ?? binding?.title ?? availableSkills.first { $0.artifactTool == call.name }?.title ?? ToolActivity.label(call.name)
+        let title = localSearch ? searchTitle : mcpTitle ?? binding?.title ?? conversationSkills.first { $0.artifactTool == call.name }?.title ?? ToolActivity.label(call.name)
         self[response: row].status = nil
         let readsPersonalData = localSearch || mcpCall != nil || binding?.destination != nil ||
             (binding?.privateRead ?? (call.name.hasPrefix("library_") || ["fact_search", "kiwix_search"].contains(call.name)))
@@ -102,10 +94,10 @@ extension ChatSession {
             }
         }
         do {
-            let freshURL = try hub.freshWebReadURL(call, question: items[row - 1].text, allowedURLs: allowedReadURLs)
+            let freshURL = try hub.freshWebReadURL(call, question: items[row - 1].text, allowedURLs: allowedReadURLs, preferences: toolPreferences)
             let privateRead = remote && readsPersonalData
             let outbound = freshURL != nil || !localSearch && (binding?.network ?? ToolGroup.web.toolNames.contains(call.name))
-            let searchProvider = hub.webSearchProvider
+            let searchProvider = toolPreferences.searchProvider
             let trusted = active.values.allSatisfy { skills.isBundled($0.id) }
             let weather = trusted && binding.map { hub.isBuiltInWeather($0, skills: skills) } == true
             let voiceRead = voice.map { sources in
@@ -140,9 +132,6 @@ extension ChatSession {
                     if freshURL != nil { throw NoikosError("Загрузка оригинала отменена.") }
                     throw ToolApprovalDenied()
                 }
-                if ToolGroup.web.toolNames.contains(call.name), searchProvider != hub.webSearchProvider {
-                    throw NoikosError("Поисковая система изменилась. Подтвердите новый запрос.")
-                }
             }
             if mutates {
                 self[response: row].activities[idx].writeState = .executing
@@ -150,18 +139,18 @@ extension ChatSession {
             }
             try Task.checkCancellation()
             let result: String
-            guard toolsEnabled else { throw NoikosError("Инструменты выключены.") }
+            guard conversationToolsEnabled else { throw NoikosError("Инструменты выключены.") }
             if let mcpCall {
                 let receipt = try await hub.executeApproved(mcpCall)
-                result = toolsEnabled ? receipt ?? Self.hiddenReceipt : Self.hiddenReceipt
+                result = conversationToolsEnabled ? receipt ?? Self.hiddenReceipt : Self.hiddenReceipt
             } else if let binding {
-                guard (binding.destination == nil || permission == hub.permissionRevision), runtime.isCurrent(binding) else { throw NoikosError("Инструмент навыка отключён.") }
+                guard (binding.destination == nil || permission == hub.permissionRevision), withConversationSkills({ runtime.isCurrent(binding) }) else { throw NoikosError("Инструмент навыка отключён.") }
                 beganReading()
                 let output = try await binding.invoke(call, hub: hub)
                 // A returned receipt survives cancellation. Re-check permission before presenting it.
                 if !mutates { try Task.checkCancellation() }
-                if toolsEnabled, (binding.destination == nil || permission == hub.permissionRevision), runtime.isCurrent(binding) {
-                    let response = runtime.present(output, via: binding)
+                if conversationToolsEnabled, (binding.destination == nil || permission == hub.permissionRevision), withConversationSkills({ runtime.isCurrent(binding) }) {
+                    let response = withConversationSkills { runtime.present(output, via: binding) }
                     if let card = response.card {
                         self[response: row].artifacts.append(card)
                         self[response: row].recordCard(output.text)
@@ -179,9 +168,11 @@ extension ChatSession {
                 stageSkillDraft(try SkillDraft.proposal(call))
                 result = "Черновик готов. Только пользователь может сохранить его в редакторе."
             } else if call.name == SkillLibrary.listingName {
-                result = skills.catalog(call.arguments, excluding: Set(active.keys).union(excludedSkillIDs(voice: voice)))
+                result = withConversationSkills {
+                    skills.catalog(call.arguments, excluding: Set(active.keys).union(excludedSkillIDs(voice: voice)))
+                }
             } else if call.name == SkillLibrary.activationName {
-                let skill = try skills.activate(call)
+                let skill = try withConversationSkills { try skills.activate(call) }
                 try activate(skill, callID: call.id, voice: voice)
                 if skill.instant {
                     result = "Открыта карточка «" + (call.arguments["name"] as? String ?? skill.id) + "»."
@@ -196,12 +187,11 @@ extension ChatSession {
                     self[response: row].recordCard("Открыта карточка «" + artifact.title + "».")
                 }
             } else if let skill = renderer {
-                let deck = voice?.knowledge == false ? nil : try await quizDeck(for: skill, arguments: call.arguments, onRead: beganReading)
                 try Task.checkCancellation()
-                guard toolsEnabled, active[skill.id]?.renderer?.name == call.name else {
+                guard conversationToolsEnabled, active[skill.id]?.renderer?.name == call.name else {
                     throw NoikosError("Инструмент навыка отключён.")
                 }
-                let artifact = try skill.render(call.arguments, quiz: deck)
+                let artifact = try skill.render(call.arguments)
                 if skill.standaloneCard {
                     let previous = items[row].recentCard
                     self[response: row].recentCard = .init(skillID: skill.id,
@@ -209,22 +199,16 @@ extension ChatSession {
                                                   rendered: true)
                 }
                 self[response: row].artifacts.append(artifact)
-                if let deck {
-                    let source = deck.questions.isEmpty ? "Встроенные вопросы. " + (deck.notice ?? "") :
-                        "Вопросов из Kiwix — \(deck.questions.count)."
-                    result = "Викторина открыта. " + source +
-                        " Вопросы и ответы доступны только игрокам внутри карточки. Предложи нажать «Начать игру»."
-                } else {
-                    let shown = "Карточка «" + artifact.title + "» показана в чате."
-                    result = shown + " " + (artifact.initialResult ?? "Дальнейшие действия в ней видит только пользователь.")
-                }
+                let shown = "Карточка «" + artifact.title + "» показана в чате."
+                result = shown + " " + (artifact.initialResult ?? "Дальнейшие действия в ней видит только пользователь.")
                 self[response: row].recordCard(skill.instant ? "Открыта карточка «" + title + "»." : detail)
             } else {
-                guard availableTools.contains(where: { $0.name == call.name }) else {
+                guard conversationToolSpecs(voice: voice).contains(where: { $0.name == call.name }) else {
                     throw NoikosError("Инструмент больше недоступен.")
                 }
                 let response = try await hub.execute(call, question: items[row - 1].text, allowedReadURLs: allowedReadURLs,
-                                                     contextLimit: limit, freshReadApproved: freshURL != nil, onRead: beganReading)
+                                                     contextLimit: limit, freshReadApproved: freshURL != nil,
+                                                     preferences: toolPreferences, onRead: beganReading)
                 if !mutates { try Task.checkCancellation() }
                 if call.name == "kiwix_search" {
                     let match = try JSONDecoder().decode(KiwixResults.self, from: Data(response.utf8))
@@ -238,15 +222,12 @@ extension ChatSession {
                     if call.name == "web_read", call.arguments["offset"] != nil {
                         try evidence.pages.first?.checkContinuation(after: items[row].activities)
                     }
-                    if includeKiwix, toolsEnabled, hub.kiwixEnabled, hub.kiwix.enabledCount > 0,
+                    if includeKiwix, conversationToolsEnabled, hub.hasArchives(in: toolPreferences),
                        let query = call.arguments["query"] as? String {
                         let match = try? await hub.kiwix.search(query.trimmingCharacters(in: .whitespacesAndNewlines),
-                                                                question: items[row - 1].text)
+                                                                question: items[row - 1].text, allowedArchives: toolPreferences.kiwixArchives)
                         try Task.checkCancellation()
-                        guard toolsEnabled, hub.webEnabled, hub.webSearchProvider == .noikos else {
-                            throw NoikosError("Настройки поиска изменились.")
-                        }
-                        if hub.kiwixEnabled, hub.kiwix.enabledCount > 0 {
+                        if hub.hasArchives(in: toolPreferences) {
                             evidence = SearchEvidence(provider: evidence.provider + " + Kiwix", pages: evidence.pages,
                                                       articles: match?.results ?? [], unavailable: match?.unavailable ?? ["Kiwix"])
                             let seen = Set(items[row].references.map(\.id))

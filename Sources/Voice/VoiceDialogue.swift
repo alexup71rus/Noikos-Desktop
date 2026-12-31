@@ -242,7 +242,7 @@ final class VoiceDialogue: ObservableObject {
 
     func begin(in workspace: DesktopWorkspace, activation: Activation = .live) {
         guard enabled, !workspace.blocked, !active else { return }
-        guard usesGPTLive || (workspace.models.hasSelection && !workspace.models.checkingModel) else {
+        guard usesGPTLive || (workspace.chat.hasConversationModel && !workspace.chat.checkingConversationModel) else {
             workspace.message = "Выберите модель для разговора."
             return
         }
@@ -255,11 +255,11 @@ final class VoiceDialogue: ObservableObject {
         self.workspace = workspace
         let chat = workspace.chat
         session = chat
-        modelID = workspace.models.selectionID
+        modelID = workspace.chat.conversationSelectionID
         workspace.message = nil
         chat.error = nil
         workspace.models.selectionChanged.sink { [weak self] in
-            guard let self, self.workspace?.models.selectionID != self.modelID else { return }
+            guard let self, self.workspace?.chat.conversationSelectionID != self.modelID else { return }
             self.end()
         }.store(in: &observations)
         workspace.$switching.filter { $0 }.sink { [weak self] _ in self?.end() }.store(in: &observations)
@@ -279,19 +279,17 @@ final class VoiceDialogue: ObservableObject {
             guard let self, self.turn == notice.turn, !self.interrupted else { return }
             self.lookupChanged(notice.event)
         }.store(in: &observations)
-        if fastReplies {
-            chat.$items.sink { [weak self] items in
-                guard let self, self.stage == .waiting, !self.interrupted, self.earlySentence == nil,
-                      self.session?.canStreamVoiceEarly == true,
-                      let last = items.last, last.id == self.turn, !last.user, last.activities.isEmpty,
-                      last.problem == nil, last.interruption == nil, last.toolTurns.isEmpty,
-                      let sentence = SpokenText.firstSentence(last.text) else { return }
-                self.earlySentence = sentence
-                self.clearFeedback()
-                self.stage = .speaking
-                self.speak(sentence, kind: .reply)
-            }.store(in: &observations)
-        }
+        chat.$items.sink { [weak self] items in
+            guard let self, self.stage == .waiting, !self.interrupted, self.earlySentence == nil,
+                  self.session?.conversationFastVoice == true, self.session?.canStreamVoiceEarly == true,
+                  let last = items.last, last.id == self.turn, !last.user, last.activities.isEmpty,
+                  last.problem == nil, last.interruption == nil, last.toolTurns.isEmpty,
+                  let sentence = SpokenText.firstSentence(last.text) else { return }
+            self.earlySentence = sentence
+            self.clearFeedback()
+            self.stage = .speaking
+            self.speak(sentence, kind: .reply)
+        }.store(in: &observations)
         stage = .ready
         listen()
     }
@@ -339,7 +337,7 @@ final class VoiceDialogue: ObservableObject {
                 }
                 guard self?.cycle == id else { return }
                 self?.liveStarted = true
-                let role = workspace.roles.current.instructions
+                let role = workspace.chat.conversationRole.instructions
                 if self?.automatic == true {
                     try await live.start(key: key, voice: liveVoice, language: liveLanguage, role: role, onEvent: deliver)
                 } else {
@@ -391,8 +389,8 @@ final class VoiceDialogue: ObservableObject {
 
     private var canSubmit: Bool {
         guard let workspace, let session else { return false }
-        return workspace.chat === session && !workspace.blocked && !workspace.models.checkingModel
-            && workspace.models.hasSelection && workspace.models.selectionID == modelID
+        return workspace.chat === session && !workspace.blocked && !workspace.chat.checkingConversationModel
+            && workspace.chat.hasConversationModel && workspace.chat.conversationSelectionID == modelID
     }
 
     func cancelShortTap() {

@@ -66,10 +66,53 @@ struct PersonalFact: Codable, Identifiable {
     var text: String
 }
 
+extension DocumentSource {
+    var chatAccessID: String {
+        guard let bookmark else { return "local" }
+        return SHA256.hash(data: bookmark).map { String(format: "%02x", $0) }.joined()
+    }
+}
+
 @MainActor
 final class ToolHub: ObservableObject {
     struct WebUnavailable: LocalizedError {
         let errorDescription: String?
+    }
+
+    struct ChatPreferences: Codable {
+        let webEnabled: Bool
+        let factsEnabled: Bool
+        let libraryEnabled: Bool
+        let kiwixEnabled: Bool
+        let mcpEnabled: Bool
+        let searchProvider: SearchProvider
+        let preferRussianDomains: Bool
+        let noikosAllowsFreshRead: Bool
+        let manualMCPRoutes: [String: UUID]
+        let kiwixArchives: Set<UUID>
+        let documentSources: [String: String]
+    }
+
+    var chatPreferences: ChatPreferences {
+        .init(webEnabled: webEnabled, factsEnabled: factsEnabled, libraryEnabled: libraryEnabled,
+              kiwixEnabled: kiwixEnabled, mcpEnabled: mcpEnabled, searchProvider: webSearchProvider,
+              preferRussianDomains: preferRussianSearchDomains, noikosAllowsFreshRead: noikosAllowsFreshRead,
+              manualMCPRoutes: Dictionary(mcp.enabledNames.compactMap { name in
+                  mcp.approvalIdentity(server: name).map { (name, $0) }
+              }, uniquingKeysWith: { first, _ in first }),
+              kiwixArchives: Set(kiwix.archives.filter(\.enabled).map(\.id)),
+              documentSources: Dictionary(documents.sources.filter(\.enabled).map { ($0.id, $0.chatAccessID) },
+                                          uniquingKeysWith: { first, _ in first }))
+    }
+
+    func hasArchives(in preferences: ChatPreferences) -> Bool {
+        preferences.kiwixEnabled && kiwix.archives.contains { $0.enabled && preferences.kiwixArchives.contains($0.id) }
+    }
+
+    private func hasDocuments(in preferences: ChatPreferences) -> Bool {
+        preferences.libraryEnabled && documents.sources.contains {
+            $0.enabled && preferences.documentSources[$0.id] == $0.chatAccessID
+        }
     }
 
     typealias WebSearch = @MainActor (_ query: String, _ provider: SearchProvider, _ preferRussianDomains: Bool) async throws -> String
@@ -195,36 +238,38 @@ final class ToolHub: ObservableObject {
             skills.isBundled(binding.owner)
     }
 
-    func specs(excludingMCP server: String? = nil) -> [ToolSpec] {
+    func specs(excludingMCP server: String? = nil, preferences: ChatPreferences? = nil) -> [ToolSpec] {
+        let settings = preferences ?? chatPreferences
         var tools: [ToolSpec] = []
-        if webEnabled {
-            if webSearchProvider == .noikos {
+        if settings.webEnabled {
+            if settings.searchProvider == .noikos {
                 tools.append(.object("web_search", "Поиск по локальным копиям сайтов. Сведения могут устареть.", ["query"]))
                 tools.append(.object("web_read", "Прочитать сохранённую копию HTTPS-страницы по ссылке из сообщения или поиска.", ["url"]))
             } else {
-                tools.append(CoreToolSpecs.webSearch(hasSearchProvider: webSearchProvider != .wikipedia))
+                tools.append(CoreToolSpecs.webSearch(hasSearchProvider: settings.searchProvider != .wikipedia))
                 tools.append(CoreToolSpecs.webRead)
             }
         }
-        if factsEnabled {
+        if settings.factsEnabled {
             tools += CoreToolSpecs.facts
         }
-        if kiwixEnabled && kiwix.enabledCount > 0 {
+        if hasArchives(in: settings) {
             tools.append(CoreToolSpecs.kiwix)
         }
-        if libraryEnabled && documents.enabledCount > 0 {
+        if hasDocuments(in: settings) {
             tools += CoreToolSpecs.files
         }
-        if mcpEnabled {
+        if settings.mcpEnabled && mcpEnabled {
             let names = Set(mcp.enabledNames + skillServers.map(\.name))
-                .filter { $0 != server && genericMCPRoute($0) != nil }.sorted()
+                .filter { $0 != server && genericMCPRoute($0, allowed: settings.manualMCPRoutes) != nil }.sorted()
             if !names.isEmpty { tools += CoreToolSpecs.mcp(serverNames: names) }
         }
         return tools
     }
 
-    func resolveWebRead(_ call: ToolCall, question: String, allowedURLs: Set<URL>) throws -> URL {
-        let local = webSearchProvider == .noikos
+    func resolveWebRead(_ call: ToolCall, question: String, allowedURLs: Set<URL>,
+                        provider: SearchProvider? = nil) throws -> URL {
+        let local = (provider ?? webSearchProvider) == .noikos
         let links = ArticleLinks(question, offline: local)
         guard !links.forbidsReading else { throw NoikosError("Чтение ссылок запрещено в этом сообщении.") }
         let raw = try Self.requiredText(call.arguments["url"], field: "url")
@@ -236,9 +281,11 @@ final class ToolHub: ObservableObject {
         return url
     }
 
-    func freshWebReadURL(_ call: ToolCall, question: String, allowedURLs: Set<URL>) throws -> URL? {
+    func freshWebReadURL(_ call: ToolCall, question: String, allowedURLs: Set<URL>,
+                         preferences: ChatPreferences? = nil) throws -> URL? {
         guard call.name == "web_read", call.arguments["fresh"] as? Bool == true else { return nil }
-        guard webEnabled, webSearchProvider == .noikos, noikosAllowsFreshRead else {
+        let settings = preferences ?? chatPreferences
+        guard settings.webEnabled, settings.searchProvider == .noikos, settings.noikosAllowsFreshRead, noikosAllowsFreshRead else {
             throw NoikosError("Дополнение из интернета выключено.")
         }
         guard !ArticleLinks(question).forbidsInternet else {
@@ -247,13 +294,14 @@ final class ToolHub: ObservableObject {
         guard call.arguments["offset"] == nil else {
             throw NoikosError("Смещение относится к сохранённой копии. Для оригинала укажи только ссылку или раздел.")
         }
-        return try resolveWebRead(call, question: question, allowedURLs: allowedURLs)
+        return try resolveWebRead(call, question: question, allowedURLs: allowedURLs, provider: settings.searchProvider)
     }
 
     func execute(_ call: ToolCall, question: String? = nil, allowedReadURLs: Set<URL> = [],
                  contextLimit: Int = ContextWindow.fallback, freshReadApproved: Bool = false,
-                 onRead: () -> Void = {}) async throws -> String {
-        guard specs().contains(where: { $0.name == call.name }) else {
+                 preferences: ChatPreferences? = nil, onRead: () -> Void = {}) async throws -> String {
+        let settings = preferences ?? chatPreferences
+        guard specs(preferences: settings).contains(where: { $0.name == call.name }) else {
             throw NoikosError("Инструмент недоступен.")
         }
         let args = call.arguments
@@ -262,18 +310,19 @@ final class ToolHub: ObservableObject {
         }
         switch call.name {
         case "web_read":
-            let provider = webSearchProvider
+            let provider = settings.searchProvider
             let question = question ?? ""
-            let freshURL = try freshWebReadURL(call, question: question, allowedURLs: allowedReadURLs)
+            let freshURL = try freshWebReadURL(call, question: question, allowedURLs: allowedReadURLs, preferences: settings)
             guard freshURL == nil || freshReadApproved else {
                 throw NoikosError("Для загрузки оригинала нужно подтверждение.")
             }
-            let url = try freshURL ?? resolveWebRead(call, question: question, allowedURLs: allowedReadURLs)
+            let url = try freshURL ?? resolveWebRead(call, question: question, allowedURLs: allowedReadURLs, provider: provider)
             onRead()
             let local = provider == .noikos && freshURL == nil
             let page = try await local ? PublicTools.savedPage(url, database: searchDatabase) : webRead(url)
             try Task.checkCancellation()
-            guard webEnabled, webSearchProvider == provider, freshURL == nil || noikosAllowsFreshRead else {
+            guard preferences != nil || (webEnabled && webSearchProvider == provider),
+                  freshURL == nil || noikosAllowsFreshRead else {
                 throw NoikosError("Настройки поиска изменились.")
             }
             if provider == .noikos {
@@ -287,7 +336,7 @@ final class ToolHub: ObservableObject {
             guard ArticleLinks(query).urls.isEmpty else {
                 throw NoikosError("Для страницы по ссылке используй web_read. В поиск передавай только ключевые слова.")
             }
-            let provider = webSearchProvider
+            let provider = settings.searchProvider
             guard provider == .noikos || !ArticleLinks(question ?? "").forbidsInternet else {
                 throw NoikosError("Поиск в интернете запрещён в этом сообщении.")
             }
@@ -298,9 +347,9 @@ final class ToolHub: ObservableObject {
                 onRead()
                 let result = try await provider == .noikos
                     ? PublicTools.search(query, provider: provider, preferRussianDomains: false, database: searchDatabase)
-                    : webSearch(query, provider, preferRussianSearchDomains)
+                    : webSearch(query, provider, settings.preferRussianDomains)
                 try Task.checkCancellation()
-                guard webEnabled, webSearchProvider == provider else { throw NoikosError("Настройки поиска изменились.") }
+                guard preferences != nil || (webEnabled && webSearchProvider == provider) else { throw NoikosError("Настройки поиска изменились.") }
                 return result
             } catch is CancellationError {
                 throw CancellationError()
@@ -325,20 +374,23 @@ final class ToolHub: ObservableObject {
         case "kiwix_search":
             let query = try required("query")
             onRead()
-            let result = try await kiwix.search(query, question: question, section: args["section"] as? String)
-            guard kiwixEnabled else { throw NoikosError("Поиск по Kiwix выключен.") }
+            let result = try await kiwix.search(query, question: question, section: args["section"] as? String,
+                                               allowedArchives: settings.kiwixArchives)
+            guard preferences != nil || kiwixEnabled else { throw NoikosError("Поиск по Kiwix выключен.") }
             return String(decoding: try JSONEncoder().encode(result), as: UTF8.self)
         case "library_list", "library_read", "library_search":
             let query = call.name == "library_search" ? try required("query") : ""
             onRead()
             let result = try await documents.execute(name: call.name, path: args["path"] as? String ?? "",
                                                      query: query,
-                                                     offset: args["offset"] as? Int ?? 0, cursor: args["cursor"] as? String ?? "")
-            guard libraryEnabled else { throw NoikosError("Поиск по документам выключен.") }
+                                                     offset: args["offset"] as? Int ?? 0, cursor: args["cursor"] as? String ?? "",
+                                                     allowedSources: settings.documentSources)
+            guard preferences != nil || libraryEnabled else { throw NoikosError("Поиск по документам выключен.") }
             return result
         case "mcp_list":
             let name = try required("server")
-            return try await discoverMCP(server: name, query: args["query"] as? String, offset: args["offset"] as? Int ?? 0)
+            return try await discoverMCP(server: name, query: args["query"] as? String, offset: args["offset"] as? Int ?? 0,
+                                         allowed: settings.manualMCPRoutes)
         default:
             throw NoikosError("Неизвестный инструмент.")
         }

@@ -120,7 +120,6 @@ ditto Vendor/Noikos/Skills/Bundled "$contents/Resources/Bundled"
 # Desktop QR import uses a file picker instead of the phone camera.
 sed -i '' -e 's/фото или камера/фото/' -e 's/с фото или камеры/с фото/' \
     "$contents/Resources/Bundled/qr/manifest.json" "$contents/Resources/Bundled/qr/skill.md"
-sed -i '' 's/на одном телефоне/на одном Mac/g' "$contents/Resources/Bundled/quiz/"{manifest.json,skill.md,card.html}
 ditto Vendor/Noikos/Licenses "$contents/Resources/Licenses"
 cp LICENSE "$contents/Resources/Licenses/Noikos.txt"
 cp .build/checkouts/swift-jinja/LICENSE "$contents/Resources/Licenses/SwiftJinja.txt"

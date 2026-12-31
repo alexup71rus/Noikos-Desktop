@@ -83,7 +83,7 @@ extension ChatSession {
             do {
                 let reply: Reply
                 if let profile = request.remote {
-                    reply = try await RemoteEngine.generate(profile: profile, messages: messages, tools: tools, options: options, onText: update)
+                    reply = try await generateRemote(profile: profile, messages: messages, tools: tools, options: options, onText: update)
                 } else if let model = request.model {
                     reply = try await engine.generate(file: model.localURL, family: model.family, messages: messages, tools: tools,
                                                       thinking: request.thinking, forceTool: false, options: options, onText: update)

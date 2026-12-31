@@ -262,15 +262,15 @@ final class ApplicationController: NSObject, NSApplicationDelegate, ObservableOb
     }
 
     private func beginConversation(_ activation: VoiceDialogue.Activation) {
-        guard !closing, !workspace.blocked, dialogue.usesGPTLive || !workspace.models.checkingModel else { return }
+        guard !closing, !workspace.blocked, dialogue.usesGPTLive || !workspace.chat.checkingConversationModel else { return }
         guard dialogue.enabled else { openSettings(.voice); return }
         if activation == .shortcut {
             // Background dictation must leave the frontmost application untouched.
             guard dialogue.usesGPTLive ? workspace.models.liveProvider(id: dialogue.liveProviderID) != nil
-                                      : workspace.models.hasSelection else { return }
+                                      : workspace.chat.hasConversationModel else { return }
         } else if dialogue.usesGPTLive {
             guard workspace.models.liveProvider(id: dialogue.liveProviderID) != nil else { openSettings(.voice); return }
-        } else if !workspace.models.hasSelection { openSettings(.models); return }
+        } else if !workspace.chat.hasConversationModel { openSettings(.models); return }
         voice.stop()
         dialogue.begin(in: workspace, activation: activation)
     }
@@ -506,19 +506,25 @@ final class ApplicationController: NSObject, NSApplicationDelegate, ObservableOb
         }
     }
 
-    func present(_ card: Artifact) {
+    @discardableResult
+    func present(_ card: Artifact, transferring contents: NSView? = nil) -> NSWindow {
         hidePanel()
         let window = NSWindow(contentRect: .init(x: 0, y: 0, width: 540, height: min(660, max(490, card.height))),
                               styleMask: [.titled, .closable, .resizable], backing: .buffered, defer: false)
         window.title = card.title
         window.minSize = .init(width: 402, height: 385)
         window.isReleasedWhenClosed = false
-        let host = NSHostingView(rootView: ArtifactCard(card: card, expanded: true).environmentObject(self))
-        host.sizingOptions = []
-        window.contentView = host
+        if let contents {
+            window.contentView = contents
+        } else {
+            let host = NSHostingView(rootView: ArtifactCard(card: card, expanded: true).environmentObject(self))
+            host.sizingOptions = []
+            window.contentView = host
+        }
         window.center()
         window.delegate = self
         bringForward(window)
+        return window
     }
 
     @objc func startChat() {

@@ -28,7 +28,7 @@ struct SkillSwitch: View {
                 .controlSize(.small)
         }
         .disabled(skills.skillIDs(in: scope).isEmpty)
-        .help(enableAll ? "Включить все навыки этой группы во всех чатах" : "При включении вернётся прежний выбор навыков во всех чатах")
+        .help(enableAll ? "Включить все навыки этой группы для новых чатов" : "При включении вернётся прежний выбор навыков для новых чатов")
     }
 }
 
@@ -47,6 +47,7 @@ struct SkillGroupSwitches: View {
 }
 
 struct DesktopSkillsSettings: View {
+    @EnvironmentObject private var app: ApplicationController
     @ObservedObject var skills: SkillLibrary
     @State private var search = ""
     @State private var picker: PickerPurpose = .importSkills
@@ -160,7 +161,7 @@ struct DesktopSkillsSettings: View {
                         .foregroundStyle(.secondary)
                 }
             } footer: {
-                Text("Отключение действует во всех чатах. Память, поиск и другие системные инструменты настраиваются отдельно.")
+                Text("Выбор навыков применяется к новым чатам.")
             }
 
             let authored = results.filter(\.isAuthored)
@@ -216,6 +217,11 @@ struct DesktopSkillsSettings: View {
         HStack(alignment: .center, spacing: 12) {
             skillDetails(skill)
             Spacer(minLength: 4)
+            if skills.canOpenCard(skill.id) {
+                Button("Открыть") { app.openCard(skill.id) }
+                    .buttonStyle(.borderless)
+                    .accessibilityLabel("Открыть «\(skill.title)»")
+            }
             if skill.isAuthored {
                 Button("Редактировать \(skill.title)", systemImage: "pencil") {
                     do { sheet = .edit(try skills.draft(for: skill.id)) }

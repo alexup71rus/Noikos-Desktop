@@ -32,9 +32,9 @@ struct PendingMCPCall {
 extension ToolHub {
     /// Discover schemas only. User text is never included in an implicit list request.
     /// Ambiguous mentions leave the choice to the explicit, bounded mcp_list tool.
-    func serverForDiscovery(question: String, pinned: ToolGroup?) -> String? {
+    func serverForDiscovery(question: String, pinned: ToolGroup?, allowed: [String: UUID]? = nil) -> String? {
         guard mcpEnabled, pinned == nil || pinned == .mcp else { return nil }
-        let names = mcp.enabledNames.filter { genericMCPRoute($0) != nil }
+        let names = mcp.enabledNames.filter { genericMCPRoute($0, allowed: allowed) != nil }
         if pinned == .mcp && names.count == 1 { return names.first }
         func mentions(_ value: String) -> Bool {
             let pattern = #"(?<![\p{L}\d_])"# + NSRegularExpression.escapedPattern(for: value) + #"(?![\p{L}\d_])"#
@@ -45,11 +45,11 @@ extension ToolHub {
         return matches.count == 1 ? matches.first : nil
     }
 
-    func genericMCPRoute(_ name: String) -> MCPRoute? {
+    func genericMCPRoute(_ name: String, allowed: [String: UUID]? = nil) -> MCPRoute? {
         guard mcpEnabled else { return nil }
         let matching = Set(skillServers.filter { $0.name == name })
         if let id = mcp.approvalIdentity(server: name) {
-            guard matching.isEmpty else { return nil }
+            guard matching.isEmpty, allowed == nil || allowed?[name] == id else { return nil }
             return .manual(name, id)
         }
         guard matching.count == 1, let server = matching.first,
@@ -72,13 +72,13 @@ extension ToolHub {
 
     // Make small catalogs from a live session usable without another round trip.
     // Large servers stay behind mcp_list so they cannot crowd out the conversation.
-    func exposeCachedLocalTools() {
+    func exposeCachedLocalTools(allowed: [String: UUID]? = nil) {
         guard mcpEnabled, discovered.isEmpty else { return }
         let tools = mcp.discoveredTools
         guard tools.count <= 4 else { return }
         var budget = 1_800
         for tool in tools {
-            guard let route = genericMCPRoute(tool.server), route == .manual(tool.server, tool.serverID) else { continue }
+            guard let route = genericMCPRoute(tool.server, allowed: allowed), route == .manual(tool.server, tool.serverID) else { continue }
             let command = manualCommand(tool, route: route, budget: &budget)
             if command.typed != nil { discovered[tool.server, default: []].append(command) }
         }
@@ -99,9 +99,9 @@ extension ToolHub {
         return MCPCommand(route: route, name: info.name, description: description, schema: schema, typed: typed)
     }
 
-    func discoverMCP(server: String, query: String?, offset: Int = 0) async throws -> String {
+    func discoverMCP(server: String, query: String?, offset: Int = 0, allowed: [String: UUID]? = nil) async throws -> String {
         let revision = permissionRevision
-        guard let route = genericMCPRoute(server) else { throw Self.unavailableMCP }
+        guard let route = genericMCPRoute(server, allowed: allowed) else { throw Self.unavailableMCP }
         guard offset >= 0 else { throw NoikosError("Укажите неотрицательный offset.") }
         let filter = query?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         func matches(_ name: String, _ detail: String) -> Bool {
@@ -130,7 +130,7 @@ extension ToolHub {
             page = Array(commands.dropFirst(offset).prefix(8))
         }
         try Task.checkCancellation()
-        guard revision == permissionRevision, route == genericMCPRoute(server) else { throw Self.unavailableMCP }
+        guard revision == permissionRevision, route == genericMCPRoute(server, allowed: allowed) else { throw Self.unavailableMCP }
         // Discovery is scoped to the current answer. Only expose the last page.
         discovered = [server: page]
         let records = page.map { command -> [String: Any] in

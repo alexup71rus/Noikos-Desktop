@@ -8,6 +8,7 @@ struct ChatSnapshot {
     var usage: Int
     var generating: Bool
     var recoveryNotice: String?
+    var configuration: ChatConfiguration?
 
     mutating func changeMessage(_ original: ChatItem, to text: String?) throws -> Range<Int> {
         guard !generating, let row = items.firstIndex(where: { $0.id == original.id }),
@@ -53,7 +54,10 @@ struct ChatSnapshot {
         // A recap can contain verbatim text. Rebuild only from the active
         // provider's scope, never from earlier conversations with another provider.
         if start < memory.start { memory = ContextMemory(start: contextStart) }
-        if items.isEmpty { currentScope = "" }
+        if items.isEmpty {
+            currentScope = ""
+            configuration = nil
+        }
         usage = 0
         return start..<(answer + 1)
     }
@@ -83,6 +87,7 @@ final class ChatStore: @unchecked Sendable {
         var memory: ContextMemory
         var usage: Int
         var generating: Bool
+        var configuration: ChatConfiguration?
 
         var valid: Bool {
             !rows.isEmpty && rows.count.isMultiple(of: 2) && Set(rows).count == rows.count &&
@@ -261,7 +266,8 @@ final class ChatStore: @unchecked Sendable {
         damagedRows = damaged
         recoveredRowID = recoveredAnswer ? index.rows.last : nil
         var result = ChatSnapshot(items: items, contextStart: index.contextStart, currentScope: index.currentScope,
-                                  memory: index.memory, usage: index.usage, generating: index.generating)
+                                  memory: index.memory, usage: index.usage, generating: index.generating,
+                                  configuration: index.configuration)
         var notices: [String] = []
         if recoveredAnswer || items.contains(where: { !$0.user && $0.unavailable == true && !$0.text.isEmpty }) {
             notices.append("Начало прерванного ответа восстановлено из копии. Проверьте последние действия перед повтором.")
@@ -512,7 +518,8 @@ final class ChatStore: @unchecked Sendable {
             rows.append(contentsOf: oldRows.suffix(tail))
             let index = Manifest(rows: rows, messageIDs: snapshot.items.map(\.id),
                                  contextStart: snapshot.contextStart, currentScope: snapshot.currentScope,
-                                 memory: snapshot.memory, usage: snapshot.usage, generating: snapshot.generating)
+                                 memory: snapshot.memory, usage: snapshot.usage, generating: snapshot.generating,
+                                 configuration: snapshot.configuration)
             data = try encodeIndex(index)
             if editing, try read(backupURL) != nil {
                 // Never fall back to a revision that still contains edited/deleted

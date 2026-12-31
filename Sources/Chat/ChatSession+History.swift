@@ -21,11 +21,12 @@ extension ChatSession {
             // existing digest. No inference and no lookup or capture is involved.
             if let digest = answer.generationByStep?.first?.fingerprint,
                let voice = try? historyTemplate(mode: .voice, model: model, screen: screen) {
-                let prior = memory.historicalTurns(items, vision: capabilities.vision, replayTools: !voice.tools.isEmpty,
+                let prior = memory.historicalTurns(items, vision: conversationCapabilities.vision, replayTools: !voice.tools.isEmpty,
                                                    contextLimit: contextLimit, includingLatest: true)
                     .prefix { $0.0 < index - 1 }
                 let prompt = memory.prompt(system: voice.system, history: Array(prior),
-                                           current: [items[index - 1].turn(vision: capabilities.vision)])
+                                           current: [items[index - 1].turn(vision: conversationCapabilities.vision)],
+                                           remindTools: !voice.tools.isEmpty)
                 if ChatReplay.matchesFingerprint(digest, prompt: prompt, tools: voice.tools) { return .voice }
             }
             return .text
@@ -36,8 +37,8 @@ extension ChatSession {
     private func historyTemplate(mode: LocalOptions.ChatMode, model: ModelFile, screen: ScreenViewing?) throws
         -> (system: String, tools: [ToolSpec]) {
         let spoken = mode == .voice
-        let enabled = capabilities.supportsTools(for: model.family) && toolsEnabled
-        let voice = spoken ? VoiceSources.load(from: defaults) : nil
+        let enabled = conversationSupportsTools && conversationToolsEnabled
+        let voice = spoken ? conversationVoiceSources : nil
         var plan = ChatToolPlan(pinnedSkill: nil, pinnedGroup: nil, allowTools: enabled, voice: voice)
         var tools = try toolCatalog(plan)
         // Direct links, pinned skills and tool results are only known at send time.
@@ -46,35 +47,33 @@ extension ChatSession {
         tools.removeAll { $0.name == "web_read" }
         let offersLook = spoken && screen?.offersInspection(in: self) == true
         if enabled && offersLook { tools.append(ScreenRequestControl.look) }
-        let (system, _, _) = responseInstructions(plan: plan, tools: tools, role: roles.current.instructions,
+        let (system, _, _) = responseInstructions(plan: plan, tools: tools, role: conversationRole.instructions,
             screenContext: spoken && screen?.enabled == true ? screen?.context(for: self, spoken: true) : nil, offersLook: offersLook,
             usesJoyCaption: model.family == .joyCaption,
-            runtime: Self.runtimeDescription(profile: nil, localID: model.id, limit: contextLimit, vision: capabilities.vision))
+            runtime: Self.runtimeDescription(profile: nil, localID: model.id, limit: contextLimit, vision: conversationCapabilities.vision))
         return (system, tools)
     }
 
     func maintainLocalHistory(screen: ScreenViewing?, trigger: HistoryMaintenance.Trigger, modelMemory: ModelMemory,
                               progress: @escaping @Sendable (Int, Int) -> Void) async throws {
-        guard let local = engine as? any LocalHistoryPreparing, !catalog.isRemote, !catalog.checkingModel,
-              let model = catalog.current, currentScope == Self.historyScope(for: nil),
+        guard let local = engine as? any LocalHistoryPreparing, conversationRemote == nil,
+              let model = conversationModel, !checkingConversationModel, currentScope == Self.historyScope(for: nil),
               !localGenerationActive, historyAvailable, active.isEmpty,
               !items.isEmpty, items.count > memory.start || !memory.summary.isEmpty, items.count.isMultiple(of: 2) else { return }
-        try await adapters.waitForSelection(for: model)
+        if configuration == nil { try await adapters.waitForSelection(for: model) }
         let mode = preferredMode(screen: screen, model: model)
         let (system, tools) = try historyTemplate(mode: mode, model: model, screen: screen)
-        var tuning = settings
-        if mode == .voice && DialoguePreferences(defaults).fastReplies { tuning.thinking = false }
-        let request = GenerationRequest(model: model, remote: nil, settings: tuning, capabilities: capabilities, chatMode: mode,
-                                        adapter: try adapters.activeAdapter(for: model), compute: computeSettings(for: model))
+        var tuning = conversationSettings
+        if mode == .voice && conversationFastVoice { tuning.thinking = false }
+        let request = GenerationRequest(model: model, remote: nil, settings: tuning, capabilities: conversationCapabilities, chatMode: mode,
+                                        adapter: try conversationAdapter(for: model), compute: conversationCompute(for: model))
         let original = memory
         let last = items.last?.id
-        let instructions = roles.current.instructions
         func checkCurrent() throws {
             try Task.checkCancellation()
             guard !localGenerationActive, historyAvailable, items.last?.id == last,
-                  catalog.current?.id == model.id, !catalog.isRemote, contextLimit == request.limit,
-                  settings.autoCompact == request.settings.autoCompact, roles.current.instructions == instructions,
-                  try adapters.activeAdapter(for: model) == request.adapter,
+                  conversationModel?.id == model.id, conversationRemote == nil, contextLimit == request.limit,
+                  try conversationAdapter(for: model) == request.adapter,
                   currentScope == Self.historyScope(for: nil) else { throw CancellationError() }
         }
         let options = LocalOptions(contextLimit: request.limit, chatMode: mode, onPrefill: progress,
@@ -114,7 +113,7 @@ extension ChatSession {
             saveChat(changedFrom: items.count)
             endHistoryWork()
         }
-        guard modelMemory.shouldPrepareHistory, trigger != .answered || changed,
+        guard modelMemory.preloadEnabled && modelMemory.preloadHistoryEnabled, trigger != .answered || changed,
               !prompt.contains(where: { !$0.images.isEmpty }) else { return }
         modelMemory.historyPreparationProgress = 0
         _ = try await local.prepareHistory(file: model.localURL, family: model.family, messages: prompt, tools: tools,
@@ -180,7 +179,8 @@ extension ChatSession {
             try Task.checkCancellation()
             let previous = history(for: candidate)
             let exchanges = previous.count(where: { $0.1.role == "user" })
-            let prompt = candidate.prompt(system: system, history: previous, current: current, includeRecap: includeRecap)
+            let prompt = candidate.prompt(system: system, history: previous, current: current, includeRecap: includeRecap,
+                                          remindTools: !tools.isEmpty)
             let earlyLimit = autoCompact && allowSoftLimit &&
                 (exchanges > (betweenTurns ? 0 : 1) || !ContextMemory.searchCallIDs(current).isEmpty)
             var measurement: ContextUsage?
@@ -204,11 +204,11 @@ extension ChatSession {
             } catch LocalEngineError.promptTooLong {
                 try Task.checkCancellation()
                 let tooLong = request.model?.family == .joyCaption
-                    ? NoikosError("Запрос не помещается в контекст JoyCaption. Сократите текст, уберите часть фото или увеличьте окно в параметрах модели.")
-                    : NoikosError("Запрос не помещается в контекст. Сократите вложение, отключите лишние навыки или увеличьте окно в параметрах модели.")
+                    ? NoikosError("Запрос не помещается в контекст JoyCaption. Сократите текст, уберите часть фото или создайте новый чат с большим окном.")
+                    : NoikosError("Запрос не помещается в контекст. Сократите вложение или создайте новый чат с большим окном.")
                 guard autoCompact else {
                     if previous.isEmpty && candidate.summary.isEmpty { throw tooLong }
-                    throw NoikosError("Контекст заполнен. Включите автосжатие или увеличьте окно в параметрах модели.")
+                    throw NoikosError("Контекст заполнен. Создайте новый чат с автосжатием или большим окном.")
                 }
 
                 let estimated = ContextMemory.estimatedTokens(prompt, tools: tools)
@@ -231,7 +231,7 @@ extension ChatSession {
                 ContextMemory.compactActiveToolResults(&current, limit: window, includingLatest: false)
                 let shorter = history(for: candidate)
                 let compactPrompt = candidate.prompt(system: system, history: shorter, current: current,
-                                                     includeRecap: includeRecap)
+                                                     includeRecap: includeRecap, remindTools: !tools.isEmpty)
                 let saved = estimated - ContextMemory.estimatedTokens(compactPrompt, tools: tools)
                 if saved >= saving || (saved > 0 && measurement == nil) { continue }
 
@@ -292,7 +292,7 @@ extension ChatSession {
             if var remote = request.remote {
                 remote.reasoning = remote.briefReasoning
                 options.temperature = nil
-                return try await RemoteEngine.generate(profile: remote, messages: messages, tools: [],
+                return try await self.generateRemote(profile: remote, messages: messages, tools: [],
                                                        options: options, onText: { _ in }).text
             }
             guard let model = request.model else { throw NoikosError("Выберите модель.") }

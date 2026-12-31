@@ -178,7 +178,7 @@ enum DesktopPreferenceMigration {
 }
 
 struct DesktopCompute: Sendable {
-    enum Mode: String, CaseIterable, Sendable {
+    enum Mode: String, CaseIterable, Codable, Sendable {
         case cpu = "CPU"
         case gpu = "GPU"
         case hybrid = "CPU + GPU"

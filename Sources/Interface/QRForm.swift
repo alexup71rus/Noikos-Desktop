@@ -1,16 +1,24 @@
 import SwiftUI
 
 struct QRForm: View {
+    private enum ContactField { case phone, email }
+
     private let photo: Data?
     @State private var mode: QRSeed.Kind
     @State private var fields: [QRSeed.Kind: String]
     @State private var phone = ""
     @State private var email = ""
+    @State private var showsPhone = false
+    @State private var showsEmail = false
+    @FocusState private var contactFocus: ContactField?
     @State private var password = ""
     @State private var open = false
     @State private var result = ""
     @State private var problem: String?
     @State private var importing = false
+    @State private var reading = false
+    @State private var copied: String?
+    @Environment(\.colorScheme) private var scheme
 
     init(seed: QRSeed, photo: Data?) {
         self.photo = photo
@@ -25,8 +33,15 @@ struct QRForm: View {
         case .wifi:
             return open || !password.isEmpty ? QRCodec.wifi(name: field, password: password, open: open) : ""
         case .contact:
-            return QRCodec.contact(name: field, phone: phone, email: email)
-        default: return field
+            return QRCodec.contact(name: field, phone: phone.trimmingCharacters(in: .whitespacesAndNewlines),
+                                   email: email.trimmingCharacters(in: .whitespacesAndNewlines))
+        case .url:
+            let url = field.contains("://") ? field : "https://" + field
+            guard let parts = URLComponents(string: url),
+                  ["http", "https"].contains(parts.scheme?.lowercased() ?? ""),
+                  let host = parts.host, !host.isEmpty else { return "" }
+            return url
+        case .scan, .text: return field
         }
     }
 
@@ -42,11 +57,23 @@ struct QRForm: View {
                 }
             }
             if mode == .scan {
-                Button("Открыть изображение…") { importing = true }
-                if let problem { Text(problem).foregroundStyle(.secondary) }
-                if !result.isEmpty {
-                    ScrollView { Text(verbatim: result).textSelection(.enabled) }.frame(maxHeight: 130)
+                if reading {
+                    ProgressView().frame(height: 126)
+                } else if result.isEmpty {
+                    symbol("qrcode.viewfinder")
+                } else {
+                    ScrollView {
+                        Text(verbatim: result).textSelection(.enabled).font(.body.monospaced())
+                            .frame(maxWidth: .infinity, alignment: .leading).padding(12)
+                    }.frame(height: 116).background(.background.opacity(0.7), in: .rect(cornerRadius: 13))
+                    Button(copied == result ? "Скопировано" : "Скопировать", systemImage: "doc.on.doc") {
+                        NSPasteboard.general.clearContents()
+                        if NSPasteboard.general.setString(result, forType: .string) { copied = result }
+                    }.buttonStyle(.borderless)
                 }
+                if let problem { Text(problem).foregroundStyle(.secondary) }
+                Button("Открыть изображение…", systemImage: "photo") { importing = true }
+                    .buttonStyle(.borderedProminent).controlSize(.large).disabled(reading)
             } else {
                 let field = Binding(get: { fields[mode, default: ""] }, set: { fields[mode] = $0 })
                 switch mode {
@@ -55,28 +82,45 @@ struct QRForm: View {
                 case .wifi:
                     TextField("Сеть Wi-Fi", text: field)
                     HStack {
-                        SecureField("Пароль", text: $password).disabled(open)
+                        if !open { SecureField("Пароль", text: $password) }
                         Toggle("Без пароля", isOn: $open)
                     }
                     Text("Пароль остаётся в карточке.").font(.caption).foregroundStyle(.secondary)
                 case .contact:
                     TextField("Имя", text: field)
-                    HStack { TextField("Телефон", text: $phone); TextField("Почта", text: $email) }
+                    contactFields
                 case .scan: EmptyView()
                 }
                 if let image = QRCodec.image(code) {
                     Image(nsImage: image).resizable().interpolation(.none).scaledToFit()
-                        .frame(maxWidth: 188, maxHeight: 188).accessibilityLabel("QR-код")
-                    Button("Скопировать QR-код") {
+                        .frame(width: 174, height: 174).padding(5)
+                        .background(.white, in: .rect(cornerRadius: 16))
+                        .shadow(color: .indigo.opacity(0.12), radius: 8, y: 4)
+                        .accessibilityLabel("Готовый QR-код")
+                    Button(copied == code ? "Скопировано" : "Скопировать QR-код", systemImage: "doc.on.doc") {
                         NSPasteboard.general.clearContents()
-                        NSPasteboard.general.writeObjects([image])
-                    }
+                        if NSPasteboard.general.writeObjects([image]) { copied = code }
+                    }.controlSize(.large).buttonStyle(.borderedProminent)
                 } else if !code.isEmpty {
                     Text("Слишком много данных для QR-кода.").foregroundStyle(.secondary)
+                } else {
+                    symbol("qrcode")
+                    if mode == .url, !(fields[.url] ?? "").isEmpty {
+                        Text("Проверьте адрес сайта.").foregroundStyle(.secondary)
+                    }
                 }
             }
         }
-        .padding(16).frame(maxWidth: 540)
+        .textFieldStyle(.roundedBorder)
+        .padding(18).frame(maxWidth: .infinity)
+        .background(LinearGradient(colors: [.indigo.opacity(scheme == .dark ? 0.30 : 0.12), .teal.opacity(0.12)],
+                                   startPoint: .topLeading, endPoint: .bottomTrailing))
+        .clipShape(.rect(cornerRadius: 18))
+        .onChange(of: mode) { _, _ in
+            showsPhone = false
+            showsEmail = false
+        }
+        .onChange(of: code) { _, _ in copied = nil }
         .onChange(of: photo, initial: true) { _, value in if let value { read { value } } }
         .fileImporter(isPresented: $importing, allowedContentTypes: [.image]) { result in
             read {
@@ -88,10 +132,62 @@ struct QRForm: View {
         }
     }
 
+    @ViewBuilder private var contactFields: some View {
+        let phoneVisible = showsPhone || !phone.isEmpty
+        let emailVisible = showsEmail || !email.isEmpty
+        if phoneVisible {
+            TextField("Телефон", text: $phone)
+                .focused($contactFocus, equals: .phone)
+        }
+        if emailVisible {
+            TextField("Почта", text: $email)
+                .autocorrectionDisabled()
+                .focused($contactFocus, equals: .email)
+        }
+        if !phoneVisible || !emailVisible {
+            HStack(spacing: 14) {
+                if !phoneVisible {
+                    Button {
+                        showsPhone = true
+                        contactFocus = .phone
+                    } label: {
+                        Label("Телефон", systemImage: "plus")
+                    }
+                    .buttonStyle(.borderless)
+                    .accessibilityLabel("Добавить телефон")
+                }
+                if !emailVisible {
+                    Button {
+                        showsEmail = true
+                        contactFocus = .email
+                    } label: {
+                        Label("Почта", systemImage: "plus")
+                    }
+                    .buttonStyle(.borderless)
+                    .accessibilityLabel("Добавить почту")
+                }
+            }
+            .font(.subheadline)
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+    }
+
+    private func symbol(_ name: String) -> some View {
+        Image(systemName: name).font(.system(size: 66, weight: .light))
+            .foregroundStyle(LinearGradient(colors: [.indigo, .teal], startPoint: .topLeading, endPoint: .bottomTrailing))
+            .frame(width: 124, height: 124)
+            .background(.background.opacity(0.6), in: .rect(cornerRadius: 24))
+            .padding(.vertical, 12).accessibilityHidden(true)
+    }
+
     private func read(_ load: @escaping @Sendable () throws -> Data) {
+        guard !reading else { return }
+        reading = true
         result = ""
+        copied = nil
         problem = nil
         Task {
+            defer { reading = false }
             do {
                 result = try await Task.detached {
                     try QRCodec.read(load()).joined(separator: "\n")

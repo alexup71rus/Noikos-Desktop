@@ -1,7 +1,7 @@
 import Foundation
 
-/// One turn's routing choices. The catalog itself is rebuilt before each call
-/// so changes to permissions and available skills take effect immediately.
+/// Per-turn routing and data availability within the conversation's starting
+/// configuration. Current permissions are checked again at execution.
 struct ChatToolPlan {
     let pinnedSkill: String?
     let pinnedGroup: ToolGroup?
@@ -35,8 +35,8 @@ extension ChatSession {
     }
 
     func excludedSkillIDs(voice: VoiceSources?) -> Set<String> {
-        var excluded = runtime.directIDs
-        if let voice { excluded.formUnion(availableSkills.filter { voice.excludes($0) }.map(\.id)) }
+        var excluded = withConversationSkills { runtime.directIDs }
+        if let voice { excluded.formUnion(conversationSkills.filter { voice.excludes($0) }.map(\.id)) }
         return excluded
     }
 
@@ -84,19 +84,19 @@ extension ChatSession {
                                     awaitsLink: plan.awaitsLink ? true : nil,
                                     savedSearchReadAttempted: plan.savedSearchReadAttempted)
         let system = usesJoyCaption ? instructions.joined(separator: "\n")
-            : guidance.instruction(tools: tools, prefix: instructions, search: hub.webSearchProvider)
+            : guidance.instruction(tools: tools, prefix: instructions, search: conversationToolPreferences.searchProvider)
         return (system, guidance, generation)
     }
 
     func toolCatalog(_ plan: ChatToolPlan) throws -> [ToolSpec] {
         let authored = active.values.first(where: \.isAuthored)
-        guard plan.allowTools && toolsEnabled else {
+        guard plan.allowTools && conversationToolsEnabled else {
             if let authored, !authored.requestedTools.isEmpty {
                 throw NoikosError("Для выбранных источников навыка нужно включить инструменты.")
             }
             return []
         }
-        let exposed = plan.voice?.tools(in: runtime) ?? availableTools(excludingMCP: plan.unavailableMCP)
+        let exposed = conversationToolSpecs(voice: plan.voice, excludingMCP: plan.unavailableMCP)
         var tools = exposed
         if plan.webUnavailable && authored == nil { tools.removeAll(where: ToolGroup.web.includes) }
         if let pinnedGroup = plan.pinnedGroup {
@@ -112,9 +112,9 @@ extension ChatSession {
             throw NoikosError("Выбранный навык больше недоступен.")
         } else if let voice = plan.voice {
             // Voice has a small, read-only menu. Expose document tools directly.
-            if voice.skills { tools += skills.specs(excluding: excludedSkillIDs(voice: voice)) }
+            if voice.skills { tools += withConversationSkills { skills.specs(excluding: excludedSkillIDs(voice: voice)) } }
         } else {
-            tools += skills.specs(excluding: runtime.directIDs)
+            tools += withConversationSkills { skills.specs(excluding: runtime.directIDs) }
             if pendingSkillDraft == nil {
                 tools.append(SkillDraft.creationTool)
             }
@@ -140,6 +140,21 @@ extension ChatSession {
             if !needsGenericCall { tools.removeAll { $0.name == "mcp_call" } }
             tools += typed
         }
-        return tools.filter { !ScreenRequestControl.reserved($0.name) && !(plan.blockOnlineWeb && ToolGroup.web.includes($0)) }
+        var names = Set<String>()
+        return tools.filter {
+            !ScreenRequestControl.reserved($0.name) && !(plan.blockOnlineWeb && ToolGroup.web.includes($0)) &&
+                names.insert($0.name).inserted
+        }
+    }
+
+    func conversationToolSpecs(voice: VoiceSources? = nil, excludingMCP server: String? = nil) -> [ToolSpec] {
+        let preferences = conversationToolPreferences
+        let core = hub.specs(excludingMCP: server, preferences: preferences)
+        let bindings = withConversationSkills { runtime.bindings }.filter {
+            $0.declaration.server.map(conversationMCPApproved) ?? true
+        }.filter { preferences.mcpEnabled || $0.destination == nil }
+        guard let voice else { return core + bindings.map(\.spec) }
+        return core.filter { voice.permitsRead($0.name) } +
+            bindings.filter { voice.permits($0, runtime: runtime) }.map(\.spec)
     }
 }

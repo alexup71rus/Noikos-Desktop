@@ -134,7 +134,7 @@ final class DesktopWorkspace: ObservableObject {
         }.store(in: &observations)
         defaults.set(tab.id.uuidString, forKey: selectionKey)
         roles.$selection.dropFirst().sink { [weak self] selected in
-            guard let self, var entry = self.conversations.first(where: { $0.id == self.tab.id }) else { return }
+            guard let self, self.chat.configuration == nil, var entry = self.conversations.first(where: { $0.id == self.tab.id }) else { return }
             entry.roleID = selected
             if self.chat.items.isEmpty {
                 if let index = self.conversations.firstIndex(where: { $0.id == entry.id }) { self.conversations[index] = entry }
@@ -151,12 +151,11 @@ final class DesktopWorkspace: ObservableObject {
     }
 
     private func indexCurrentConversation() {
-        if roles.selection == nil { roles.select(roles.current.id) }
         let previous = conversations.first { $0.id == tab.id }
         let automatic = automaticTitle
         let keep = previous?.customTitle ?? (chat.items.count > 2 && previous?.title != automatic)
         let title = keep ? previous?.title ?? automatic : automatic
-        persist(.init(id: tab.id, title: title, modified: Date(), roleID: roles.current.id, customTitle: keep))
+        persist(.init(id: tab.id, title: title, modified: Date(), roleID: chat.conversationRole.id, customTitle: keep))
     }
 
     private var automaticTitle: String {

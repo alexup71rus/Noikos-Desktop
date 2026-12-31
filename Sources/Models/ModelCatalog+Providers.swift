@@ -27,6 +27,19 @@ extension ModelCatalog {
         installed.first(where: canUse)?.id ?? ""
     }
 
+    func chatKey(for profile: RemoteProfile, requiresKey: Bool = false) throws -> String? {
+        guard let stored = providers.first(where: { $0.id == profile.providerID }),
+              profile.base == stored.profile.base, profile.endpoint == stored.profile.endpoint else {
+            throw NoikosError("Исходный сервер чата недоступен.")
+        }
+        let key = stored.key(using: credential)
+        if requiresKey && key?.isEmpty != false { throw NoikosError("Верните ключ исходного сервера чата.") }
+        if CloudDiscovery.isOpenAI(profile.base), key == nil {
+            throw NoikosError("Укажите ключ исходного сервера OpenAI в настройках.")
+        }
+        return key
+    }
+
     func hasKey(for providerID: UUID) -> Bool {
         providers.first { $0.id == providerID }?.key(using: credential) != nil
     }

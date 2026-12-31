@@ -127,9 +127,14 @@ final class ComputeModeTests: XCTestCase {
         session.send()
         try await data.wait { !session.busy }
         XCTAssertEqual(session.items.last?.decode?.rate, 8)
+
+        let next = data.session(engine, history: "new")
+        next.draft = "Answer in a new chat"
+        next.send()
+        try await data.wait { !next.busy }
         let modes = await engine.modes
-        XCTAssertEqual(modes, [.gpu, .gpu, .cpu])
+        XCTAssertEqual(modes, [.gpu, .gpu, .gpu, .cpu])
         let counts = await engine.threads
-        XCTAssertEqual(counts, [Int32(legacy), Int32(legacy), 1])
+        XCTAssertEqual(counts, [Int32(legacy), Int32(legacy), Int32(legacy), 1])
     }
 }

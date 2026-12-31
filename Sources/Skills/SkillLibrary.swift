@@ -1,5 +1,6 @@
 import Foundation
 import Combine
+import CryptoKit
 
 struct SkillInfo: Identifiable {
     let id: String
@@ -30,6 +31,7 @@ final class SkillLibrary: ObservableObject {
     private let bundledDirectory: URL?
     private let preferences: SkillPreferences
     private var entries: [String: SkillEntry] = [:]
+    private var definitionFingerprints: [String: String] = [:]
     private var titleIDs: [String: String] = [:]
     private var catalogRevision = UUID()
     private let files = FileManager.default
@@ -53,7 +55,57 @@ final class SkillLibrary: ObservableObject {
         reload()
     }
 
-    var enabledSkills: [SkillInfo] { skills.filter { !disabledSkillIDs.contains($0.id) } }
+    struct ChatSkill: Codable {
+        let instructions: String
+        let textOnlyInstructions: String?
+        let definition: String
+        let templateDigest: Data?
+    }
+
+    private var conversationSkills: [String: ChatSkill]?
+
+    func withConversationSkills<T>(_ scope: [String: ChatSkill]?, _ use: () throws -> T) rethrows -> T {
+        let previous = conversationSkills
+        conversationSkills = scope
+        defer { conversationSkills = previous }
+        return try use()
+    }
+
+    func chatSkills() -> [String: ChatSkill] {
+        Dictionary(uniqueKeysWithValues: enabledSkills.compactMap { info in
+            guard let definition = definitionFingerprints[info.id],
+                  let skill = try? activate(ToolCall(name: Self.activationName, arguments: ["name": info.id])) else { return nil }
+            let textOnly = info.isAuthored ? try? activateTextOnly(info.id).instructions : nil
+            return (info.id, ChatSkill(instructions: skill.instructions,
+                                       textOnlyInstructions: textOnly, definition: definition,
+                                       templateDigest: skill.template.map(Self.templateDigest)))
+        })
+    }
+
+    private static func templateDigest(_ html: String) -> Data {
+        Data(SHA256.hash(data: Data(html.utf8)))
+    }
+
+    private func skillDefinition(_ entry: SkillEntry, authoredDraft: SkillDraft? = nil,
+                                 openedFolder: SkillFolderFiles? = nil) -> String? {
+        let info = entry.info
+        let bytes: Data?
+        switch entry.source {
+        case .folder(let url):
+            bytes = try? (openedFolder ?? folderSkills.open(url)).read(FolderSkills.manifestName, limit: FolderSkills.manifestLimit)
+        case .authored:
+            guard let draft = authoredDraft ?? (try? draft(for: info.id)) else { return nil }
+            bytes = try? JSONSerialization.data(withJSONObject: [info.id, draft.title, draft.source?.rawValue ?? "",
+                                                                 draft.cardSkillID ?? "", draft.uses], options: [.sortedKeys])
+        }
+        guard let bytes else { return nil }
+        var hash = SHA256()
+        hash.update(data: Data([isBundled(info.id) ? 1 : 0]))
+        hash.update(data: bytes)
+        return hash.finalize().map { String(format: "%02x", $0) }.joined()
+    }
+
+    var enabledSkills: [SkillInfo] { skills.filter { isEnabled($0.id) } }
 
     var reusableCards: [SkillInfo] {
         skills.compactMap { reusableCard($0.id)?.info }
@@ -65,7 +117,9 @@ final class SkillLibrary: ObservableObject {
     }
 
     func isEnabled(_ id: String) -> Bool {
-        entries[id] != nil && !disabledSkillIDs.contains(id)
+        guard entries[id] != nil else { return false }
+        guard let conversationSkills else { return !disabledSkillIDs.contains(id) }
+        return conversationSkills[id].map { definitionFingerprints[id] == $0.definition } ?? false
     }
 
     enum Scope { case user, bundled, all }
@@ -220,6 +274,7 @@ final class SkillLibrary: ObservableObject {
             problems.append(error.localizedDescription)
         }
         entries = next
+        definitionFingerprints = next.compactMapValues { skillDefinition($0) }
         catalogRevision = UUID()
         let titles = Dictionary(grouping: next.values, by: { $0.info.title })
         titleIDs = titles.compactMapValues { $0.count == 1 ? $0.first?.info.id : nil }
@@ -295,6 +350,14 @@ final class SkillLibrary: ObservableObject {
         return (try? SkillSchema.validate([String: Any](), against: tool.schema)) != nil
     }
 
+    private func validateFolder(_ entry: SkillEntry, source: SkillFolderFiles, template: String?) throws {
+        guard let captured = conversationSkills?[entry.info.id] else { return }
+        guard skillDefinition(entry, openedFolder: source) == captured.definition,
+              captured.templateDigest == template.map(Self.templateDigest) else {
+            throw NoikosError("Файлы навыка изменились. Обновите список навыков и начните новый чат.")
+        }
+    }
+
     func activate(_ call: ToolCall) throws -> ActiveSkill {
         guard call.name == Self.activationName, let name = call.arguments["name"] as? String,
               let entry = entries[name] ?? titleIDs[name].flatMap({ entries[$0] }) else {
@@ -304,13 +367,14 @@ final class SkillLibrary: ObservableObject {
         guard isEnabled(id) else { throw NoikosError("Навык «\(entry.info.title)» выключен.") }
         switch entry.source {
         case .folder(let folder):
-            // Read at invocation time so ordinary file edits take effect immediately.
+            // Validate the same opened folder and HTML that will supply this activation.
             let source = try folderSkills.open(folder)
-            let instructions = try FolderSkills.instructions(in: source)
+            let instructions = try conversationSkills?[id]?.instructions ?? FolderSkills.instructions(in: source)
             guard instructions != nil || entry.hasActions else {
                 throw NoikosError("Инструкции навыка недоступны.")
             }
             let template = try entry.templateFile.map { try FolderSkills.template(at: $0, in: source) }
+            try validateFolder(entry, source: source, template: template)
             return ActiveSkill(
                 id: id, instructions: instructions ?? "", isAuthored: false, source: nil, servers: entry.info.servers, tool: entry.tool,
                 instant: entry.info.instant, cardSkillID: nil, tools: entry.info.tools, uses: entry.info.uses,
@@ -331,6 +395,14 @@ final class SkillLibrary: ObservableObject {
 
     private func activateAuthored(_ info: SkillInfo, cards: Bool = true) throws -> ActiveSkill {
         let draft = try draft(for: info.id)
+        let captured = conversationSkills?[info.id]
+        if let captured {
+            // The file can be edited before the catalog is reloaded. Validate
+            // the same draft that supplies the sources and card for this turn.
+            guard let entry = entries[info.id], skillDefinition(entry, authoredDraft: draft) == captured.definition else {
+                throw NoikosError("Настройки навыка изменились. Обновите список навыков и начните новый чат.")
+            }
+        }
         var card: SkillEntry?
         var template: String?
         var instructions = draft.instructions
@@ -338,6 +410,7 @@ final class SkillLibrary: ObservableObject {
             if cards, isEnabled(cardID), let entry = reusableCard(cardID), let tool = entry.tool, let file = entry.templateFile,
                let source = try? folderSkills.open(file.deletingLastPathComponent()),
                let html = try? FolderSkills.template(at: file, in: source) {
+                try validateFolder(entry, source: source, template: html)
                 card = entry
                 template = html
                 instructions += """
@@ -351,7 +424,8 @@ final class SkillLibrary: ObservableObject {
             }
         }
         return ActiveSkill(
-            id: info.id, instructions: instructions, isAuthored: true, source: draft.source, servers: [], tool: card?.tool,
+            id: info.id, instructions: (cards ? captured?.instructions : captured?.textOnlyInstructions) ?? instructions,
+            isAuthored: true, source: draft.source, servers: [], tool: card?.tool,
             instant: false, cardSkillID: card?.info.id, uses: cards ? draft.uses : [],
             checkRenderAvailability: renderAvailability(for: info, card: card?.info),
             title: draft.title, cardTitle: card?.info.title, template: template, height: card?.height ?? FolderSkills.defaultCardHeight
@@ -360,12 +434,15 @@ final class SkillLibrary: ObservableObject {
 
     private func renderAvailability(for info: SkillInfo, card: SkillInfo? = nil) -> @MainActor () throws -> Void {
         let revision = catalogRevision
+        let scope = conversationSkills
         return { [weak self] in
-            guard let self, self.catalogRevision == revision, self.isEnabled(info.id) else {
+            guard let self, self.catalogRevision == revision,
+                  self.withConversationSkills(scope, { self.isEnabled(info.id) }) else {
                 throw NoikosError("Навык «\(info.title)» больше не активен.")
             }
             if let card {
-                guard self.isEnabled(card.id), self.reusableCard(card.id)?.tool?.name == card.artifactTool else {
+                guard self.withConversationSkills(scope, { self.isEnabled(card.id) }),
+                      self.reusableCard(card.id)?.tool?.name == card.artifactTool else {
                     throw NoikosError("Карточка «\(card.title)» сейчас недоступна.")
                 }
             }

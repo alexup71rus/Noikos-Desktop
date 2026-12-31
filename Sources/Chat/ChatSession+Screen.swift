@@ -3,7 +3,8 @@ import os
 
 extension ChatSession {
     var screenTransportAllowed: Bool {
-        guard let remote = selectedRemote else { return true }
+        guard hasConversationModel else { return false }
+        guard let remote = conversationRemote else { return true }
         guard let url = remote.endpoint else { return false }
         return url.scheme == "https" || url.host == "localhost" || url.host == "127.0.0.1"
     }
@@ -16,7 +17,7 @@ extension ChatSession {
         let scope = Self.historyScope(for: request.remote)
         func current() -> Bool {
             control.isCurrent() && items.last?.id == id && currentScope == scope &&
-                Self.historyScope(for: selectedRemote) == scope
+                Self.historyScope(for: conversationRemote) == scope
         }
         guard current() else { return .withoutInspection }
         let question = items[index - 1].text
@@ -33,7 +34,7 @@ extension ChatSession {
         let hasPriorScreenHistory = items[historyStart..<(index - 1)].contains {
             $0.removed != true && $0.screenInspection == true
         }
-        if !followUp && !hasPriorScreenHistory && allowTools && toolsEnabled {
+        if !followUp && !hasPriorScreenHistory && allowTools && conversationToolsEnabled {
             return .conversation
         }
         let prompt = ScreenRequestControl.verificationPrompt(question, followUp: followUp)
@@ -75,7 +76,7 @@ extension ChatSession {
     func confirmsScreenLook(_ control: ScreenRequestControl, row: Int, turnID: UUID, scope: String) async throws -> Bool {
         func isCurrent() -> Bool {
             items.last?.id == turnID && control.isCurrent() && currentScope == scope &&
-                Self.historyScope(for: selectedRemote) == scope
+                Self.historyScope(for: conversationRemote) == scope
         }
         guard isCurrent(), !ScreenRequestControl.excludesCapture(items[row - 1].text) else { return false }
         // A follow-up already had its isolated check. A tool proposal cannot retry it.
@@ -109,13 +110,13 @@ extension ChatSession {
             let accessValid = frame.accessValid
             var recognizedText: [String]
             // LOOK always checks the pinned target. Reuse OCR only for identical pixels.
-            if selectedRemote == nil, let prior = control.previous, prior.scope == scope, prior.windowContext == windowContext,
+            if conversationRemote == nil, let prior = control.previous, prior.scope == scope, prior.windowContext == windowContext,
                !prior.recognizedText.isEmpty, prior.jpeg == jpeg {
                 recognizedText = prior.recognizedText
-            } else if selectedRemote == nil, control.imagePurpose == .localRequest || control.imagePurpose == .request {
+            } else if conversationRemote == nil, control.imagePurpose == .localRequest || control.imagePurpose == .request {
                 recognizedText = await ScreenTextHint.read(jpeg, timeout: .seconds(look.recognizedTextTimeoutSeconds))
                 try Task.checkCancellation()
-                guard control.isCurrent(), items.last?.id == id, selectedRemote == nil else { throw CancellationError() }
+                guard control.isCurrent(), items.last?.id == id, conversationRemote == nil else { throw CancellationError() }
                 guard accessValid() else { throw ScreenSnapshot.Skip.interrupted }
             } else {
                 recognizedText = []
@@ -123,7 +124,7 @@ extension ChatSession {
             var truncated = false
             func answer(using text: [String]) async throws -> Reply {
                 let start = min(index - 1, max(contextStart, memory.start))
-                let request = ScreenRequestPrompt(items: items[start..<(index - 1)], jpeg: jpeg, role: roles.current.instructions,
+                let request = ScreenRequestPrompt(items: items[start..<(index - 1)], jpeg: jpeg, role: conversationRole.instructions,
                                                   language: control.language,
                                                   question: items[index - 1].text, recognizedText: text,
                                                   windowContext: windowContext)
@@ -144,7 +145,7 @@ extension ChatSession {
                 reply = try await answer(using: recognizedText)
             } catch LocalEngineError.promptTooLong where !recognizedText.isEmpty {
                 try Task.checkCancellation()
-                guard control.isCurrent(), items.last?.id == id, selectedRemote == nil else { throw CancellationError() }
+                guard control.isCurrent(), items.last?.id == id, conversationRemote == nil else { throw CancellationError() }
                 guard accessValid() else { throw ScreenSnapshot.Skip.interrupted }
                 recognizedText = []
                 reply = try await answer(using: [])
@@ -189,19 +190,19 @@ extension ChatSession {
                                 onText: @escaping @Sendable (String) -> Void = { _ in }) async throws -> Reply {
         try Task.checkCancellation()
         let image = messages.contains { !$0.images.isEmpty }
-        guard !image || (capabilities.vision && screenTransportAllowed) else { throw CancellationError() }
+        guard !image || (conversationCapabilities.vision && screenTransportAllowed) else { throw CancellationError() }
         let ceiling = image ? ScreenRequestDefaults.current.look.contextLimit : ScreenRequestControl.decisionLimit
         var options = LocalOptions(contextLimit: min(contextLimit, ceiling), contextUse: decisionReady == nil ? .oneShot : .decision,
                                    temperature: decisionReady == nil ? localTemperature : 0, maxOutputTokens: limit)
         let reply: Reply
-        if var profile = selectedRemote {
+        if var profile = conversationRemote {
             profile.reasoning = profile.briefReasoning
             decisionReady?()
-            reply = try await RemoteEngine.generate(profile: profile, messages: messages, tools: [], options: options, onText: onText)
-        } else if let model = catalog.current {
+            reply = try await generateRemote(profile: profile, messages: messages, tools: [], options: options, onText: onText)
+        } else if let model = conversationModel {
             if let decisionReady { options.onContext = { _ in decisionReady() } }
-            options.adapter = try adapters.activeAdapter(for: model)
-            options.compute = computeSettings(for: model)
+            options.adapter = try conversationAdapter(for: model)
+            options.compute = conversationCompute(for: model)
             if image {
                 if let imageProfile { options.imagePixelLimit = imageProfile.profile.maximumPixelSize }
                 guard let projector = model.projectorURL else { throw LocalEngineError.missingProjector }

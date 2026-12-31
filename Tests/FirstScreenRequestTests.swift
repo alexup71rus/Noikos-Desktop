@@ -39,19 +39,32 @@ final class FirstScreenRequestTests: XCTestCase {
         control.inspect = { .init(jpeg: jpeg, accessValid: { true }) }
         chat.send(spokenText: question, fastVoice: true, screenControl: control)
         try await data.wait { !chat.busy }
-        XCTAssertEqual(chat.items.last?.screenInspection, true)
-        XCTAssertEqual(chat.items.last?.text, "Выход во двор.")
+        XCTAssertEqual(chat.error, "Исходный сервер чата недоступен.")
+        XCTAssertEqual(chat.items.map(\.id), snapshot.items.map(\.id))
+        let blockedDecisions = await engine.decisionInputs
+        XCTAssertTrue(blockedDecisions.isEmpty)
+        await chat.saveForBackground()
+        let preserved = try XCTUnwrap(ChatStore(directory: directory).load())
+        XCTAssertEqual(preserved.currentScope, remoteScope)
+        XCTAssertEqual(preserved.contextStart, snapshot.contextStart)
+        XCTAssertEqual(preserved.memory, snapshot.memory)
+        XCTAssertEqual(preserved.usage, snapshot.usage)
+
+        let fresh = data.session(engine, history: "screen")
+        fresh.send(spokenText: question, fastVoice: true, screenControl: control)
+        try await data.wait { !fresh.busy }
+        XCTAssertEqual(fresh.items.last?.screenInspection, true)
+        XCTAssertEqual(fresh.items.last?.text, "Выход во двор.")
         let decisions = await engine.decisionInputs
         XCTAssertEqual(decisions.count, 1)
         XCTAssertEqual(decisions.first?.last?.text, question)
 
-        await chat.saveForBackground()
-        let updated = try XCTUnwrap(ChatStore(directory: directory).load())
+        await fresh.saveForBackground()
+        let updated = try XCTUnwrap(ChatStore(directory: data.root.appending(path: "screen")).load())
         XCTAssertEqual(updated.currentScope, "local")
-        XCTAssertEqual(updated.contextStart, snapshot.items.count)
-        XCTAssertEqual(updated.memory, ContextMemory(start: snapshot.items.count))
-        XCTAssertEqual(updated.usage, 0)
-        XCTAssertEqual(updated.items.prefix(snapshot.items.count).map(\.id), snapshot.items.map(\.id))
+        XCTAssertEqual(updated.contextStart, 0)
+        XCTAssertTrue(updated.memory.summary.isEmpty)
+        XCTAssertEqual(updated.items.count, 2)
         XCTAssertEqual(updated.items.last?.screenInspection, true)
     }
 

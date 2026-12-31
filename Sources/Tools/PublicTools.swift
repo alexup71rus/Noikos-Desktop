@@ -3,7 +3,7 @@ import Foundation
 import NoikosSearchKit
 #endif
 
-enum SearchProvider: String, Sendable {
+enum SearchProvider: String, Codable, Sendable {
     case duckDuckGo = "DuckDuckGo"
     case wikipedia = "Википедия онлайн"
     case langSearch = "LangSearch"

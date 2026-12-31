@@ -4,7 +4,7 @@
 
 `make bootstrap` загружает архив [Noikos для iPhone](https://github.com/alexup71rus/Noikos) по полной ревизии из [Scripts/bootstrap.sh](../Scripts/bootstrap.sh). При каждом запуске проверяется SHA-256 архива, включая локальную копию в `.build`. Из каталога `Noikos-<ревизия>/Noikos` восстанавливаются `Vendor/Noikos`, `Sources/Shared`, `Bridge/Generated` и заголовок `Bridge/include/ZIMBridge.h`. Соседний checkout не требуется.
 
-Патч [DocumentSources.patch](../Scripts/DocumentSources.patch) согласует вызовы с библиотекой документов macOS. При смене ревизии проверьте содержимое архива, обновите его SHA-256 и сверяйте патч с исходным файлом в `Vendor/Noikos`. Генерируемые копии перезаписываются при сборке.
+Патч [DocumentSources.patch](../Scripts/DocumentSources.patch) согласует вызовы с библиотекой документов macOS. Патч [SkillCards.patch](../Scripts/SkillCards.patch) обновляет карточки из этого архива. При смене ревизии проверьте содержимое архива, обновите его SHA-256 и сверяйте патч с исходным файлом в `Vendor/Noikos`. Генерируемые копии перезаписываются при сборке.
 
 ## Настройки сборки (`Resources/Defaults`)
 

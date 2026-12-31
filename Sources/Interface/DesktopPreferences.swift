@@ -39,7 +39,6 @@ enum PreferencesPage: String, CaseIterable, Identifiable {
 struct DesktopPreferences: View {
     @EnvironmentObject private var app: ApplicationController
     @ObservedObject var workspace: DesktopWorkspace
-    @State private var modelChange: ContextChangeConfirmation?
 
     var body: some View {
         NavigationSplitView {
@@ -56,11 +55,10 @@ struct DesktopPreferences: View {
                                                       models: workspace.models, kiwix: workspace.hub.kiwix)
                     case .models:
                         DesktopModelsSettings(catalog: workspace.models, source: $app.modelSource,
-                            selection: ChatModelSelection(chat: workspace.chat, pending: $modelChange) {
+                            selection: ChatModelSelection(chat: workspace.chat) {
                                 workspace.models.error = $0
                             })
                             .disabled(workspace.generating)
-                            .confirmContextChange($modelChange)
                     case .server:
                         LocalServerSettings(server: app.localServer, catalog: workspace.models)
                     case .generation:
@@ -169,13 +167,12 @@ private struct GenerationPreferences: View {
     @State private var busy = false
     @State private var info: String?
     @State private var removal: ModelStudioAdapter?
-    @State private var contextChange: ContextChangeConfirmation?
 
     var body: some View {
         Form {
             Section {
                 Picker("Окно контекста", selection: Binding(get: { chat.settings.contextLimit }, set: {
-                    chat.changeContextLimit($0, confirmIn: $contextChange)
+                    chat.settings.contextLimit = $0
                 })) {
                     ForEach(chat.settings.windowChoices(for: chat.capabilities), id: \.self) { choice in
                         let limit = ContextWindow.limit(choice, maximum: chat.capabilities.maxContext)
@@ -215,19 +212,13 @@ private struct GenerationPreferences: View {
             } header: {
                 Text(models.activeName)
             } footer: {
-                if models.hasSelection {
-                    if models.isRemote {
-                        Text("Окно задаёт объём истории для этой модели. У провайдера может быть свой предел.")
-                    } else {
-                        Text("Параметры сохраняются для каждой модели. Длинные диалоги требуют больше памяти.")
-                    }
-                }
+                if models.hasSelection { Text("Параметры применятся к новым чатам с этой моделью.") }
             }
             .disabled(!models.hasSelection)
             if let model = models.current {
                 let mode = chat.computeMode(for: model)
                 Section {
-                    ComputeModePicker(chat: chat, model: model, contextChange: $contextChange)
+                    ComputeModePicker(chat: chat, model: model)
                     if mode.usesCPUThreads {
                         CPUThreadPicker(chat: chat, model: model)
                     }
@@ -327,7 +318,6 @@ private struct GenerationPreferences: View {
                 catch { info = error.localizedDescription }
             }
         } message: { adapter in Text(adapter.title) }
-        .confirmContextChange($contextChange)
     }
 
     private var modelStatus: String {
@@ -362,10 +352,6 @@ private struct GenerationPreferences: View {
                         Text(strength.wrappedValue.formatted(.number.precision(.fractionLength(2)))).monospacedDigit()
                     }
                     Button("Удалить «\(adapter.title)»…", role: .destructive) { removal = adapter }
-                }
-                if chat.hasLocalContext && (chat.adapters.selected != nil || chat.showAdapterChangeAdvice) {
-                    Text("После смены активного адаптера или его влияния модель заново прочитает историю.")
-                        .font(.callout).foregroundStyle(.secondary)
                 }
             }
             HStack {

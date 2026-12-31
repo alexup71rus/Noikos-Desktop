@@ -37,10 +37,10 @@ final class ScreenViewing: ObservableObject {
         let provider: UUID?
         let projector: String?
 
-        @MainActor init(_ models: ModelCatalog) {
-            selection = models.selectionID
-            provider = models.isRemote ? models.remoteProfile.providerSession : nil
-            projector = models.current?.projector?.sha256
+        @MainActor init(_ chat: ChatSession) {
+            selection = chat.conversationSelectionID
+            provider = chat.conversationRemote?.providerID
+            projector = chat.conversationModel?.projector?.sha256
         }
     }
     private var target: Target?
@@ -80,7 +80,7 @@ final class ScreenViewing: ObservableObject {
             return config.otherProvider + "\n" + (live.enabled ? (live.hasAccess ? config.liveAvailable : config.permission) : config.liveOff)
         }
         guard settings.enabled else { return config.off }
-        guard chat.capabilities.vision else { return config.noVision }
+        guard chat.conversationCapabilities.vision else { return config.noVision }
         guard chat.screenTransportAllowed else { return config.transport }
         guard authorized else { return config.permission }
         guard canInspect else { return config.unavailable }
@@ -91,7 +91,7 @@ final class ScreenViewing: ObservableObject {
 
     func pinForRequest(in workspace: DesktopWorkspace) {
         pinnedCapture = nil
-        guard settings.enabled, canInspect, workspace.chat.capabilities.vision,
+        guard settings.enabled, canInspect, workspace.chat.conversationCapabilities.vision,
               workspace.chat.screenTransportAllowed, authorized else { return }
         pinnedCapture = environment.prepare(settings.requestScope)
     }
@@ -100,7 +100,7 @@ final class ScreenViewing: ObservableObject {
     var hasLocalVoice: Bool { dialogue?.enabled == true && dialogue?.usesGPTLive == false }
 
     func offersInspection(in chat: ChatSession) -> Bool {
-        hasLocalVoice && settings.enabled && canInspect && chat.capabilities.vision && chat.screenTransportAllowed
+        hasLocalVoice && settings.enabled && canInspect && chat.conversationCapabilities.vision && chat.screenTransportAllowed
     }
 
     init(defaults: UserDefaults, environment: Environment = .init()) {
@@ -140,8 +140,8 @@ final class ScreenViewing: ObservableObject {
 
     private var requestEligible: Bool {
         guard settings.enabled, canInspect, let dialogue, dialogue.enabled, !dialogue.usesGPTLive,
-              let workspace, Target(workspace.models) == target, workspace.models.hasSelection,
-              !workspace.models.checkingModel, workspace.chat.capabilities.vision,
+              let workspace, Target(workspace.chat) == target, workspace.chat.hasConversationModel,
+              !workspace.chat.checkingConversationModel, workspace.chat.conversationCapabilities.vision,
               workspace.chat.screenTransportAllowed else { return false }
         return authorized
     }
@@ -155,7 +155,7 @@ final class ScreenViewing: ObservableObject {
     private func watchContext(_ workspace: DesktopWorkspace) {
         workspace.models.selectionChanged.merge(with: workspace.models.localModelChanged)
             .sink { [weak self, weak workspace] in
-                guard let self, let workspace, Target(workspace.models) != self.target else { return }
+                guard let self, let workspace, Target(workspace.chat) != self.target else { return }
                 self.stop()
             }.store(in: &observations)
         workspace.$switching.merge(with: workspace.$changingMessage, workspace.$reading)
@@ -169,9 +169,9 @@ final class ScreenViewing: ObservableObject {
         refreshAccess()
         self.workspace = workspace
         self.dialogue = dialogue
-        target = Target(workspace.models)
+        target = Target(workspace.chat)
         guard requestEligible else {
-            guard workspace.chat.capabilities.vision, workspace.chat.screenTransportAllowed,
+            guard workspace.chat.conversationCapabilities.vision, workspace.chat.screenTransportAllowed,
                   !authorized else { return nil }
             // Only explain a missing permission if the user really asked to look.
             // This turn can never capture, even if access is granted while it runs.
@@ -188,7 +188,7 @@ final class ScreenViewing: ObservableObject {
         control.language = dialogue.choice.language
         control.isCurrent = { [weak self] in self?.generation == id && self?.requestEligible == true }
         control.scope = settings.requestScope
-        let purpose = settings.captureProfile(remote: workspace.models.isRemote)
+        let purpose = settings.captureProfile(remote: workspace.chat.conversationRemote != nil)
         control.imagePurpose = purpose
         control.trackInspection = { [weak self] task in
             guard let self, self.generation == id else { return }

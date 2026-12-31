@@ -9,6 +9,7 @@ private actor HistoryEngine: LocalHistoryPreparing {
         var menus = [[String]]()
         var modes = [LocalOptions.ChatMode]()
         var replies = [[Turn]]()
+        var replyMenus = [[String]]()
         var summaries = 0
         var foregroundAutoCompact = [Bool]()
         var checks = 0
@@ -84,6 +85,7 @@ private actor HistoryEngine: LocalHistoryPreparing {
         let high = await MainActor.run {
             trace.foregroundAutoCompact.append(options.autoCompact)
             trace.replies.append(messages)
+            trace.replyMenus.append(tools.map(\.name))
             return trace.atLimit
         }
         options.onUsage(high ? options.contextLimit * 4 / 5 : 640)
@@ -150,7 +152,7 @@ final class HistoryMaintenanceTests: XCTestCase {
         XCTAssertEqual(trace.fills.count, 3)
     }
 
-    func testRoleAndMenuChangesReplaceOldPrefillButSamplingDoesNot() async throws {
+    func testChangesToDefaultsLeaveExistingPrefillInProgress() async throws {
         let data = try ChatFixture()
         defer { data.close() }
         try await data.withModel()
@@ -168,17 +170,16 @@ final class HistoryMaintenanceTests: XCTestCase {
         XCTAssertEqual(trace.fills.count, 1)
         XCTAssertEqual(trace.cancelled, 0)
         workspace.chat.roles.select(AssistantRole.assistant.id)
-        try await data.wait { trace.fills.count == 2 && trace.cancelled == 1 }
-        XCTAssertTrue(trace.fills[1].first?.text.contains(AssistantRole.assistant.instructions) == true)
-        trace.pauseFill = false
         workspace.chat.toolsEnabled = false
-        try await data.wait { trace.fills.count == 3 && trace.cancelled == 2 }
-        XCTAssertEqual(trace.menus[2], [])
+        await Task.yield()
+        XCTAssertEqual(trace.fills.count, 1)
+        XCTAssertEqual(trace.cancelled, 0)
+        XCTAssertTrue(trace.menus[0].contains("fact_search"))
         XCTAssertEqual(trace.loads, 1)
         XCTAssertTrue(trace.replies.isEmpty)
     }
 
-    func testPreferenceChangesDuringVoiceCaptureWaitUntilRecordingEnds() async throws {
+    func testVoiceCaptureResumesPrefillWithTheOriginalPreferences() async throws {
         let data = try ChatFixture()
         defer { data.close() }
         try await data.withModel()
@@ -198,8 +199,8 @@ final class HistoryMaintenanceTests: XCTestCase {
         XCTAssertEqual(trace.fills.count, 1)
         history.voiceEnded()
         try await data.wait { trace.fills.count == 2 }
-        XCTAssertTrue(trace.fills.last?.first?.text.contains(AssistantRole.assistant.instructions) == true)
-        XCTAssertEqual(trace.menus.last, [])
+        XCTAssertEqual(trace.fills.last?.first?.text, trace.fills.first?.first?.text)
+        XCTAssertEqual(trace.menus.last, trace.menus.first)
         XCTAssertTrue(trace.replies.isEmpty)
     }
 
@@ -238,10 +239,64 @@ final class HistoryMaintenanceTests: XCTestCase {
         w.chat.draft = "Продолжай"
         w.submit()
         try await data.wait { !w.blocked && trace.cancelled == 1 }
-        XCTAssertTrue(trace.replies.last?.first?.text.contains("РАССКАЗ") == true)
-        XCTAssertTrue(trace.replies.last?.contains { $0.text == "Последний вопрос" } == true)
+        let followUp = try XCTUnwrap(trace.replies.last)
+        let reminder = "После сжатия истории используй инструменты, объявленные для текущего шага."
+        XCTAssertTrue(followUp.first?.text.contains("РАССКАЗ") == true)
+        XCTAssertEqual(followUp.first?.text.components(separatedBy: reminder).count, 2)
+        XCTAssertFalse(followUp.dropFirst().contains { $0.text.contains(reminder) })
+        XCTAssertTrue(followUp.contains { $0.text == "Последний вопрос" })
+        XCTAssertEqual(trace.replyMenus.first, trace.replyMenus.last)
+        let tools = try XCTUnwrap(trace.replyMenus.last)
+        XCTAssertEqual(Set(tools).count, tools.count)
+        XCTAssertTrue(tools.contains("fact_search"))
         XCTAssertNil(w.modelMemory.historyPreparationProgress)
         XCTAssertEqual(trace.summaries, 1)
+    }
+
+    func testOldChatCompactsWithItsResidentComputeModeAfterDefaultChanges() async throws {
+        let data = try ChatFixture()
+        defer { data.close() }
+        try await data.withModel()
+        let (_, store) = try await seed(data)
+        let trace = HistoryEngine.Trace()
+        let engine = HistoryEngine(trace)
+        let workspace = data.workspace(engine)
+        defer { workspace.modelMemory.stop() }
+        try await data.wait { trace.fills.count == 1 }
+        let chat = workspace.chat
+        let model = try XCTUnwrap(chat.conversationModel)
+        let original = try XCTUnwrap(chat.conversationWeightTarget)
+
+        chat.setComputeMode(.cpu, for: model)
+        try await data.wait { workspace.modelMemory.isLoaded && workspace.modelMemory.target?.mode == .cpu }
+        XCTAssertEqual(chat.conversationWeightTarget, original)
+        // The next turn can load the chat's own weights even when another
+        // compute mode remains selected as the default in Settings.
+        await engine.preload(original)
+        try await data.wait { trace.fills.count == 2 }
+        XCTAssertFalse(workspace.modelMemory.isLoaded)
+
+        trace.atLimit = true
+        chat.draft = "Последний вопрос"
+        workspace.submit()
+        try await data.wait { chat.memory.compressions == 1 }
+        XCTAssertEqual(trace.summaries, 1)
+        try await chat.saveForTermination()
+        XCTAssertEqual(try store.load()?.memory.summary, "РАССКАЗ о поездке")
+    }
+
+    func testCompactedPromptRemindsAboutCurrentToolsWhenRecapDoesNotFit() {
+        let memory = ContextMemory(summary: "Краткое резюме", compressions: 1)
+        let question = Turn(role: "user", text: "Продолжай")
+        let reminder = "После сжатия истории используй инструменты, объявленные для текущего шага."
+        let prompt = memory.prompt(system: "Инструкции", history: [], current: [question], includeRecap: false,
+                                   remindTools: true)
+        XCTAssertEqual(prompt.map(\.role), ["system", "user"])
+        XCTAssertEqual(prompt.first?.text.components(separatedBy: reminder).count, 2)
+        XCTAssertFalse(prompt.contains { $0.text.contains(memory.summary) })
+        XCTAssertFalse(prompt.dropFirst().contains { $0.text.contains(reminder) })
+        let textOnly = memory.prompt(system: "Инструкции", history: [], current: [question], includeRecap: false)
+        XCTAssertFalse(textOnly.contains { $0.text.contains(reminder) })
     }
 
     func testAutoCompactionIsIndependentOfHistoryPreloadAndAbortedRecapIsNeverSaved() async throws {
@@ -273,10 +328,10 @@ final class HistoryMaintenanceTests: XCTestCase {
         XCTAssertTrue(trace.fills.isEmpty)
         XCTAssertEqual(trace.replies.count, 2)
         w.chat.settings.autoCompact = false
-        w.chat.draft = "Без сжатия"
+        XCTAssertTrue(w.chat.conversationSettings.autoCompact)
+        w.chat.draft = "Дальше"
         w.submit()
         try await data.wait { !w.blocked && trace.replies.count == 3 }
-        await Task.yield()
         XCTAssertEqual(trace.summaries, 2)
     }
 
@@ -307,7 +362,8 @@ final class HistoryMaintenanceTests: XCTestCase {
         let original = trace.fills[0].map(\.text)
         w.chat.rememberScreenFrame(.init(jpeg: Data([1]), accessValid: { true }), scope: .display,
                                    recognizedText: ["Выход 9"])
-        w.chat.settings.autoCompact = true
+        w.modelMemory.preloadHistoryEnabled = false
+        w.modelMemory.preloadHistoryEnabled = true
         try await data.wait { trace.fills.count == 2 }
         XCTAssertEqual(trace.fills[1].map(\.text), original)
         XCTAssertEqual(trace.modes, [.voice, .voice])

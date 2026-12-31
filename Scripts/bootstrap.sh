@@ -27,15 +27,21 @@ tar -xzf .build/noikos-source.tgz -C "$stage/Noikos" --strip-components=2 \
     "Noikos-$source_version/Noikos"
 for file in Core/{AdapterImport,ChatReplay} Engines/{CloudDiscovery,OpenAIResponses,RemoteEngine,LocalGemma4} \
             Tools/DocumentSources \
-            Skills/{SkillRuntime,SkillTools,SkillDraft,SkillSchema,NativeSkillTools,QuizDeck,WeatherSkillTool,CurrencySkillTool}; do
+            Skills/{SkillRuntime,SkillTools,SkillDraft,SkillSchema,NativeSkillTools,WeatherSkillTool,CurrencySkillTool}; do
     cp -p "$stage/Noikos/$file.swift" "$stage/Shared/"
 done
 # Desktop uses its own document reader without the iOS PDF cache.
 /usr/bin/patch -s -f -F 0 "$stage/Shared/DocumentSources.swift" < Scripts/DocumentSources.patch
 /usr/bin/patch -s -f -F 0 "$stage/Shared/ChatReplay.swift" < Scripts/ChatReplay.patch
+# Keep the cards in sync with iOS while the common engine stays on its pinned revision.
+/usr/bin/patch -s -f -F 0 -p1 -d "$stage/Noikos/Skills/Bundled" < Scripts/SkillCards.patch
 mkdir -p Vendor/Noikos Sources/Shared Bridge/Generated Bridge/include
+# ditto merges directories, so previously shipped games would otherwise survive rebuilds.
+rm -rf "$stage/Noikos/Skills/Bundled/"{astronomy,beacons,game,loom,quiz,trip}
+rm -rf Vendor/Noikos/Skills/Bundled
 ditto "$stage/Noikos" Vendor/Noikos
 cp -p "$stage/Shared/"*.swift Sources/Shared/
+rm -f Sources/Shared/QuizDeck.swift
 cp -p "$stage/Noikos/Kiwix/ZIMBridge.h" Bridge/include/
 cp -p "$stage/Noikos/Kiwix/ZIMBridge.mm" Bridge/Generated/
 

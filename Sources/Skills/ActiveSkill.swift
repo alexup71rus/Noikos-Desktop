@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 
 struct Artifact: Identifiable, Codable {
@@ -7,6 +8,22 @@ struct Artifact: Identifiable, Codable {
     let html: String
     var qr: QRSeed?
     var initialResult: String?
+
+    // The transcript keeps its original HTML. When displaying a known built-in
+    // diagram, reuse the original data and swap only the canvas implementation.
+    var presentationHTML: String {
+        guard html.contains("id=\"diagram\""), !html.contains("name=\"noikos-diagram\""),
+              let start = html.range(of: "</script>\n<style>")?.lowerBound,
+              let end = html.range(of: "\n</body></html>", options: .backwards)?.lowerBound else { return html }
+        let begin = html.index(start, offsetBy: "</script>\n".count)
+        guard begin < end else { return html }
+        let hash = SHA256.hash(data: Data(html[begin..<end].utf8)).map { String(format: "%02x", $0) }.joined()
+        guard ["a98b0ff257752a82d3ef0715961c436dec3542cfa9a85140470676756542512c",
+               "bcdc40bff00b6d1395d40a23ab03844a4cf9fb7f46ed6ce87b2a9bea1f998f1b"].contains(hash),
+              let url = Bundle.main.url(forResource: "card", withExtension: "html", subdirectory: "Bundled/diagram"),
+              let current = try? String(contentsOf: url, encoding: .utf8) else { return html }
+        return String(html[..<begin]) + current + String(html[end...])
+    }
 }
 
 struct QRSeed: Codable {
@@ -16,7 +33,7 @@ struct QRSeed: Codable {
 }
 
 enum BuiltInSkillCard: String {
-    case qr, randomizer, quiz
+    case qr, randomizer
 
     init?(skillID: String, toolName: String) {
         guard let card = Self(rawValue: skillID), toolName == "render_" + card.rawValue else { return nil }
@@ -38,7 +55,7 @@ struct ActiveSkill {
     private let checkRenderAvailability: @MainActor () throws -> Void
     private let title: String
     private let cardTitle: String?
-    private let template: String?
+    let template: String?
     private let height: Double
 
     init(
@@ -80,7 +97,7 @@ struct ActiveSkill {
     }
 
     @MainActor
-    func render(_ arguments: [String: Any], quiz: QuizDeck? = nil) throws -> Artifact {
+    func render(_ arguments: [String: Any]) throws -> Artifact {
         try checkRenderAvailability()
         guard let tool else {
             throw NoikosError("У навыка «\(title)» нет карточки.")
@@ -98,26 +115,8 @@ struct ActiveSkill {
         }
         var payload = arguments
         var initialResult: String?
-        if builtInCard == .randomizer,
-           arguments["mode"] as? String == "dice" || (arguments["mode"] == nil && arguments["sides"] != nil) {
-            // Only dice have sides. A count alone is also valid for draws and teams.
-            payload["mode"] = "dice"
-            let count = arguments["count"] as? Int ?? 2
-            let sides = arguments["sides"] as? Int ?? 6
-            guard (1...12).contains(count), (2...1000).contains(sides) else {
-                throw NoikosError("Допустимо от 1 до 12 кубиков с числом граней от 2 до 1000.")
-            }
-            // The original throw is reproducible when the chat is reopened.
-            // Further throws happen locally in the card.
-            let roll = (0..<count).map { _ in Int.random(in: 1...sides) }
-            payload["initialRoll"] = roll
-            initialResult = "Первый бросок: " + roll.map(String.init).joined(separator: ", ") +
-                ". Сумма: " + String(roll.reduce(0, +)) + ". Повторный бросок доступен в карточке."
-        }
-        if builtInCard == .quiz {
-            // Only archive excerpts read on this device can supply Kiwix attribution.
-            payload["kiwixQuestions"] = quiz?.questions.map(\.payload) ?? []
-            payload["kiwixNotice"] = quiz?.notice
+        if builtInCard == .randomizer {
+            initialResult = try RandomSelection.prepare(&payload)
         }
         let data = try JSONSerialization.data(withJSONObject: payload)
         guard data.count <= 256 * 1024 else {

@@ -174,11 +174,15 @@ struct ContextMemory: Codable, Equatable {
     }
 
     // Keep an explicit recap distinct from real user messages, even after several compactions.
-    func prompt(system: String, history: [(Int, Turn)], current: [Turn], includeRecap: Bool = true) -> [Turn] {
+    func prompt(system: String, history: [(Int, Turn)], current: [Turn], includeRecap: Bool = true,
+                remindTools: Bool = false) -> [Turn] {
         var instruction = system
         if includeRecap, !summary.isEmpty {
             let quoted = (try? JSONEncoder().encode(notes)).map { String(decoding: $0, as: UTF8.self) } ?? ""
             instruction += "\n" + DefaultResources.render(HistoryDefaults.current.context, ["summary": quoted])
+        }
+        if remindTools && (compressions > 0 || !summary.isEmpty) {
+            instruction += "\nПосле сжатия истории используй инструменты, объявленные для текущего шага."
         }
         let prefix = instruction.isEmpty ? [] : [Turn(role: "system", text: instruction)]
         return prefix + history.map(\.1) + current

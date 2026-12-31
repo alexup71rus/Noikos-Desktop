@@ -154,6 +154,7 @@ private actor DelayedVoiceEngine: ChatInference {
         self.reachesOutputLimit = reachesOutputLimit
     }
     func releaseReply() { waiting = false }
+    func holdReply() { waiting = true }
     func unload() {}
     func generate(file: URL, family: ModelFamily, messages: [Turn], tools: [ToolSpec], thinking: Bool,
                   forceTool: Bool, options: LocalOptions, onText: @escaping @Sendable (String) -> Void) async throws -> Reply {
@@ -297,6 +298,37 @@ final class VoiceDialogueTests: XCTestCase {
             XCTAssertTrue(ws.chat.toolsEnabled)
             XCTAssertTrue(ws.chat.settings.thinking)
             XCTAssertEqual(ws.chat.items.last?.text, "Первая фраза. Вторая фраза.")
+        }
+    }
+
+    func testEarlySpeechUsesTheChatPreferenceAfterChangingTheDefault() async throws {
+        for capturedFastReplies in [true, false] {
+            let fixture = try ChatFixture()
+            defer { fixture.close() }
+            try await fixture.withModel()
+            let engine = DelayedVoiceEngine()
+            let workspace = fixture.workspace(engine)
+            workspace.chat.toolsEnabled = false
+            let microphone = TestMicrophone(), speaker = TestSpeaker()
+            let call = VoiceDialogue(input: microphone, output: speaker, defaults: fixture.defaults)
+            defer { call.end() }
+            call.fastReplies = capturedFastReplies
+            await engine.releaseReply()
+            workspace.chat.draft = "Начало чата"
+            workspace.submit()
+            try await fixture.wait { !workspace.chat.busy }
+            XCTAssertEqual(workspace.chat.conversationFastVoice, capturedFastReplies)
+
+            call.fastReplies = !capturedFastReplies
+            await engine.holdReply()
+            call.begin(in: workspace)
+            try await fixture.wait { microphone.recording }
+            microphone.events[0](.final("Ответь голосом"))
+            try await fixture.wait { workspace.chat.items.last?.text.hasPrefix("Первая фраза.") == true }
+            XCTAssertTrue(workspace.chat.busy)
+            XCTAssertEqual(speaker.replies, capturedFastReplies ? ["Первая фраза."] : [])
+            await engine.releaseReply()
+            try await fixture.wait { !workspace.chat.busy }
         }
     }
 

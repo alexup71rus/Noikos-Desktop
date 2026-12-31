@@ -70,17 +70,16 @@ final class JoyCaptionTests: XCTestCase {
                 return Reply(text: "Another detail.")
             }
         ])
-        let chat = fixture.session(engine)
-        chat.toolsEnabled = true
-        chat.draft = "Let's talk."
-        chat.send()
-        try await fixture.wait { !chat.busy }
-        XCTAssertEqual(chat.items.last?.text, "Hello.")
-
-        chat.attachments = [Attachment(name: "first.jpg", text: "", jpeg: first)]
-        chat.send()
-        XCTAssertEqual(chat.error, "Подключите модуль зрения JoyCaption в списке моделей.")
-        XCTAssertEqual(chat.attachments.first?.jpeg, first)
+        let original = fixture.session(ScriptedEngine([{ _, _ in Reply(text: "Hello.") }]))
+        original.toolsEnabled = true
+        original.draft = "Let's talk."
+        original.send()
+        try await fixture.wait { !original.busy }
+        XCTAssertEqual(original.items.last?.text, "Hello.")
+        original.attachments = [Attachment(name: "first.jpg", text: "", jpeg: first)]
+        original.send()
+        XCTAssertTrue(original.error?.contains("начните новый чат") == true)
+        XCTAssertEqual(original.attachments.first?.jpeg, first)
         do {
             try await fixture.models.setProjector(wrongProjector, for: model)
             XCTFail("An unrelated MLP projector was accepted")
@@ -89,6 +88,17 @@ final class JoyCaptionTests: XCTestCase {
         XCTAssertTrue(fixture.models.capabilities.vision)
         XCTAssertEqual(fixture.models.current?.projectorURL, projector.resolvingSymlinksInPath())
 
+        original.send()
+        XCTAssertFalse(original.conversationCapabilities.vision)
+        XCTAssertEqual(original.attachments.first?.jpeg, first)
+        XCTAssertEqual(original.items.count, 2)
+
+        let chat = fixture.session(engine, history: "with-vision")
+        chat.draft = "Let's talk."
+        chat.send()
+        try await fixture.wait { !chat.busy }
+        XCTAssertEqual(chat.items.last?.text, "Hello.")
+        chat.attachments = original.attachments
         chat.send()
         try await fixture.wait { !chat.busy }
         XCTAssertEqual(chat.items.last?.text, "The first photo.")

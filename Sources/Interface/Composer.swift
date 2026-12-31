@@ -24,16 +24,18 @@ struct Composer: View {
     var quick = false
     @State private var height: CGFloat = 23
     @State private var adding = false
-    @State private var picking = false
-    @State private var contextChange: ContextChangeConfirmation?
+
+    private var needsModelSelection: Bool {
+        !chat.hasConversationModel && chat.configuration == nil && chat.items.isEmpty
+    }
 
     private var canSend: Bool {
-        !workspace.blocked && !models.checkingModel &&
+        !workspace.blocked && !chat.checkingConversationModel &&
         (!chat.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !chat.attachments.isEmpty)
     }
 
     private func send() {
-        if !models.hasSelection { app.openSettings(.models); return }
+        if needsModelSelection { app.openSettings(.models); return }
         guard canSend else { return }
         voice.stop()
         workspace.submit()
@@ -64,13 +66,9 @@ struct Composer: View {
             case .failure(let error): workspace.message = error.localizedDescription
             }
         }
-        .confirmContextChange($contextChange)
     }
 
     @ViewBuilder private var regularControls: some View {
-        if chat.modelSupportsTools && (chat.selectedGroup != nil || chat.selectedSkill != nil) {
-            selection
-        }
         if !chat.attachments.isEmpty {
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 6) {
@@ -102,32 +100,6 @@ struct Composer: View {
             editor.padding(.horizontal, 8).padding(.top, 5)
             HStack(spacing: 6) {
                 options
-                if chat.modelSupportsTools && chat.toolsEnabled {
-                    Button { picking.toggle() } label: {
-                        Label("Навыки", systemImage: "square.stack.3d.up")
-                            .font(.system(size: 12.5, weight: .medium))
-                            .padding(.horizontal, 10).frame(height: 29)
-                            .background(Color.messageSurface, in: Capsule())
-                    }
-                    .buttonStyle(.plain)
-                    .disabled(workspace.blocked)
-                    .accessibilityIdentifier("ChooseSkill")
-                    .popover(isPresented: $picking, arrowEdge: .top) {
-                        SkillPicker(chat: chat, skills: workspace.skills, hub: workspace.hub)
-                            .environmentObject(app)
-                    }
-                } else if chat.modelSupportsTools {
-                    Button { chat.toolsEnabled = true } label: {
-                        Label("Навыки", systemImage: "slash.circle")
-                            .font(.callout.weight(.medium))
-                            .padding(.horizontal, 10).frame(height: 29)
-                            .background(.secondary.opacity(0.07), in: Capsule())
-                    }
-                    .buttonStyle(.plain).foregroundStyle(.secondary)
-                    .disabled(workspace.blocked)
-                    .help(chat.toolChangeAdvice ?? "Включить навыки и инструменты")
-                    .accessibilityLabel("Включить инструменты")
-                }
                 thinkingControl
                 Spacer(minLength: 2)
                 contextStatus
@@ -146,6 +118,10 @@ struct Composer: View {
     }
 
     @ViewBuilder private var thinkingControl: some View {
+        if chat.configuration == nil { thinkingPicker }
+    }
+
+    @ViewBuilder private var thinkingPicker: some View {
         switch chat.capabilities.thinking {
         case .toggle:
             Button { chat.settings.thinking.toggle() } label: { thinkingIcon(enabled: chat.settings.thinking) }
@@ -207,22 +183,14 @@ struct Composer: View {
             .accessibilityHint("Return — отправить, Shift + Return — новая строка")
     }
 
-    @ViewBuilder private var selection: some View {
-        let skill = chat.availableSkills.first { $0.id == chat.selectedSkill }
-        HStack(spacing: 5) {
-            Image(systemName: chat.selectedGroup?.icon ?? skill?.icon ?? "puzzlepiece.extension")
-            Text(chat.selectedGroup?.rawValue ?? skill?.title ?? "Навык").lineLimit(1)
-            RoundButton("xmark", "Снять выбор", diameter: 18) { chat.selectedSkill = nil; chat.selectedGroup = nil }
-        }
-        .font(.system(size: 12, weight: .medium))
-        .foregroundStyle(Color.accentForeground)
-        .padding(.vertical, 3).padding(.leading, 10).padding(.trailing, 5)
-        .background(Color.accentForeground.opacity(0.1), in: Capsule()).padding(.leading, 4)
-    }
-
     private var options: some View {
         Menu {
             Button { adding = true } label: { Label("Прикрепить файл…", systemImage: "paperclip") }
+            if workspace.skills.canOpenCard("qr") {
+                Button {
+                    app.present(Artifact(title: "Сканер QR", height: 448, html: "", qr: .init(kind: .scan, value: "")))
+                } label: { Label("Сканер QR", systemImage: "qrcode.viewfinder") }
+            }
             Button(action: dictate) {
                 Label(voice.listening ? "Завершить диктовку" : "Диктовать", systemImage: "mic")
             }
@@ -231,22 +199,10 @@ struct Composer: View {
                     Label("Начать Live", systemImage: dialogue.symbol)
                 }
             }
-            if quick || chat.modelSupportsTools { Divider() }
-            if quick {
-                RoleMenu(roles: workspace.roles, select: { chat.selectRole($0, confirmIn: $contextChange) }, compact: true)
+            if quick && chat.configuration == nil {
+                Divider()
+                RoleMenu(roles: workspace.roles, chat: chat, compact: true)
             }
-            if quick && chat.modelSupportsTools && chat.toolsEnabled {
-                Menu("Навыки", systemImage: "square.stack.3d.up") {
-                    ForEach(chat.availableSkills) { skill in
-                        Button { chat.selectedSkill = skill.id; chat.selectedGroup = nil; workspace.focus += 1 } label: {
-                            Label(skill.title, systemImage: skill.icon)
-                        }.disabled(!chat.isSkillAvailable(skill.id))
-                    }
-                    Divider()
-                    Button("Настроить навыки…") { app.openSettings(.skills) }
-                }
-            }
-            if chat.modelSupportsTools { toolsMenu }
         } label: {
             Group {
                 if workspace.reading { ProgressView().controlSize(.small) }
@@ -266,35 +222,8 @@ struct Composer: View {
         .buttonStyle(.plain)
         .padding(-4)
         .disabled(workspace.blocked)
-        .accessibilityLabel("Вложения и инструменты")
+        .accessibilityLabel("Вложения и голос")
         .accessibilityIdentifier("ComposerOptions")
-    }
-
-    private var toolsMenu: some View {
-        Menu {
-            if chat.toolsEnabled {
-                let tools = chat.availableTools
-                let groups = ToolGroup.allCases.filter { tools.contains(where: $0.includes) }
-                if !groups.isEmpty {
-                    Section("На один ответ") {
-                        ForEach(groups, id: \.self) { group in
-                            Button {
-                                chat.selectedGroup = group
-                                chat.selectedSkill = nil
-                                workspace.focus += 1
-                            } label: {
-                                Label(group.rawValue, systemImage: group.icon)
-                            }
-                        }
-                    }
-                    Divider()
-                }
-            }
-            Toggle("Включены", isOn: $chat.toolsEnabled)
-            Button("Настроить…") { app.openSettings(.tools) }
-        } label: {
-            Label(chat.toolsEnabled ? "Инструменты" : "Инструменты выкл.", systemImage: "wrench.and.screwdriver")
-        }
     }
 
     private func dictate() {
@@ -307,12 +236,12 @@ struct Composer: View {
     @ViewBuilder private var control: some View {
         let action = ComposerAction.resolve(busy: chat.busy, draft: chat.draft, attachments: !chat.attachments.isEmpty,
                                             voiceEnabled: dialogue.enabled && !voice.listening, direct: dialogue.usesGPTLive,
-                                            selected: models.hasSelection)
+                                            selected: !needsModelSelection)
         if voice.listening {
             RoundButton("mic.slash.fill", "Завершить диктовку", diameter: 32, action: voice.finish)
                 .foregroundStyle(Color.accentForeground)
         }
-        let voiceBlocked = action == .voice && (workspace.blocked || (!dialogue.usesGPTLive && models.checkingModel))
+        let voiceBlocked = action == .voice && (workspace.blocked || (!dialogue.usesGPTLive && chat.checkingConversationModel))
         // Switch input handling immediately. Only the shared glyph animates.
         ZStack {
             if action == .voice {
@@ -335,7 +264,7 @@ struct Composer: View {
 
     private func sendControl(_ action: ComposerAction) -> some View {
         let active = action != .send || canSend
-        let label = chat.busy ? "Остановить ответ" : (!models.hasSelection ? "Выбрать модель" : "Отправить")
+        let label = chat.busy ? "Остановить ответ" : (needsModelSelection ? "Выбрать модель" : "Отправить")
         return Button {
             if chat.busy { chat.stop() } else { send() }
         } label: {

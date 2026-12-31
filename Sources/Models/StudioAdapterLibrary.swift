@@ -6,7 +6,7 @@ import Darwin
 struct ModelStudioAdapter: Identifiable, Equatable, Sendable {
     let url: URL
     let title: String
-    let checksum: String?
+    let checksum: String
     fileprivate let stamp: StudioAdapterFileStamp
     var id: String { url.lastPathComponent }
 
@@ -104,7 +104,7 @@ private actor StudioAdapterIndex {
     #if canImport(llama)
     private struct Check {
         let stamp: StudioAdapterFileStamp
-        let title: String?
+        let adapter: (title: String, checksum: String)?
     }
 
     private var baseURL: URL?
@@ -137,14 +137,14 @@ private actor StudioAdapterIndex {
             if let cached = checks[candidate.url], cached.stamp == stamp {
                 check = cached
             } else {
-                let title = validatedTitle(of: candidate, against: base)
+                let adapter = validate(candidate, against: base)
                 guard StudioAdapterFileStamp(candidate.url) == stamp else { continue }
-                check = Check(stamp: stamp, title: title)
+                check = Check(stamp: stamp, adapter: adapter)
             }
             current[candidate.url] = check
-            if let title = check.title {
-                adapters.append(ModelStudioAdapter(url: candidate.url, title: candidate.legacyTitle ?? title,
-                                                   checksum: candidate.checksum, stamp: stamp))
+            if let verified = check.adapter {
+                adapters.append(ModelStudioAdapter(url: candidate.url, title: candidate.legacyTitle ?? verified.title,
+                                                   checksum: verified.checksum, stamp: stamp))
             }
         }
         checks = current
@@ -158,13 +158,14 @@ private actor StudioAdapterIndex {
     }
 
     #if canImport(llama)
-    private func validatedTitle(of candidate: Candidate, against base: StudioAdapter.Base) -> String? {
+    private func validate(_ candidate: Candidate, against base: StudioAdapter.Base) -> (title: String, checksum: String)? {
         guard let data = try? StudioAdapter.read(from: candidate.url) else { return nil }
-        if let checksum = candidate.checksum {
-            let actual = SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
-            guard actual == checksum else { return nil }
-        }
-        return try? StudioAdapter.validate(data, against: base)
+        // Older filenames contain a UUID. Bind the chat to the validated
+        // bytes even when no checksum was encoded in the filename.
+        let checksum = SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+        guard candidate.checksum == nil || candidate.checksum == checksum,
+              let title = try? StudioAdapter.validate(data, against: base) else { return nil }
+        return (title, checksum)
     }
     #endif
 }
@@ -327,6 +328,18 @@ final class StudioAdapterLibrary: ObservableObject {
             throw NoikosError("Файл LoRA изменился. Дождитесь окончания проверки и повторите отправку.")
         }
         return LocalAdapter(url: adapter.url, scale: strength(adapter.id), expectedSHA256: adapter.checksum)
+    }
+
+    func conversationAdapter(filename: String, scale: Float, sha256: String) throws -> LocalAdapter {
+        guard filename == URL(fileURLWithPath: filename).lastPathComponent,
+              filename.hasSuffix(".gguf"), ModelAsset.validSHA256(sha256), (0...2).contains(scale) else {
+            throw NoikosError("Не удалось восстановить исходный LoRA-адаптер чата.")
+        }
+        let file = folder.appending(path: filename)
+        guard StudioAdapterFileStamp(file) != nil else {
+            throw NoikosError("Исходный LoRA-адаптер чата недоступен.")
+        }
+        return LocalAdapter(url: file, scale: scale, expectedSHA256: sha256)
     }
 
     private func location(for model: ModelFile) -> StudioAdapterLocation? {

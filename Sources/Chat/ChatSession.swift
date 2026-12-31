@@ -34,6 +34,7 @@ final class ChatSession: ObservableObject {
     let messageSent = PassthroughSubject<(user: UUID, answer: UUID), Never>()
     // Ephemeral, scoped to the assistant turn. Never put progress speech or tool arguments in history.
     let voiceLookup = PassthroughSubject<(turn: UUID, event: VoiceLookupEvent), Never>()
+    @Published private(set) var configuration: ChatConfiguration?
     @Published private(set) var hasUnavailableHistory = false
     @Published private var improvingSkill = false
     @Published var approval: ToolApproval?
@@ -68,8 +69,10 @@ final class ChatSession: ObservableObject {
             if !toolsEnabled {
                 selectedSkill = nil
                 selectedGroup = nil
-                active.removeAll()
-                hub.setSkillServers([])
+                if configuration == nil {
+                    active.removeAll()
+                    hub.setSkillServers([])
+                }
             }
         }
     }
@@ -78,7 +81,7 @@ final class ChatSession: ObservableObject {
     var capabilities: ModelCapabilities {
         if catalog.isRemote {
             let profile = catalog.remoteProfile
-            return ModelCapabilities(thinking: profile.thinkingSupport, vision: profile.vision, details: profile.displayName)
+            return Self.remoteCapabilities(profile)
         }
         var result = catalog.capabilities
         if catalog.current?.family == .qwen35, result.thinking == .toggle {
@@ -86,10 +89,10 @@ final class ChatSession: ObservableObject {
         }
         return result
     }
-    var contextLimit: Int { settings.effectiveLimit(capabilities) }
+    var contextLimit: Int { conversationSettings.effectiveLimit(conversationCapabilities) }
     var contextUsage: ContextUsage? {
         let limit = contextLimit
-        guard usage > 0, limit > 0, (catalog.current != nil || selectedRemote != nil),
+        guard usage > 0, limit > 0, hasConversationModel,
               hasRetainedContext else { return nil }
         return ContextUsage(tokens: usage, limit: limit)
     }
@@ -160,22 +163,27 @@ final class ChatSession: ObservableObject {
                         guard self?.loadingHistory == true else { return }
                         self?.historyPreview = recent.filter { $0.removed != true }
                     }
-                    self?.restore(.success(restored))
-                } catch { self?.restore(.failure(error)) }
-                self?.historyPaused = false
+                    let migrated = self?.restore(.success(restored)) == true
+                    self?.historyPaused = false
+                    if migrated, let self { self.saveChat(changedFrom: self.items.count) }
+                } catch {
+                    self?.restore(.failure(error))
+                    self?.historyPaused = false
+                }
                 self?.historyPreview = nil
                 self?.historyLoad = nil
             }
-        } else if let store {
-            restore(Result { try store.load() })
+        } else if let store, restore(Result { try store.load() }) {
+            saveChat(changedFrom: items.count)
         }
         refreshServers()
         skills.$disabledSkillIDs.dropFirst().sink { [weak self] disabled in
             guard let self else { return }
             if let selectedSkill, disabled.contains(selectedSkill) { self.selectedSkill = nil }
-            active = active.filter { !disabled.contains($0.key) }
-            updateActiveServers()
-            self.hub.registerSkillServers(self.skills.skills.filter { !disabled.contains($0.id) }.flatMap(\.servers))
+            if configuration == nil {
+                active = active.filter { !disabled.contains($0.key) }
+                updateActiveServers()
+            }
             objectWillChange.send()
         }.store(in: &observers)
         skills.$skills.dropFirst().sink { [weak self] updated in
@@ -185,7 +193,7 @@ final class ChatSession: ObservableObject {
             // Reload invalidates previously approved bindings, even when the folder ID is unchanged.
             active.removeAll()
             updateActiveServers()
-            self.hub.registerSkillServers(updated.filter { !self.skills.disabledSkillIDs.contains($0.id) }.flatMap(\.servers))
+            self.hub.registerSkillServers(updated.flatMap(\.servers))
             objectWillChange.send()
         }.store(in: &observers)
         // A transfer can publish thousands of progress ticks. Only the installed
@@ -210,7 +218,8 @@ final class ChatSession: ObservableObject {
 
     func waitForHistory() async { await historyLoad?.value }
 
-    private func restore(_ result: Result<ChatSnapshot?, Error>) {
+    @discardableResult
+    private func restore(_ result: Result<ChatSnapshot?, Error>) -> Bool {
         switch result {
         case .success(let restored?):
             hasEmptySlots = restored.items.contains { $0.removed == true }
@@ -219,11 +228,14 @@ final class ChatSession: ObservableObject {
             currentScope = restored.currentScope
             memory = restored.memory
             usage = restored.usage
+            configuration = restored.configuration ?? migrateConfiguration(from: restored)
             error = restored.recoveryNotice
-        case .success(nil): break
+            return restored.configuration == nil && configuration != nil
+        case .success(nil): return false
         case .failure:
             hasUnavailableHistory = true
             error = "Не удалось открыть сохранённую историю чата."
+            return false
         }
     }
 
@@ -231,12 +243,12 @@ final class ChatSession: ObservableObject {
         let remote = selectedRemote
         let key = GenerationSettings.key(fileID: catalog.selection, remote: remote)
         guard key != modelKey else { return }
-        forgetScreenFrame()
+        if configuration == nil { forgetScreenFrame() }
         // Loading a model must not turn its untouched defaults into a saved override.
         modelKey = ""
         settings = .load(key, remote: remote, defaults: defaults)
         modelKey = key
-        usage = 0
+        if configuration == nil { usage = 0 }
     }
 
     func computeMode(for model: ModelFile) -> DesktopCompute.Mode {
@@ -267,7 +279,8 @@ final class ChatSession: ObservableObject {
     }
 
     func refreshServers() {
-        hub.registerSkillServers(availableSkills.flatMap(\.servers))
+        // A previous chat can still use a disabled skill. Keep its permission revocable.
+        hub.registerSkillServers(skills.skills.flatMap(\.servers))
         if let selectedSkill, !availableSkills.contains(where: { $0.id == selectedSkill }) { self.selectedSkill = nil }
         if let selectedGroup, !availableTools.contains(where: selectedGroup.includes) { self.selectedGroup = nil }
     }
@@ -292,6 +305,7 @@ final class ChatSession: ObservableObject {
     private func clearSession() {
         hasEmptySlots = false
         items.removeAll()
+        configuration = nil
         contextStart = 0
         currentScope = ""
         lastChatMode = nil
@@ -354,6 +368,7 @@ final class ChatSession: ObservableObject {
             currentScope = updated.currentScope
             memory = updated.memory
             usage = updated.usage
+            configuration = updated.configuration
             await engine.resetConversation()
         }
         historyChange = change
@@ -408,7 +423,7 @@ final class ChatSession: ObservableObject {
 
     private var historySnapshot: ChatSnapshot {
         ChatSnapshot(items: items, contextStart: contextStart, currentScope: currentScope,
-                     memory: memory, usage: usage, generating: busy)
+                     memory: memory, usage: usage, generating: busy, configuration: configuration)
     }
 
     func saveChat(changedFrom row: Int, completion: (@Sendable () -> Void)? = nil) {
@@ -523,8 +538,8 @@ final class ChatSession: ObservableObject {
     func didCreateSkill(_ id: String) {
         guard let skill = skills.skills.first(where: { $0.id == id }) else { return }
         let title = skill.title
-        let autoSelect = toolsEnabled && skills.isEnabled(id)
-        let note = autoSelect ? "Он выбран для следующего сообщения." : "Его можно выбрать в меню «Навыки»."
+        let autoSelect = configuration == nil && toolsEnabled && skills.isEnabled(id)
+        let note = autoSelect ? "Он выбран для первого сообщения." : "Он будет доступен в новых чатах."
         if let row = items.indices.last, items[row].toolTurns.contains(where: { $0.calls.contains { $0.name == "create_skill" } }) {
             items[row].text = "Навык «" + title + "» сохранён. " + note
             saveChat(changedFrom: row)
@@ -542,18 +557,28 @@ final class ChatSession: ObservableObject {
             return
         }
         let spoken = spokenText != nil
-        let sources = spoken ? (voiceSources ?? VoiceSources.load(from: defaults)) : nil
-        let quickReply = spoken && fastVoice
-        let role = roles.current.instructions
+        let sources = spoken ? (configuration?.voiceSources ?? voiceSources ?? conversationVoiceSources) : nil
+        let quickReply = spoken && (configuration?.fastVoice ?? fastVoice)
+        let role = conversationRole.instructions
         let text = (spokenText ?? draft).trimmingCharacters(in: .whitespacesAndNewlines)
         // A global shortcut may start a conversation while a draft is still open.
         // Files and tool choices in the composer belong to that draft.
         let originals = spoken ? [] : attachments
         guard !text.isEmpty || !originals.isEmpty else { return }
         syncModel()
-        var profile = selectedRemote
-        let features = capabilities
-        var tuning = settings
+        do {
+            if let restored = try restoredLocalModelConfiguration() {
+                configuration = restored
+                saveChat(changedFrom: items.count)
+            }
+        } catch {
+            self.error = error.localizedDescription
+            return
+        }
+        var profile = conversationRemote
+        let features = conversationCapabilities
+        let startingTuning = conversationSettings
+        var tuning = startingTuning
         if quickReply {
             tuning.thinking = false
             tuning.effort = profile?.reasoningLevels.contains(.none) == true ? .none : .automatic
@@ -563,17 +588,35 @@ final class ChatSession: ObservableObject {
         case .toggle: profile?.reasoning = tuning.thinking ? .medium : RemoteProfile.Reasoning.none
         default: profile?.reasoning = .automatic
         }
-        let model = catalog.current
-        guard profile != nil || model != nil else { error = "Сначала выберите модель."; return }
-        guard !catalog.checkingModel else { error = "Подождите, проверяю возможности модели."; return }
+        let model = conversationModel
+        if configuration == nil, currentScope.hasPrefix("remote."), Self.historyScope(for: profile) != currentScope {
+            error = "Исходный сервер чата недоступен."
+            return
+        }
+        guard profile != nil || model != nil else {
+            error = configuration == nil ? "Сначала выберите модель." : "Исходная модель чата недоступна."
+            return
+        }
+        guard !checkingConversationModel else {
+            error = "Подождите, проверяю возможности модели."
+            return
+        }
         let usesJoyCaption = model?.family == .joyCaption
         let photoCount = originals.count(where: { $0.jpeg != nil })
         if usesJoyCaption, photoCount > 0, !features.vision {
-            error = "Подключите модуль зрения JoyCaption в списке моделей."
+            error = configuration == nil ? "Подключите модуль зрения JoyCaption в списке моделей."
+                : "Этот чат создан без модуля зрения. Для фото начните новый чат с модулем зрения."
             return
         }
-        let supportsTools = modelSupportsTools
-        let localQR = supportsTools && toolsEnabled && selectedSkill == "qr" && photoCount > 0
+        let supportsTools = model.map { features.supportsTools(for: $0.family) } ?? true
+        let chatToolsEnabled = conversationToolsEnabled
+        let initialSkill = configuration != nil ? conversationPinnedSkill : selectedSkill
+        let initialGroup = configuration != nil ? conversationPinnedGroup : selectedGroup
+        let skill = supportsTools && chatToolsEnabled ? initialSkill : nil
+        let group = supportsTools && chatToolsEnabled ? initialGroup : nil
+        let pinnedSkill = spoken ? nil : skill
+        let pinnedGroup = spoken ? nil : group
+        let localQR = pinnedSkill == "qr" && photoCount > 0
         if !localQR, let model, model.projector != nil, !features.vision, photoCount > 0 {
             error = "Для этой модели нужен модуль зрения. Проверьте его в списке моделей."
             return
@@ -594,20 +637,23 @@ final class ChatSession: ObservableObject {
         if localQR { item.localQR = true }
         item.context = question
         if describingPhotos { item.automaticPhotoRequest = true }
-        let enabled = supportsTools && toolsEnabled && (profile?.tools ?? true)
-        let pinnedSkill = !spoken && supportsTools && toolsEnabled ? selectedSkill : nil
-        let pinnedGroup = !spoken && supportsTools && toolsEnabled ? selectedGroup : nil
-        let textSkill = availableSkills.contains { $0.id == pinnedSkill && $0.isAuthored }
+        let enabled = supportsTools && chatToolsEnabled && (profile?.tools ?? true)
+        let textSkill = conversationSkills.contains { $0.id == pinnedSkill && $0.isAuthored }
         if !enabled && (pinnedGroup != nil || (pinnedSkill != nil && !textSkill)) {
             error = "Включите поддержку инструментов в настройках сервера."
             return
         }
         let adapter: LocalAdapter?
         do {
-            adapter = profile == nil ? try adapters.activeAdapter(for: model) : nil
+            adapter = profile == nil ? try conversationAdapter(for: model) : nil
         } catch {
             self.error = error.localizedDescription
             return
+        }
+        if configuration == nil {
+            configuration = captureConfiguration(model: model, remote: conversationRemote, features: features,
+                tuning: startingTuning, adapter: adapter, pinnedSkill: skill, pinnedGroup: group,
+                voiceSources: sources, fastVoice: spoken ? fastVoice : conversationFastVoice)
         }
         error = nil
         var control = spoken ? screenControl : nil
@@ -618,7 +664,7 @@ final class ChatSession: ObservableObject {
         prepareContext(for: profile)
         let request = GenerationRequest(model: model, remote: profile, settings: tuning, capabilities: features,
                                         chatMode: spoken ? .voice : .text,
-                                        adapter: adapter, compute: model.map(computeSettings(for:)) ?? DesktopCompute())
+                                        adapter: adapter, compute: conversationCompute(for: model))
         var answer = ChatItem(user: false)
         if profile == nil {
             answer.modelSHA256 = model?.sha256

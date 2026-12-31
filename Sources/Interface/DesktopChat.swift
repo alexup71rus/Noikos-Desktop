@@ -6,7 +6,6 @@ struct DesktopChat: View {
 
     @State private var clearAll = false
     @State private var talking = false
-    @State private var contextChange: ContextChangeConfirmation?
 
     private var direct: Bool { talking && app.dialogue.usesGPTLive }
 
@@ -47,7 +46,6 @@ struct DesktopChat: View {
             workspace.attach(files)
             return true
         }
-        .confirmContextChange($contextChange)
         .toolbar {
             if workspace.sidebarVisible {
                 if #available(macOS 26, *) {
@@ -79,9 +77,7 @@ struct DesktopChat: View {
             ToolbarItem { Spacer() }
             if !direct {
                 ToolbarItem {
-                    RoleMenu(roles: workspace.roles, select: {
-                        workspace.chat.selectRole($0, confirmIn: $contextChange)
-                    }, advice: workspace.chat.remoteRoleChangeAdvice)
+                    RoleMenu(roles: workspace.roles, chat: workspace.chat)
                         .labelStyle(.titleAndIcon).frame(maxWidth: 146)
                         .disabled(workspace.blocked)
                 }
@@ -133,7 +129,7 @@ private struct MainConversation: View {
 
     var body: some View {
         let empty = direct || !chat.hasTranscript && !chat.loadingHistory
-        let onboarding = !models.hasSelection && empty && !talking
+        let onboarding = !chat.hasConversationModel && empty && !talking
         VStack(spacing: 0) {
             if chat.loadingHistory && !chat.hasTranscript && !direct {
                 ProgressView("Загрузка переписки…")
@@ -145,9 +141,9 @@ private struct MainConversation: View {
                     if direct {
                         LiveSubtitle(dialogue: app.dialogue).padding(.top, 16)
                     } else {
-                        Text(models.compactName).font(.title2.weight(.medium)).padding(.top, 15)
+                        Text(chat.conversationModelName).font(.title2.weight(.medium)).padding(.top, 15)
                     }
-                } else if models.hasSelection {
+                } else if chat.hasConversationModel {
                     NoikosMark(size: 66).shadow(color: Color.indigo.opacity(0.12), radius: 15, y: 7)
                     Text("Чем помочь?")
                         .font(.system(size: 28, weight: .semibold)).padding(.top, 17)
@@ -181,13 +177,6 @@ private struct MainConversation: View {
             .padding(.horizontal, 28).padding(.bottom, empty ? 0 : 20)
             .padding(.top, empty ? 0 : 6)
             if empty {
-                if !talking && models.hasSelection && chat.modelSupportsTools && chat.toolsEnabled {
-                    let hide = !chat.draft.isEmpty || !chat.attachments.isEmpty || chat.selectedGroup != nil || chat.selectedSkill != nil
-                    Shortcuts(skills: skills, chat: chat)
-                        .padding(.horizontal, 18)
-                        .padding(.top, 16)
-                        .opacity(hide ? 0 : 1).allowsHitTesting(!hide).accessibilityHidden(hide)
-                }
                 Spacer(minLength: 18)
                 Spacer().frame(height: 48)
             }
@@ -220,50 +209,6 @@ private struct LiveSubtitle: View {
             .multilineTextAlignment(.center).lineLimit(4).truncationMode(.head)
             .frame(maxWidth: 560, minHeight: 100).padding(.horizontal, 24)
             .onReceive(dialogue.$caption.removeDuplicates()) { caption = $0 }
-    }
-}
-
-private struct Shortcuts: View {
-    @EnvironmentObject private var app: ApplicationController
-    @ObservedObject var skills: SkillLibrary
-    @ObservedObject var chat: ChatSession
-
-    var body: some View {
-        let featured = ["reminders", "weather", "recipes", "converter"]
-            .compactMap { key in skills.enabledSkills.first { $0.id == key && chat.isSkillAvailable(key) } }
-        let visible = featured.isEmpty ? Array(skills.enabledSkills.filter { chat.isSkillAvailable($0.id) }.prefix(3)) : featured
-        ViewThatFits(in: .horizontal) {
-            shortcuts(visible)
-            shortcuts(Array(visible.prefix(3)))
-            shortcuts(Array(visible.prefix(2)))
-            Color.clear.frame(height: 1)
-        }
-    }
-
-    private func shortcuts(_ entries: [SkillInfo]) -> some View {
-        HStack(spacing: 9) {
-            ForEach(entries) { skill in
-                Button {
-                    if skills.canOpenCard(skill.id) { app.openCard(skill.id) }
-                    else {
-                        chat.selectedSkill = skill.id
-                        chat.selectedGroup = nil
-                        app.workspace.focus += 1
-                    }
-                } label: {
-                    HStack(spacing: 6) {
-                        Image(systemName: skill.icon).foregroundStyle(Color.accentForeground)
-                        Text(skill.title)
-                    }
-                    .font(.system(size: 12.5))
-                    .padding(.horizontal, 12).frame(height: 31)
-                    .overlay(Capsule().strokeBorder(.primary.opacity(0.12)))
-                    .contentShape(Capsule())
-                }
-                .buttonStyle(.plain)
-                .help(skills.canOpenCard(skill.id) ? "Открыть карточку" : skill.summary)
-            }
-        }.fixedSize()
     }
 }
 

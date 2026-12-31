@@ -1,0 +1,2158 @@
+--- a/chart/card.html
++++ b/chart/card.html
+@@ -2,33 +2,7 @@
+-*{box-sizing:border-box}
+-body{margin:0;font:14px -apple-system,BlinkMacSystemFont,sans-serif}
+-.chart{--ink:#1f1b3d;--quiet:#5e587b;--grid:#5c51a125;--line:#5344c7;--area:#8c79f370;--ring:#fff;color:var(--ink);min-height:304px;padding:15px 16px 10px;background:radial-gradient(ellipse at 94% 0%,#eadfff,transparent 55%),linear-gradient(170deg,#f7f4ff,#f0effa)}
+-header{display:flex;justify-content:space-between;align-items:start;gap:12px}
+-h1{font-size:17px;font-weight:650;letter-spacing:-.25px;margin:0;line-height:1.15;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+-.current{text-align:right;min-width:0;max-width:49%;flex-shrink:0}
+-.current strong,.current small{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+-.current strong{font-size:21px;letter-spacing:-.55px;font-variant-numeric:tabular-nums}
+-.current small{font-size:10px;color:var(--quiet);margin-top:3px}
+-.plot{position:relative;margin:3px -2px 0}
+-canvas{display:block;width:100%;height:173px;touch-action:pan-y}
+-.axis{min-height:17px;display:flex;justify-content:space-between;gap:10px;padding-left:52px;color:var(--quiet);font-size:10px}
+-.axis span{min-width:0;text-overflow:ellipsis;overflow:hidden;white-space:nowrap}
+-.axis span:last-child{text-align:right}
+-.controls{display:grid;grid-template-columns:30px 1fr 30px;gap:8px;align-items:center;margin-top:1px}
+-button{height:30px;border:0;border-radius:10px;background:#7763dd25;color:var(--ink);font:600 19px -apple-system,BlinkMacSystemFont,sans-serif}
+-button:disabled{opacity:.34}
+-button:focus-visible,canvas:focus-visible{outline:2px solid var(--line);outline-offset:1px}
+-input{width:100%;min-width:0;accent-color:var(--line)}
+-[hidden]{display:none!important}
+-.editor{display:grid;gap:7px;max-width:480px;margin:auto}
+-.editor label{color:var(--quiet);font-size:12px;font-weight:650}
+-.editor input,.editor textarea{display:block;width:100%;margin-top:4px;padding:7px 9px;border:1px solid var(--grid);border-radius:8px;background:var(--ring);color:var(--ink);font:16px -apple-system,sans-serif}
+-.editor textarea{height:60px;resize:vertical}
+-.editor :is(input,textarea):focus-visible{outline:2px solid var(--line);outline-offset:1px}
+-.editor-fields{display:grid;grid-template-columns:2fr 1fr;gap:8px}
+-.editor p{margin:0;color:var(--quiet);font-size:12px;line-height:1.35}
+-.editor button,#edit{min-height:36px;font-size:14px;cursor:pointer}
+-#edit{margin-top:3px;padding:0 12px}
+-#display.manual canvas{height:150px}
+-@media(prefers-color-scheme:dark){
+-.chart{--ink:#f6f1ff;--quiet:#c0b9da;--grid:#a49acf37;--line:#bfadff;--area:#9d7fff69;--ring:#241c3d;background:radial-gradient(ellipse at 94% 0%,#4b316e,transparent 55%),linear-gradient(160deg,#2c2248,#211d36)}
+-button{background:#a68af947}
++:root { color-scheme: light dark }
++* { box-sizing: border-box }
++[hidden] { display: none !important }
++body { margin: 0; color: var(--ink); background: var(--bg); font: 14px/1.35 -apple-system, BlinkMacSystemFont, system-ui, sans-serif }
++body {
++  --ink: #292146; --quiet: #5b5178; --grid: #665a9e25; --line: #6344b6; --area: #a78bea8a; --ring: #faf6ff;
++  --bg: #f3effb; --halo: #e7d9fa; --panel: #ffffffa1; --control: #7460b226; --action: #6344b6; --action-ink: #fff;
+@@ -35,0 +10,38 @@
++@media (prefers-color-scheme: dark) {
++  body {
++    --ink: #f6f0ff; --quiet: #d0c3e8; --grid: #ad97ce3a; --line: #cfbaff; --area: #bb9af985; --ring: #2e2345;
++    --bg: #27213c; --halo: #4a396f; --panel: #f0e2ff15; --control: #c9acf334; --action: #cdb3ff; --action-ink: #261b40;
++  }
++}
++.chart { height: 100dvh; display: flex; flex-direction: column; overflow-y: auto; overscroll-behavior-y: contain; scrollbar-width: thin; padding: 14px 14px 10px; background: radial-gradient(ellipse at 90% 0, var(--halo), transparent 68%), var(--bg) }
++#display { flex: 1 0 auto; display: flex; flex-direction: column }
++h1 { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; overflow-wrap: anywhere; font-size: 19px; font-weight: 720; line-height: 1.12; letter-spacing: -.025em; margin: 0 }
++header { display: grid; grid-template-columns: minmax(0, 1fr) 44px; align-items: start; gap: 7px; min-height: 66px }
++.current { min-width: 0; display: flex; flex-wrap: wrap; align-items: baseline; column-gap: 8px; line-height: 1.15; margin-top: 3px }
++.current strong,.current small { display: block; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
++.current strong { font-size: clamp(24px, 8vw, 35px); letter-spacing: -.035em; color: var(--line); font-variant-numeric: tabular-nums }
++.current strong.long { font-size: 19px }
++.current small { font-size: 12px; color: var(--quiet); max-width: 100% }
++.plot { flex: 1 1 127px; min-height: 0; max-height: 480px; display: grid; grid-template-rows: minmax(0, 1fr) 16px; background: var(--panel); border-radius: 15px; padding: 3px 4px 5px }
++/* Keep the canvas backing resolution out of the grid’s intrinsic size on WebKit. */
++canvas { display: block; contain: size; min-width: 0; min-height: 0; width: 100%; height: 100%; touch-action: pan-y; cursor: crosshair }
++.axis { min-height: 16px; display: flex; justify-content: space-between; gap: 8px; padding: 0 7px 0 56px; color: var(--quiet); font-size: 11px }
++.axis span { min-width: 0; text-overflow: ellipsis; overflow: hidden; white-space: nowrap }
++.axis span:last-child { text-align: right }
++.controls { display: grid; grid-template-columns: 44px minmax(0, 1fr) 44px; gap: 8px; align-items: center; margin-top: 3px }
++button { min-height: 44px; border: 0; border-radius: 12px; background: var(--control); color: var(--ink); padding: 5px 9px; font: 650 16px/1 -apple-system, system-ui, sans-serif; cursor: pointer; touch-action: manipulation }
++button:disabled { opacity: .35; cursor: default }
++button:focus-visible, input:focus-visible, textarea:focus-visible { outline: 2px solid var(--line); outline-offset: -2px }
++.control-arrow { font-size: 22px; background: transparent }
++#edit svg { display: block; width: 19px; height: 19px; margin: auto; pointer-events: none }
++input[type=range] { width: 100%; min-width: 0; height: 42px; margin: 0; accent-color: var(--line); cursor: ew-resize }
++.editor { display: grid; gap: 7px; width: 100%; max-width: 620px; margin: 0 auto }
++.editor label { display: block; min-width: 0; color: var(--quiet); font-size: 12px; font-weight: 650 }
++.editor input,.editor textarea { display: block; width: 100%; margin-top: 4px; padding: 7px 9px; min-height: 42px; border: 1px solid var(--grid); border-radius: 10px; background: var(--panel); color: var(--ink); font: 16px -apple-system, system-ui, sans-serif }
++.editor textarea { height: 62px; resize: vertical }
++.editor-fields { display: grid; grid-template-columns: minmax(0, 1.6fr) minmax(0, 1fr); gap: 8px; align-items: end }
++.editor p { margin: 0; color: var(--quiet); font-size: 12px; line-height: 1.3 }
++.editor-actions { display: flex; gap: 6px }
++.editor button { font-size: 14px }
++.editor-fields button { text-align: left; background: transparent; padding: 0; color: var(--line); font-size: 13px }
++#build { flex: 1; background: var(--action); color: var(--action-ink) }
+@@ -39 +51 @@
+-    <h1>Постройте график</h1>
++    <h1>Данные графика</h1>
+@@ -40,0 +53 @@
++      <button type="button" id="add-name" aria-controls="name">+ Название</button>
+@@ -41,0 +55 @@
++      <button type="button" id="add-unit" aria-controls="unit">+ Единица</button>
+@@ -44,2 +58,2 @@
+-    <label>Значения<textarea id="numbers" maxlength="5000" aria-describedby="hint error" required></textarea></label>
+-    <p id="hint">До 120 чисел через пробел или с новой строки. Дроби можно писать с запятой.</p>
++    <label>До 120 точек<textarea id="numbers" maxlength="16000" aria-describedby="hint error" placeholder="Пн: 25&#10;Вт: 31,5" spellcheck="false" required></textarea></label>
++    <p id="hint">Числа через пробел или по строкам «Подпись: число».</p>
+@@ -47 +61,4 @@
+-    <button type="submit">Построить</button>
++    <div class="editor-actions">
++      <button id="build" type="submit">Построить</button>
++      <button id="cancel" type="button" hidden>Отмена</button>
++    </div>
+@@ -50,4 +67,12 @@
+-  <header>
+-    <h1 id="title"></h1>
+-    <div class="current" aria-live="polite">
+-      <strong id="value"></strong><small id="selection"></small>
++    <header>
++      <div>
++        <h1 id="title"></h1>
++        <div class="current" aria-live="polite"><strong id="value"></strong><small id="selection"></small></div>
++      </div>
++      <button type="button" id="edit" aria-label="Изменить данные" title="Изменить данные">
++        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 20l5-.8L20 8l-4-4L5 15zM13 7l4 4"/></svg>
++      </button>
++    </header>
++    <div class="plot">
++      <canvas id="canvas" aria-hidden="true"></canvas>
++      <div class="axis" aria-hidden="true"><span id="first"></span><span id="last"></span></div>
+@@ -55,11 +80,5 @@
+-  </header>
+-  <div class="plot">
+-    <canvas id="canvas" aria-hidden="true"></canvas>
+-    <div class="axis" aria-hidden="true"><span id="first"></span><span id="last"></span></div>
+-  </div>
+-  <div class="controls">
+-    <button id="back" aria-label="Предыдущая точка">‹</button>
+-    <input id="position" type="range" min="0" aria-label="Точка на графике">
+-    <button id="next" aria-label="Следующая точка">›</button>
+-  </div>
+-  <button type="button" id="edit" hidden>Изменить данные</button>
++    <div class="controls">
++      <button id="back" class="control-arrow" aria-label="Предыдущая точка">‹</button>
++      <input id="position" type="range" min="0" aria-label="Точка на графике">
++      <button id="next" class="control-arrow" aria-label="Следующая точка">›</button>
++    </div>
+@@ -76,0 +96 @@
++  const cancel = byID('cancel');
+@@ -77,0 +98,11 @@
++  let current;
++  function setField(key, visible) {
++    byID('add-' + key).hidden = visible;
++    byID(key).parentElement.hidden = !visible;
++  }
++  for (const key of ['name', 'unit']) {
++    byID('add-' + key).addEventListener('click', () => {
++      setField(key, true);
++      byID(key).focus();
++    });
++  }
+@@ -82,2 +113,10 @@
+-  }
+-  function showChart(data, manual = false) {
++    cancel.hidden = !current;
++    error.hidden = true;
++    numbers.removeAttribute('aria-invalid');
++    byID('name').value = current?.title ?? initial.title ?? '';
++    byID('unit').value = current?.unit ?? initial.unit ?? '';
++    for (const key of ['name', 'unit']) setField(key, !!byID(key).value.trim());
++    numbers.value = current?.points.map(point => point.label + ': ' + point.value).join('\n') ?? '';
++  }
++  function showChart(data) {
++    current = data;
+@@ -86,2 +124,0 @@
+-    display.classList.toggle('manual', manual);
+-    edit.hidden = !manual;
+@@ -90,2 +126,0 @@
+-  byID('name').value = initial.title ?? '';
+-  byID('unit').value = initial.unit ?? '';
+@@ -94 +129 @@
+-    numbers.focus();
++    numbers.focus({preventScroll:true});
+@@ -95,0 +131,5 @@
++  cancel.addEventListener('click', () => {
++    showChart(current);
++    edit.focus({preventScroll:true});
++  });
++  const decimal = /^[+-]?(?:\d+(?:[.,]\d+)?|[.,]\d+)(?:e[+-]?\d+)?$/i;
+@@ -98,3 +138,11 @@
+-    const tokens = numbers.value.trim().split(/\s+/);
+-    const values = tokens.map(token => /^[+-]?(?:\d+(?:[.,]\d+)?|[.,]\d+)$/.test(token) ? Number(token.replace(',', '.')) : NaN);
+-    error.hidden = values.length <= 120 && values.every(value => Number.isFinite(value) && Math.abs(value) <= 1e15);
++    const source = numbers.value.trim();
++    const rows = source.includes(':') ? source.split(/\r?\n/).filter(row => row.trim()) : source.split(/\s+/);
++    const points = rows.map((row, i) => {
++      const colon = row.lastIndexOf(':');
++      const label = colon < 0 ? String(i + 1) : row.slice(0, colon).trim();
++      const token = row.slice(colon + 1).trim().replace('−', '-');
++      const value = decimal.test(token) ? Number(token.replace(',', '.')) : NaN;
++      return { label, value };
++    });
++    error.hidden = points.length > 0 && points.length <= 120 && points.every(({label, value}) =>
++      label && label.length <= 60 && Number.isFinite(value) && Math.abs(value) <= 1e15);
+@@ -102 +150 @@
+-      error.textContent = 'Введите от 1 до 120 чисел по модулю не больше 10¹⁵.';
++      error.textContent = 'Нужно от 1 до 120 чисел по модулю до 10¹⁵. Подпись — до 60 символов.';
+@@ -104 +152 @@
+-      numbers.focus();
++      numbers.focus({preventScroll:true});
+@@ -107,6 +155 @@
+-    error.textContent = '';
+-    numbers.removeAttribute('aria-invalid');
+-    showChart({
+-      title: byID('name').value.trim(), unit: byID('unit').value.trim(),
+-      points: values.map((value, i) => ({label: String(i + 1), value}))
+-    }, true);
++    showChart({title: byID('name').value.trim(), unit: byID('unit').value.trim(), points});
+@@ -133 +176 @@
+-    const precision = { minimumFractionDigits: isRubRate ? 2 : 0, maximumFractionDigits: 2, signDisplay: 'negative' };
++    const precision = { minimumFractionDigits: isRubRate ? 2 : 0, maximumFractionDigits: isRubRate ? 2 : 8 };
+@@ -135 +178,7 @@
+-    const compact = new Intl.NumberFormat('ru', { ...precision, notation: 'compact' });
++    const compact = new Intl.NumberFormat('ru', { notation: 'compact', maximumSignificantDigits: 3 });
++    const scientific = new Intl.NumberFormat('ru', { notation: 'scientific', maximumSignificantDigits: 7 });
++    const format = (value, axis = false) => {
++      const magnitude = Math.abs(value);
++      if (magnitude > 0 && magnitude < (axis ? .001 : 1e-8)) return scientific.format(value);
++      return (axis ? compact : normal).format(value);
++    };
+@@ -144,0 +194 @@
++      if (width <= left + right || height <= top + bottom) return;
+@@ -149 +199 @@
+-      ctx.font = '10px -apple-system, sans-serif';
++      ctx.font = '11px -apple-system, system-ui, sans-serif';
+@@ -162 +212 @@
+-        const label = compact.format(value);
++        const label = format(value, true);
+@@ -214 +264 @@
+-      const value = [normal.format(point.value), d.unit].filter(Boolean).join(' ');
++      const value = [format(point.value), d.unit].filter(Boolean).join(' ');
+@@ -217,0 +268,2 @@
++      byID('value').classList.toggle('long', value.length > 16);
++      byID('value').title = value;
+@@ -218,0 +271 @@
++      byID('selection').title = point.label;
+--- a/converter/card.html
++++ b/converter/card.html
+@@ -1,0 +2 @@
++:root { color-scheme: light dark }
+@@ -3,9 +4,9 @@
+-:root { color-scheme: light dark }
+-body { margin: 0; font: 14px/1.35 -apple-system, BlinkMacSystemFont, system-ui, sans-serif; background: var(--ground); color: var(--ink); min-width: 0 }
+-main { min-height: var(--height); padding: 16px 14px; background: radial-gradient(ellipse at 90% 0, var(--halo), transparent 68%); max-width: 540px; margin: auto }
+-header { display: flex; align-items: center; gap: 11px; margin-bottom: 15px }
+-header svg { width: 43px; height: 43px; padding: 10px; flex: none; border-radius: 13px; color: var(--solid-ink); background: var(--solid); fill: none; stroke: currentColor; stroke-width: 1.65; stroke-linecap: round; stroke-linejoin: round }
+-h1 { margin: 0; font-size: 23px; font-weight: 750; letter-spacing: -.5px; line-height: 1.14 }
+-header p { margin: 3px 0 0; font-size: 12px; color: var(--muted) }
+-nav { display: grid; grid-template-columns: repeat(var(--columns, 2), minmax(0, 1fr)); gap: 4px; background: var(--track); border-radius: 13px; padding: 4px; margin-bottom: 13px }
+-button, input, select, textarea { font: inherit; color: inherit; min-width: 0 }
++[hidden] { display: none !important }
++body { margin: 0; color: var(--ink); background: var(--background); font: 14px/1.35 -apple-system, BlinkMacSystemFont, system-ui, sans-serif }
++main { height: 100dvh; overflow-y: auto; overscroll-behavior-y: contain; scrollbar-width: thin; padding: 16px; background: radial-gradient(ellipse at 92% 0, var(--halo), transparent 55%), linear-gradient(155deg, var(--top), var(--background) 78%) }
++.content { max-width: 640px; margin: auto }
++header { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 36px; margin-bottom: 10px }
++h1 { margin: 0; font-size: 22px; font-weight: 720; line-height: 1.1; letter-spacing: -.5px }
++header svg { width: 30px; height: 30px; flex: none; fill: none; stroke: var(--accent); stroke-width: 1.45; stroke-linecap: round; stroke-linejoin: round }
++nav { display: grid; grid-template-columns: repeat(var(--columns), minmax(0, 1fr)); gap: 1px; border-radius: 14px; padding: 3px; margin-bottom: 12px; background: var(--track) }
++button, input, select { font: inherit; color: inherit; min-width: 0 }
+@@ -13,10 +14,18 @@
+-button { min-height: 44px; border: 1px solid var(--line); padding: 6px 9px; background: var(--surface); border-radius: 10px; font-weight: 650 }
+-nav button { background: transparent; border-color: transparent; font-size: 12px; padding-inline: 3px; color: var(--muted) }
+-nav button[aria-pressed=true] { background: var(--surface); color: var(--accent); border-color: var(--line) }
+-button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px }
+-label { min-width: 0; display: block; color: var(--muted); font-weight: 620; font-size: 12px }
+-input, select, textarea { width: 100%; background: var(--surface); border: 1px solid var(--line); border-radius: 10px; padding: 8px; min-height: 44px; font-size: 16px; font-weight: 525; margin-top: 4px }
+-textarea { resize: vertical }
+-.fields { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 9px }
+-[hidden] { display: none !important }
+-.result { margin-top: 12px; border: 1px solid var(--line); background: var(--tint); border-radius: 15px; padding: 11px 12px; overflow-wrap: anywhere }
++button { min-height: 44px; border: 0; border-radius: 11px; background: var(--surface); padding: 7px 9px; color: var(--accent); font-weight: 680 }
++button:disabled { opacity: .38; cursor: default }
++nav button { background: transparent; padding-inline: 2px; color: var(--muted); font-size: 12px }
++nav button[aria-pressed=true] { background: var(--surface); color: var(--ink); box-shadow: 0 1px 5px var(--shadow) }
++:is(button, input, select):focus-visible { outline: 2px solid var(--accent); outline-offset: -2px }
++label { min-width: 0; display: block; color: var(--muted); font-weight: 630; font-size: 12px }
++input, select { display: block; width: 100%; margin-top: 4px; background: var(--surface); border: 1px solid var(--line); border-radius: 11px; padding: 7px 9px; min-height: 44px; font-size: 16px; font-weight: 500; color: var(--ink) }
++select { -webkit-appearance: none; appearance: none; padding-right: 25px; text-overflow: ellipsis; height: 44px }
++label:has(> select) { position: relative }
++label:has(> select)::after { content: ''; pointer-events: none; position: absolute; width: 6px; height: 6px; bottom: 20px; right: 12px; transform: rotate(45deg); border: solid var(--accent); border-width: 0 1.7px 1.7px 0 }
++@media (hover: hover) {
++ select:hover, input:hover { border-color: var(--accent) }
++ button:hover:not([aria-pressed=true]) { color: var(--ink); background: var(--line) }
++}
++input::placeholder { color: var(--muted); opacity: .8 }
++.fields { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px }
++.result { min-width: 0; border-radius: 17px; padding: 13px 14px; margin-bottom: 12px; overflow-wrap: anywhere; position: relative; isolation: isolate; overflow: hidden }
++.result::before { content: ''; position: absolute; inset: 0; z-index: -1; background: radial-gradient(ellipse at 100% 0, var(--glow), transparent 72%), var(--tint) }
+@@ -24,6 +33,4 @@
+-output, .value { display: block; font-size: 27px; line-height: 1.15; font-weight: 780; letter-spacing: -.5px; color: var(--accent); font-variant-numeric: tabular-nums; margin: 3px 0 }
+-.note { color: var(--muted); font-size: 12px; margin: 7px 0 0; overflow-wrap: anywhere }
+-.primary { background: var(--solid); color: var(--solid-ink); border-color: transparent }
+-.primary:disabled { opacity: .63; cursor: default }
+-details { margin-top: 9px }
+-summary { color: var(--accent); min-height: 42px; align-content: center; font-weight: 650; cursor: pointer; touch-action: manipulation }
++output { display: block; font-size: clamp(24px, 8vw, 37px); line-height: 1.06; font-weight: 690; letter-spacing: -.035em; color: var(--accent); font-variant-numeric: tabular-nums; margin: 4px 0 0 }
++output.long { font-size: clamp(19px, 6vw, 25px); letter-spacing: -.025em }
++.note { color: var(--muted); font-size: 12px; margin: 6px 0 0; overflow-wrap: anywhere }
++.note:empty { display: none }
+@@ -31 +38 @@
+-body { --height: 516px; --ground: #f9f1e7; --halo: #f4d8c0; --surface: #fffbf6; --track: #f1e3d4; --line: #dfc5ae; --tint: #f7e8d8; --ink: #472e24; --muted: #6f5446; --accent: #934625; --solid: #9c4b26; --solid-ink: #fff }
++body { --columns: 3; --background: #f3f5fc; --top: #eff3fe; --halo: #dee4ff; --surface: #ffffffc9; --track: #4a58a116; --line: #8190c32e; --tint: #e2e8fc; --glow: #f6f0ff; --ink: #1d2852; --muted: #4d587d; --accent: #354ba2; --shadow: #363b7020 }
+@@ -33 +40 @@
+- body { --ground: #2a201d; --halo: #603b29; --surface: #3c2b25; --track: #38281f; --line: #795947; --tint: #482e22; --ink: #fff2e9; --muted: #e2c6b5; --accent: #f3bb91; --solid: #f0ad81; --solid-ink: #3b241b }
++  body { --background: #212440; --top: #252b50; --halo: #434a7d; --surface: #e2e9ff18; --track: #10152b53; --line: #b6c7ff2b; --tint: #323c69; --glow: #525182; --ink: #f2f3ff; --muted: #c4c9e8; --accent: #c0cbff; --shadow: #080b252e }
+@@ -35,3 +42,4 @@
+-nav { --columns: 3 }
+-#convert-fields, #size-fields { margin-top: 8px }
+-#swap { margin-top: 8px; width: 100%; color: var(--accent) }
++.convert-settings { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px }
++#size-fields { margin-top: 8px }
++.unit-row { display: grid; grid-template-columns: minmax(0, 1fr) 44px minmax(0, 1fr); align-items: end; gap: 5px; margin-top: 8px }
++#swap { font-size: 21px; padding: 0; background: var(--track) }
+@@ -38,0 +47,28 @@
++.content:has(#size-fields:not([hidden])) .convert-settings { grid-template-columns: 1fr }
++#size-fields { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) }
++#size-fields.height { grid-template-columns: 1.3fr 1fr 1fr; align-items: end }
++#height-cm { position: relative; margin-right: 7px }
++#height-cm::after { content: '='; position: absolute; bottom: 11px; right: -14px; font-size: 15px }
++#measurement:has(#motif:not([hidden])) { position: relative; padding-right: 70px }
++#motif { position: absolute; width: 62px; height: 56px; top: 50%; right: 0; transform: translateY(-50%); fill: none; stroke: var(--accent); stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round }
++#motif .fill { fill: var(--accent); fill-opacity: .12 }
++#equivalents { display: grid; grid-template-columns: repeat(var(--cells), minmax(0, 1fr)); margin-top: 11px; border-top: 1px solid var(--line); padding-top: 10px; gap: 9px 5px }
++#equivalents:empty { display: none }
++#equivalents div { display: flex; flex-direction: column; gap: 2px; min-width: 0 }
++#equivalents strong { font-size: clamp(16px, 4vw, 21px); font-weight: 680; letter-spacing: -.025em; font-variant-numeric: tabular-nums }
++#equivalents small { font-size: 11px; color: var(--muted); font-weight: 630 }
++#equivalents .selected strong { color: var(--accent) }
++#size-source { text-align: center; margin: 11px 0 0; font-size: 11px; color: var(--muted) }
++#size-source:empty { display: none }
++#result, #value, #size-fields input { font-variant-numeric: tabular-nums }
++@media (max-width: 360px) {
++  #equivalents strong { font-size: 15px }
++  .convert-settings:not(:has([hidden])) { grid-template-columns: minmax(0, 1.3fr) minmax(0, 1fr) }
++  #size-fields.height { grid-template-columns: 1.5fr 1fr 1.1fr }
++  #motif { width: 50px }
++  #measurement:has(#motif:not([hidden])) { padding-right: 55px }
++}
++@media (prefers-reduced-motion: no-preference) {
++  .result.refresh output { animation: arrive .19s ease-out }
++  @keyframes arrive { from { opacity: .6; transform: translateY(3px) } }
++}
+@@ -40,0 +77 @@
++<div class="content">
+@@ -42,2 +79,2 @@
+-  <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 8h16l-4-4M20 16H4l4 4"/><path d="M8 8v3m4-3v2m4 6v-3m-4 3v-2"/></svg>
+-  <div><h1>Конвертер</h1><p>Единицы, мерки и размеры</p></div>
++  <h1>Конвертер</h1>
++  <svg viewBox="0 0 34 34" aria-hidden="true"><rect x="3" y="11" width="28" height="12" rx="3" transform="rotate(-35 17 17)"/><path d="m9 15 3 4m3-8 2 3m4-7 3 4"/></svg>
+@@ -50 +87,25 @@
+- <label>Категория<select id="category"></select></label>
++ <div class="result" aria-live="polite">
++  <div id="measurement">
++   <p class="caption" id="caption"></p><output id="result"></output>
++   <svg id="motif" aria-hidden="true" viewBox="0 0 72 56" hidden>
++    <g id="shoe">
++     <path class="fill" d="M5 31c0-6 2-14 4-17 8 6 13 6 20-3l11 9c5 4 10 5 19 6 5 1 8 4 8 8v3H6Z"/>
++     <path d="M5 32h62M31 13l-4 5m10-1-4 5m10-1-4 5M8 22l7 3 4 7M5 47h62M5 44v6m62-6v6"/>
++    </g>
++    <g id="shirt">
++     <path class="fill" d="M27 6l-12 5-9 12 11 7 4-6v26h30V24l4 6 11-7-9-12-12-5c-1 10-17 10-18 0Z"/>
++     <path d="M21 31h30m-26-3-4 3 4 3m22-6 4 3-4 3"/>
++    </g>
++    <g id="ruler">
++     <rect class="fill" x="27" y="3" width="19" height="50" rx="3"/>
++     <path d="M27 10h10m-10 6h5m-5 6h10m-10 6h5m-5 6h10m-10 6h5m-5 6h10M17 5v46m-4-42 4-4 4 4m-8 38 4 4 4-4"/>
++    </g>
++   </svg>
++  </div>
++  <div id="equivalents"></div>
++  <p class="note" id="note"></p>
++ </div>
++ <div class="convert-settings">
++  <label><span id="category-name">Категория</span><select id="category"></select></label>
++  <label id="value-label">Значение<input id="value" type="text" inputmode="decimal" maxlength="24"></label>
++ </div>
+@@ -52,2 +113 @@
+-  <label>Значение<input id="value" type="text" inputmode="decimal" maxlength="24"></label>
+-  <div class="fields">
++  <div class="unit-row">
+@@ -54,0 +115 @@
++   <button type="button" id="swap" aria-label="Поменять единицы местами" title="Поменять единицы местами">⇄</button>
+@@ -60 +120,0 @@
+-  <button type="button" id="swap">⇄ Поменять местами</button>
+@@ -63,2 +123,6 @@
+-  <label>Сетка<select id="system"></select></label>
+-  <label>Размер<select id="size"></select></label>
++  <label id="system-label">Система<select id="system"></select></label>
++  <label id="size-label">Размер<select id="size"></select></label>
++  <label id="measure-label"><span id="measure-name"></span><input id="measure" type="text" inputmode="decimal" maxlength="6" placeholder="см"></label>
++  <label id="height-cm">Сантиметры<input id="cm" type="text" inputmode="decimal" maxlength="6" placeholder="см"></label>
++  <label id="height-ft">Футы<input id="feet" type="text" inputmode="numeric" maxlength="2" placeholder="ft"></label>
++  <label id="height-in">Дюймы<input id="inches" type="text" inputmode="decimal" maxlength="6" placeholder="in"></label>
+@@ -66,4 +130,2 @@
+- <div class="result" aria-live="polite">
+-  <p class="caption" id="caption"></p><output id="result"></output>
+-  <p class="note" id="note"></p>
+- </div>
++ <p id="size-source"></p>
++</div>
+@@ -78 +140 @@
+-  sizes: {women: 'Женская одежда', men: 'Мужская одежда', shoes: 'Взрослая обувь'},
++  sizes: {shoes: 'Обувь', women: 'Женская одежда · верх', men: 'Мужская одежда · верх', height: 'Рост'},
+@@ -95,0 +158,5 @@
++ // Match Russian shoe labels by the corresponding EU code. Never add a
++ // constant to the size: the adidas grid has thirds and skipped RU labels.
++ const eu = ['36','36 2/3','37 1/3','38','38 2/3','39 1/3','40','40 2/3','41 1/3','42','42 2/3','43 1/3','44','44 2/3','45 1/3','46','46 2/3','47 1/3','48','48 2/3','49 1/3','50','50 2/3','51 1/3','52 2/3','53 1/3','54 2/3','55 2/3'];
++ const ru = [35.5,36,36.5,37,37.5,38,38.5,39,40,40.5,41,42,42.5,43,44,44.5,45,46,46.5,47,48,49,49.5,50,52,53,54,null];
++ const lengths = [22.1,22.5,22.9,23.3,23.8,24.2,24.6,25,25.5,25.9,26.3,26.7,27.1,27.6,28,28.4,28.8,29.3,29.7,30.1,30.5,31,31.4,31.8,32.6,33.5,34.3,35.2];
+@@ -97,18 +164,8 @@
+-  women: {
+-   labels: ['EU', 'US', 'Обхват груди'],
+-   rows: [[32,0,'74–78'],[34,2,'78–82'],[36,4,'82–86'],[38,6,'86–90'],[40,8,'90–94'],[42,10,'94–98'],[44,12,'98–102'],[46,14,'102–107'],[48,16,'107–113'],[50,18,'113–119'],[52,20,'119–125'],[54,22,'125–131'],[56,24,'131–137'],[58,26,'137–143']],
+-   note: 'Ориентир по таблице H&M для одежды на верхнюю часть тела.'
+-  },
+-  men: {
+-   labels: ['EU', 'US', 'Обхват груди'],
+-   rows: Array.from({length: 13}, (_, i) => [38 + 2 * i, (28 + 2 * i) + 'R', (74 + 4 * i) + '–' + (78 + 4 * i)]),
+-   note: 'Ориентир по таблице H&M для одежды на верхнюю часть тела.'
+-  },
+-  shoes: {
+-   labels: ['EU', 'UK', 'US муж.', 'US жен.', 'Длина стопы'],
+-   rows: ['36','36 2/3','37 1/3','38','38 2/3','39 1/3','40','40 2/3','41 1/3','42','42 2/3','43 1/3','44','44 2/3','45 1/3','46','46 2/3','47 1/3','48','48 2/3','49 1/3','50','50 2/3','51 1/3','52 2/3','53 1/3','54 2/3','55 2/3'].map((eu, i) => [
+-    eu, i < 24 ? 3.5 + i / 2 : i - 8, i < 23 ? 4 + i / 2 : i - 7, i < 22 ? 5 + i / 2 : null,
+-    [22.1,22.5,22.9,23.3,23.8,24.2,24.6,25,25.5,25.9,26.3,26.7,27.1,27.6,28,28.4,28.8,29.3,29.7,30.1,30.5,31,31.4,31.8,32.6,33.5,34.3,35.2][i]
+-   ]),
+-   note: 'Ориентир по таблице adidas. У других марок и моделей сетка может отличаться.'
+-  }
++  shoes: eu.map((EU, i) => ({RU: ru[i], EU, UK: i < 24 ? 3.5 + i / 2 : i - 8,
++    US_M: i < 23 ? 4 + i / 2 : i - 7, US_W: i < 22 ? 5 + i / 2 : null,
++    cm: lengths[i]})),
++  // Match a nominal RU chest (twice the size) against the brand's intervals.
++  women: [74,78,82,86,90,94,98,102,107,113,119,125,131,137].map((lo,i,steps) =>
++    ({EU: 32 + 2*i, US: 2*i, lo, hi: steps[i + 1] ?? 143})),
++  men: Array.from({length: 13}, (_,i) =>
++    ({EU: 38 + 2*i, US: (28 + 2*i) + 'R', lo: 74 + 4*i, hi: 78 + 4*i}))
+@@ -116 +173,16 @@
+- const defaultCategory = {physical: 'length', sizes: 'women', cooking: 'cookingVolume'};
++ const grids = {RU: 'RU', EU: 'EU', UK: 'UK', US: 'US', US_M: 'US муж.', US_W: 'US жен.'};
++ function systems() {
++  return category === 'shoes' ? ['RU','EU','UK','US_M','US_W','cm'] : ['RU','EU','US','cm'];
++ }
++ function choices(key) {
++  const rows = sizes[category];
++  if (key === 'RU' && category !== 'shoes') {
++   const options = [];
++   for (let ruSize = 38; ruSize * 2 <= rows.at(-1).hi; ruSize += 2) {
++    options.push({value: ruSize, row: rows.find(row => ruSize*2 >= row.lo && ruSize*2 < row.hi)});
++   }
++   return options;
++  }
++  return rows.filter(row => row[key] != null).map(row => ({value: row[key], row}));
++ }
++ const defaultCategory = {physical: 'length', sizes: 'shoes', cooking: 'cookingVolume'};
+@@ -121 +193,4 @@
+- let mode = Object.hasOwn(categories, data.mode) ? data.mode : 'physical';
++ let activeSize, unresolvedSize;
++ let mode = Object.hasOwn(categories, data.mode) ? data.mode :
++  Object.hasOwn(categories.sizes, data.category) || data.size != null ? 'sizes' :
++  Object.hasOwn(categories.cooking, data.category) && !Object.hasOwn(categories.physical, data.category) ? 'cooking' : 'physical';
+@@ -125,0 +201,5 @@
++  const panel = document.querySelector('.result');
++  if (byID('caption').textContent !== label && !document.activeElement?.matches('input')) {
++   panel.classList.remove('refresh');
++   requestAnimationFrame(() => panel.classList.add('refresh'));
++  }
+@@ -127,0 +208 @@
++  byID('result').classList.toggle('long', result.length > 18);
+@@ -135,2 +216,96 @@
+- function sizeName(value) {
+-  return typeof value === 'number' ? format.format(value) : String(value);
++ const sizeName = value => typeof value === 'number' ? format.format(value) : String(value).replace(' 1/3', '⅓').replace(' 2/3', '⅔');
++ const number = raw => /^\d+(?:[.,]\d*)?$/.test(raw.trim()) ? Number(raw.trim().replace(',', '.')) : NaN;
++ function code(raw) {
++  const text = String(raw).trim().replace(',', '.').replace('⅓', ' 1/3').replace('⅔', ' 2/3').replace('½', '.5').replace(/R$/i, '');
++  const parts = text.match(/^(\d+)\s+([12])\/3$/);
++  return parts ? Number(parts[1]) + Number(parts[2])/3 : number(text);
++ }
++ function measureName() { return category === 'shoes' ? 'Стопа' : 'Обхват груди'; }
++ function equivalents(labels, selected) {
++  const cells = labels.map(([key, value]) => {
++   const cell = document.createElement('div');
++   const label = document.createElement('small');
++   const result = document.createElement('strong');
++   label.textContent = grids[key] ?? key;
++   result.textContent = value;
++   cell.classList.toggle('selected', key === selected);
++   cell.append(label, result);
++   return cell;
++  });
++  byID('equivalents').style.setProperty('--cells', String(cells.length));
++  byID('equivalents').replaceChildren(...cells);
++ }
++ function comparison(rows, key, value) {
++  const shoe = category === 'shoes';
++  const unit = key === 'cm' ? ' см' : '';
++  const label = key === 'cm' ? measureName() : grids[key];
++  const options = rows.map(row => {
++   const ruSizes = key === 'RU' ? [] : choices('RU').filter(option => option.row === row).map(option => sizeName(option.value));
++   const alternatives = ruSizes.length ? 'RU ' + ruSizes.join(' / ') : 'EU ' + sizeName(row.EU);
++   const detail = shoe ? sizeName(row.cm) : row.lo + '–' + row.hi;
++   return [alternatives, detail + ' см'];
++  });
++  show('Между размерами', label + ' ' + sizeName(value) + unit, '');
++  equivalents(options);
++ }
++ function calculateSize() {
++  equivalents([]);
++  activeSize = undefined;
++  if (category === 'height') return calculateHeight();
++  const key = byID('system').value;
++  if (!key) return show('Размер', '—', 'Выберите исходную сетку.');
++  const raw = key === 'cm' ? byID('measure').value : byID('size').value;
++  const value = code(raw);
++  const shoe = category === 'shoes';
++  const rows = sizes[category];
++  if (!raw) return show(key === 'cm' ? measureName() : 'Размер', '—', '');
++  if (!Number.isFinite(value)) return show('Нет соответствия', '—', 'Проверьте размер или мерку.');
++  let row;
++  if (key === 'cm' && !shoe) {
++   const matches = rows.filter(r => value >= r.lo && value <= r.hi);
++   if (!matches.length) return show('Обхват груди', '—', 'В таблице от ' + rows[0].lo + ' до ' + rows.at(-1).hi + ' см.');
++   if (matches.length > 1) return comparison(matches, key, value);
++   row = matches[0];
++  } else {
++   const options = choices(key);
++   const index = options.findIndex(item => code(item.value) >= value - 1e-6);
++   if (index < 0 || value < code(options[0].value)) {
++    const unit = key === 'cm' ? ' см' : '';
++    return show('Вне сетки', '—', 'В таблице от ' + sizeName(options[0].value) + ' до ' + sizeName(options.at(-1).value) + unit + '.');
++   }
++   if (index > 0 && code(options[index].value) > value + 1e-6) {
++    return comparison([options[index-1].row,options[index].row],key,value);
++   }
++   row = options[index].row;
++  }
++  activeSize = row;
++  const russian = choices('RU').filter(item => item.row === row).map(item => sizeName(item.value));
++  const values = systems().filter(k => k !== key && k !== 'cm').flatMap(k => {
++   const text = k === 'RU' ? russian.join(' / ') : row[k] == null ? '' : sizeName(row[k]);
++   return text ? [[k,text]] : [];
++  });
++  const primary = key === 'cm' ? (russian.length ? 'RU ' + russian.join(' / ') : 'EU ' + sizeName(row.EU)) :
++    shoe ? sizeName(row.cm) + ' см' : row.lo + '–' + row.hi + ' см';
++  const caption = key === 'cm' ? measureName() + ' · ' + sizeName(value) + ' см' : measureName();
++  show(caption, primary, '');
++  equivalents(key === 'cm' ? values.filter(([k]) => !primary.startsWith(k + ' ')) : values, String(data.to ?? '').toUpperCase());
++ }
++ function calculateHeight() {
++  const metric = heightSource === 'cm';
++  const feet = number(byID('feet').value || '0');
++  const inches = number(byID('inches').value || '0');
++  const cm = metric ? number(byID('cm').value) : (feet * 12 + inches) * 2.54;
++  const empty = metric ? !byID('cm').value : !byID('feet').value && !byID('inches').value;
++  if (empty || !Number.isFinite(cm) || cm <= 0 || cm > 300 || (!metric && (!Number.isInteger(feet) || inches >= 12))) {
++   for (const id of metric ? ['feet','inches'] : ['cm']) byID(id).value = '';
++   return show('Рост', '—', empty ? '' : !metric && inches >= 12 ? 'Дюймы от 0 до 11,99.' : 'Проверьте рост.');
++  }
++  const tenths = Math.round(cm / 2.54 * 10);
++  const ft = Math.floor(tenths / 120);
++  const inch = tenths % 120 / 10;
++  if (metric) {
++   byID('feet').value = ft;
++   byID('inches').value = fmt(inch);
++  } else byID('cm').value = fmt(cm);
++  const imperial = ft + '′ ' + fmt(inch) + '″';
++  show(metric ? fmt(cm) + ' см' : imperial, metric ? imperial : fmt(cm) + ' см', '');
+@@ -139,9 +314 @@
+-  if (mode === 'sizes') {
+-   const chart = sizes[category];
+-   const column = Number(byID('system').value);
+-   const row = chart.rows[Number(byID('size').value)];
+-   const result = chart.labels.slice(0, -1).flatMap((label, i) => i !== column && row[i] !== null ? [label + ' ' + sizeName(row[i])] : []);
+-   const measure = chart.labels.length - 1;
+-   show('Соответствие размеров', result.join(' · '), chart.labels[measure] + ' ' + sizeName(row[measure]) + ' см. ' + chart.note);
+-   return;
+-  }
++  if (mode === 'sizes') return calculateSize();
+@@ -164 +331 @@
+-   result = {C: celsius, F: celsius * 9 / 5 + 32, K: celsius + 273.15}[to[0]];
++   result = from[0] === to[0] ? value : {C: celsius, F: celsius * 9 / 5 + 32, K: celsius + 273.15}[to[0]];
+@@ -174,12 +341,54 @@
+- function loadSizes(initialSize) {
+-  const chart = sizes[category];
+-  setOptions(byID('system'), chart.labels.slice(0, -1).map((text, i) => [String(i), text]));
+-  const defaultSize = category === 'women' ? '38' : category === 'men' ? '48' : '42';
+-  const index = chart.rows.findIndex(row => String(row[0]) === String(initialSize ?? defaultSize));
+-  loadSizeOptions(index >= 0 ? index : 0);
+- }
+- function loadSizeOptions(preferredIndex) {
+-  const column = Number(byID('system').value);
+-  const options = sizes[category].rows.flatMap((row, i) => row[column] === null ? [] : [[String(i), sizeName(row[column])]]);
+-  setOptions(byID('size'), options);
+-  if (options.some(([value]) => value === String(preferredIndex))) byID('size').value = preferredIndex;
++ let heightSource = 'cm';
++ function fillSize(source, initial) {
++  const measured = source === 'cm';
++  byID('size-label').hidden = measured;
++  byID('measure-label').hidden = !measured;
++  byID('measure-name').textContent = measureName() + ', см';
++  if (measured) {
++   byID('measure').value = String(initial ?? '').replace('.', ',');
++   return;
++  }
++  const options = choices(source);
++  const target = code(initial);
++  const match = options.find(item => Math.abs(code(item.value) - target) < .000001);
++  const items = options.map(item => [String(item.value), sizeName(item.value)]);
++  if (initial != null && initial !== '' && !match) items.unshift([String(initial),String(initial)]);
++  if (initial == null || initial === '') items.unshift(['','Выбрать']);
++  setOptions(byID('size'),items);
++  byID('size').value = match?.value ?? initial ?? '';
++ }
++ function loadSizes(state) {
++  const height = category === 'height';
++  const shoe = category === 'shoes';
++  byID('size-fields').classList.toggle('height',height);
++  for (const id of ['system-label','size-label','measure-label']) byID(id).hidden = height;
++  for (const id of ['height-cm','height-ft','height-in']) byID(id).hidden = !height;
++  for (const id of ['shoe','shirt','ruler']) byID(id).setAttribute('display', id === (height ? 'ruler' : shoe ? 'shoe' : 'shirt') ? 'inline' : 'none');
++  byID('size-source').textContent = height ? '' : shoe ? 'Ориентир по сетке adidas' : 'Ориентир по обхвату груди · H&M';
++  unresolvedSize = undefined;
++  const supplied = state.size ?? state.value;
++  const tagged = String(supplied ?? '').match(/^(?:([A-Za-z_]+)\s+)?(\d+(?:[.,]\d+|[⅓⅔½]|\s+[12]\/3)?)(?:\s+([A-Za-z_]+))?$/);
++  const from = String(state.from || tagged?.[1] || tagged?.[3] || '').trim().toUpperCase();
++  const raw = tagged?.[2] ?? supplied;
++  if (height) {
++   heightSource = from === 'FT' || from === 'IN' ? 'ft' : 'cm';
++   const imperial = String(raw ?? '').match(/^(\d+)\s*['′]\s*(\d+(?:[.,]\d+)?)\s*["″]?$/);
++   if (imperial) heightSource = 'ft';
++   const total = from === 'IN' ? number(String(raw)) : number(String(raw))*12;
++   byID('feet').value = state.feet ?? imperial?.[1] ?? (Number.isFinite(total) ? Math.floor(total/12) : '');
++   byID('inches').value = state.inches ?? imperial?.[2] ?? (Number.isFinite(total) ? fmt(total%12) : '');
++   byID('cm').value = raw == null ? '' : from === 'M' ? fmt(number(String(raw))*100) : String(raw).replace('.',',');
++   return;
++  }
++  const options = systems().map(key => [key, key === 'cm' ? 'По мерке' : grids[key]]);
++  setOptions(byID('system'), options);
++  const key = from === 'CM' ? 'cm' : from || (/[⅓⅔]|[12]\/3/.test(raw) ? 'EU' : 'RU');
++  if (!systems().includes(key)) {
++   unresolvedSize = {from, size: raw};
++   byID('system').prepend(new Option('Уточнить', ''));
++   byID('system').value = '';
++   byID('size-label').hidden = byID('measure-label').hidden = true;
++   return;
++  }
++  byID('system').value = key;
++  fillSize(key, raw);
+@@ -189 +398,4 @@
+-   remembered.set(mode + category, {system: byID('system').value, size: byID('size').value});
++   const from = byID('system').value;
++   remembered.set(mode + category, category === 'height' ?
++    {from: heightSource, value: byID('cm').value, feet: byID('feet').value, inches: byID('inches').value} :
++    unresolvedSize ?? {from, size: byID(from === 'cm' ? 'measure' : 'size').value});
+@@ -197,0 +410 @@
++  byID('category-name').textContent = mode === 'sizes' ? 'Что измеряем' : 'Категория';
+@@ -198,0 +412 @@
++  byID('value-label').hidden = mode === 'sizes';
+@@ -200,0 +415,3 @@
++  byID('motif').toggleAttribute('hidden',mode !== 'sizes');
++  equivalents([]);
++  byID('size-source').textContent = '';
+@@ -202,5 +419 @@
+-   loadSizes(initial.size);
+-   if (state.system !== undefined) {
+-    byID('system').value = state.system;
+-    loadSizeOptions(state.size);
+-   }
++   loadSizes(state);
+@@ -231 +444,19 @@
+- byID('system').addEventListener('change', () => { loadSizeOptions(byID('size').value); calculate(); });
++ byID('system').addEventListener('change', () => {
++  const key = byID('system').value;
++  if (!key) return;
++  byID('system').querySelector('option[value=""]')?.remove();
++  const previous = activeSize;
++  let next = unresolvedSize?.size;
++  unresolvedSize = undefined;
++  if (previous) {
++   if (key === 'cm') next = previous.cm ?? (previous.lo + previous.hi) / 2;
++   else next = choices(key).find(item => item.row === previous)?.value;
++  }
++  fillSize(key, next);
++  calculate();
++ });
++ byID('measure').addEventListener('input', calculate);
++ for (const id of ['cm','feet','inches']) byID(id).addEventListener('input', () => {
++  heightSource = id === 'cm' ? 'cm' : 'ft';
++  calculate();
++ });
+--- a/converter/manifest.json
++++ b/converter/manifest.json
+@@ -3 +3 @@
+-  "description": "Физические величины, размеры одежды и обуви, кулинарные меры",
++  "description": "Величины, обувь, одежда, рост и кулинарные меры",
+@@ -6 +6 @@
+-    "description": "Физические величины, размеры одежды и обуви, кулинарные меры",
++    "description": "Величины, обувь, одежда, рост и кулинарные меры",
+@@ -24 +24 @@
+-          "description": "Категория: length, mass, temperature, volume, area, speed, time, pressure, energy, data; women, men, shoes; cookingVolume или ingredients"
++          "description": "length, mass, temperature, volume, area, speed, time, pressure, energy, data; shoes, women, men, height; cookingVolume или ingredients"
+@@ -28 +28 @@
+-          "description": "Число для пересчёта физических и кулинарных мер"
++          "description": "Число для пересчёта, размер или мерка. Для роста по умолчанию см."
+@@ -32 +32 @@
+-          "description": "Исходная единица, код латиницей: km, mi, cm, inch, kg, lb, C, F, ml, l, cup, tbsp, tsp, g или oz и т. п."
++          "description": "Исходная единица (km, mi, kg, lb, C, F и т. п.). Для размеров RU, EU, UK, US, US_M или US_W для обуви, cm для стопы, обхвата груди или роста."
+@@ -40 +40 @@
+-          "description": "Размер в европейской сетке, например 38 или 42 2/3"
++          "description": "Маркировка размера, например 42 или 42 2/3. По умолчанию RU. Для роста можно записать футы и дюймы как 5′11″."
+--- a/converter/skill.md
++++ b/converter/skill.md
+@@ -3 +3 @@
+-Когда пользователь просит перевести единицы, кулинарные меры или размеры вызови `render_converter`. Все параметры необязательны. Передавай только значения, которые пользователь указал или которые однозначно следуют из его запроса. Карточку можно открыть без аргументов. Пользователь может менять значения в карточке.
++Для перевода единиц, размеров и кулинарных мер вызови `render_converter`. Передай только известные параметры. Для ручного ввода открой карточку без аргументов.
+@@ -5 +5 @@
+-Режимы: physical — единицы физических величин, sizes — размеры одежды и обуви, cooking — кулинарные меры и приблизительный пересчёт объёма в массу по продукту.
++В режиме physical выбери единицы from и to и число value. В cooking доступны объём, масса и пересчёт по продукту.
+@@ -7 +7,3 @@
+-Источники справочных коэффициентов и таблиц: NIST SP 811 (меры США), King Arthur Baking Ingredient Weight Chart (мука и сахар), H&M (женская и мужская одежда для верхней части тела), adidas (взрослая обувь). Таблицы размеров зависят от марки и модели.
++В режиме sizes укажи category. Для обуви это shoes, для женской и мужской одежды на верхнюю часть тела — women и men, для перевода роста — height. Указывай сетку в from. В русскоязычном запросе без сетки начни с RU. Уточни, мужская или женская сетка US для обуви. Для длины стопы, обхвата груди или роста в сантиметрах передай from=cm и value. Размер укажи в size или числом в value. Для роста в футах и дюймах передай, например, size=5′11″. Не определяй размер взрослой одежды по одному росту.
++
++Обувь сверяется по сетке adidas и российской маркировке Rendez-Vous, одежда — по обхвату груди H&M. Посадка зависит от модели. Для мер США использованы NIST SP 811, для муки и сахара — King Arthur Baking.
+--- a/diagram/card.html
++++ b/diagram/card.html
+@@ -0,0 +1 @@
++<meta name="noikos-diagram" content="1">
+@@ -4,4 +5,4 @@
+-  --bg: #edf5f2; --paper: #f9fdfb; --text: #122f29; --muted: #516e65; --line: #c3d8d0;
+-  --header: #15483d; --headtext: #f7fff9; --headsub: #a7e5cd;
+-  --accent: #136653; --dot: #b9d1c7; --edge: #4a7569; --node: #f8fffb;
+-  --root: #d3eee3; --decision: #fff0c8; --decision-line: #9c7435;
++  --bg: #edf4f5; --paper: #f7fbfb; --text: #17383d; --muted: #4b6269; --line: #63878c38;
++  --halo: #d8eeea; --track: #315d6c1a; --action: #1d5e66; --action-ink: #fff;
++  --accent: #28616b; --dot: #b7cfd2; --edge: #527a82; --node: #faffff;
++  --root: #d4efeb; --decision: #faf0cc; --decision-line: #9c7435;
+@@ -11,4 +12,4 @@
+-    --bg: #132521; --paper: #192e28; --text: #e6f7ee; --muted: #b1cec2; --line: #3a5a4f;
+-    --header: #153f35; --headtext: #f4fff8; --headsub: #a9dec6;
+-    --accent: #98e3c7; --dot: #39574d; --edge: #8dbbaa; --node: #203b33;
+-    --root: #275044; --decision: #4b3b22; --decision-line: #d2ae6c;
++    --bg: #1d2b33; --paper: #21323a; --text: #eaf5fa; --muted: #b7cfd6; --line: #c9eff839;
++    --halo: #304c57; --track: #d0f0ff1c; --action: #b0e1e4; --action-ink: #173039;
++    --accent: #a5dbdf; --dot: #45606b; --edge: #9bc0c8; --node: #2a424c;
++    --root: #30565d; --decision: #514531; --decision-line: #e0bd79;
+@@ -17,46 +18,34 @@
+-* { box-sizing: border-box; }
+-body { margin: 0; background: var(--bg); color: var(--text); font: 14px/1.35 -apple-system, system-ui, sans-serif; }
+-article { height: 100vh; display: flex; flex-direction: column; }
+-header { color: var(--headtext); background: linear-gradient(118deg, var(--header) 45%, #246954); padding: 14px; }
+-.header-row { display: flex; justify-content: space-between; align-items: flex-start; gap: 8px; }
+-header p { color: var(--headsub); font-size: 11px; font-weight: 720; letter-spacing: .07em; text-transform: uppercase; margin: 0 0 4px; }
+-header h1 {
+-  margin: 0; font-size: 22px; line-height: 1.12; letter-spacing: -.025em; overflow-wrap: anywhere;
+-  display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden;
+-}
+-button, input, select, textarea { font: inherit; }
+-button { color: inherit; cursor: pointer; -webkit-tap-highlight-color: transparent; }
+-button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-visible, #viewport:focus-visible {
+-  outline: 2px solid var(--accent); outline-offset: -2px;
+-}
+-.tool {
+-  min-height: 44px; min-width: 44px; padding: 7px 10px; white-space: nowrap;
+-  font-weight: 720; border: 1px solid var(--line); background: var(--paper); border-radius: 10px;
+-}
+-header .tool { background: #ffffff19; border-color: #ffffff50; color: var(--headtext); }
+-header .tool:focus-visible { outline-color: var(--headsub); }
+-#viewport {
+-  flex: 1; min-height: 0; position: relative; overflow: hidden; touch-action: none; user-select: none;
+-  background: radial-gradient(circle, var(--dot) 0.8px, transparent 1px) 0 0 / 14px 14px;
+-}
+-#viewport svg { position: absolute; width: 100%; height: 100%; display: block; cursor: grab; }
+-#viewport svg:active { cursor: grabbing; }
+-aside { display: flex; justify-content: space-between; align-items: center; gap: 6px; padding: 8px 10px; border-top: 1px solid var(--line); background: var(--paper); }
+-aside .tools { display: flex; gap: 4px; }
+-aside .tool { padding-inline: 8px; background: var(--bg); }
+-aside .zoom { font-size: 22px; padding-block: 0; }
+-#legend { margin: 0; font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; }
+-#editor { padding: 9px 13px 15px; flex: 1; overflow: auto; min-height: 0; }
+-#editor[hidden], #viewport[hidden], aside[hidden] { display: none; }
+-#editor label { display: grid; gap: 3px; font-weight: 700; }
+-.editor-fields { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 7px; }
+-#editor input, #editor select, #editor textarea {
+-  width: 100%; min-width: 0; font-size: 16px; padding: 7px;
+-  min-height: 42px; color: var(--text); background: var(--paper); border: 1px solid var(--line); border-radius: 8px;
+-}
+-#editor textarea { resize: none; height: 154px; font-family: ui-monospace, monospace; line-height: 1.4; white-space: pre; }
+-#editor p { margin: 7px 0; color: var(--muted); font-size: 12px; }
+-#editor .syntax { overflow-wrap: anywhere; }
+-#editor .editor-actions { display: flex; gap: 6px; margin-bottom: 6px; }
+-#apply { flex: 1; border-color: var(--accent); color: var(--accent); }
+-#editor #error { color: var(--text); font-weight: 750; margin: 0 0 6px; }
++* { box-sizing: border-box }
++[hidden] { display: none !important }
++body { margin: 0; background: var(--bg); color: var(--text); font: 14px/1.35 -apple-system, BlinkMacSystemFont, system-ui, sans-serif }
++article { height: 100dvh; display: flex; flex-direction: column; padding: 13px 13px 8px; background: radial-gradient(ellipse at 90% 0, var(--halo), transparent 70%) }
++header { padding: 0 2px 10px }
++.header-row { display: flex; justify-content: space-between; align-items: center; gap: 7px }
++header p { color: var(--muted); font-size: 12px; margin: 3px 0 0 }
++header h1 { margin: 0; font-size: 21px; line-height: 1.13; letter-spacing: -.025em; overflow-wrap: anywhere; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden }
++button, input, select, textarea { font: inherit }
++button { color: inherit; cursor: pointer; touch-action: manipulation }
++:is(button, input, select, textarea, #viewport):focus-visible { outline: 2px solid var(--accent); outline-offset: -2px }
++.tool { min-width: 44px; min-height: 44px; border: 0; border-radius: 12px; background: var(--track); color: var(--accent); padding: 6px 10px; white-space: nowrap; font-weight: 670 }
++.tool:disabled { opacity: .35; cursor: default }
++#edit { display: grid; place-items: center }
++#edit svg { width: 19px; height: 19px; pointer-events: none }
++#viewport { flex: 1; min-height: 0; position: relative; overflow: hidden; touch-action: pan-y; user-select: none; border-radius: 17px; background: radial-gradient(circle, var(--dot) .8px, transparent 1px) 0 0 / 16px 16px var(--paper) }
++#viewport.can-pan-vertically { touch-action: none }
++#viewport svg { position: absolute; width: 100%; height: 100%; display: block; cursor: grab }
++#viewport svg:active { cursor: grabbing }
++aside { display: flex; justify-content: space-between; align-items: center; gap: 5px; padding: 4px 0 0 3px }
++aside .tools { display: flex; gap: 3px }
++aside .zoom { font-size: 20px; padding-block: 0; background: transparent }
++#legend { margin: 0; color: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums }
++#editor { display: flex; flex-direction: column; gap: 8px; flex: 1; overflow: auto; min-height: 0; width: 100%; max-width: 700px; margin: 0 auto; padding: 2px 1px 3px; overscroll-behavior-y: contain }
++#add-title { align-self: end; padding-inline: 0; background: transparent; text-align: left; font-size: 13px }
++#editor label { display: grid; gap: 4px; font-size: 12px; color: var(--muted); font-weight: 660 }
++.editor-fields { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 7px }
++#editor input, #editor select, #editor textarea { width: 100%; min-width: 0; font-size: 16px; padding: 7px 8px; min-height: 44px; color: var(--text); background: var(--paper); border: 1px solid var(--line); border-radius: 10px }
++#source-label { min-height: 125px; flex: 1; grid-template-rows: auto minmax(100px, 1fr) }
++#editor textarea { resize: none; height: 100%; font-family: ui-monospace, monospace; line-height: 1.4; white-space: pre }
++#editor p { margin: 0; font-size: 12px; color: var(--muted); overflow-wrap: anywhere }
++#editor .editor-actions { display: flex; gap: 6px }
++#apply { flex: 1; color: var(--action-ink); background: var(--action) }
++#editor #error { color: var(--text); font-weight: 690 }
+@@ -79,2 +68,4 @@
+-      <div><p id="diagram-kind"></p><h1 id="diagram-title"></h1></div>
+-      <button type="button" class="tool" id="edit">Править</button>
++      <div><h1 id="diagram-title"></h1><p id="diagram-kind"></p></div>
++      <button type="button" class="tool" id="edit" aria-label="Редактировать диаграмму" title="Редактировать диаграмму">
++        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 20l5-.8L20 8l-4-4L5 15zM13 7l4 4"/></svg>
++      </button>
+@@ -83 +74 @@
+-  <div id="viewport" tabindex="0" role="region" aria-label="Полотно диаграммы. Для перемещения используйте стрелки, для масштаба — плюс и минус.">
++  <div id="viewport" tabindex="0" role="region" aria-label="Полотно диаграммы. Стрелки перемещают схему, плюс и минус меняют масштаб, ноль вписывает схему.">
+@@ -101,0 +93 @@
++      <button type="button" class="tool" id="add-title" aria-controls="edit-title">+ Заголовок</button>
+@@ -105,2 +97,2 @@
+-    <p id="syntax" class="syntax">Узел: <code>id: Название</code> · Связь: <code>id → id</code> (введите <code>-&gt;</code>) · Решение: <code>id?: Вопрос</code></p>
+-    <label>Узлы и связи<textarea id="edit-source" maxlength="5000" aria-describedby="syntax" spellcheck="false" autocapitalize="off" autocomplete="off"></textarea></label>
++    <p id="syntax" class="syntax">Узел <code>id: Название</code> · Стрелка <code>id -&gt; id</code> · Решение <code>id?: Вопрос</code></p>
++    <label id="source-label">Узлы и связи<textarea id="edit-source" maxlength="5000" aria-describedby="syntax" spellcheck="false" autocapitalize="off" autocomplete="off"></textarea></label>
+@@ -121 +113 @@
+-  let transform, bounds, box, graphGroup, fitMode = true;
++  let bounds, box, graphGroup, fitMode = true;
+@@ -122,0 +115,2 @@
++  let priorSize, safariGesture, hoverPoint;
++  const maxScale = 3;
+@@ -341,0 +336,2 @@
++    graphGroup = null;
++    viewport.classList.remove('can-pan-vertically');
+@@ -342,0 +339 @@
++    for (const id of ['minus', 'plus', 'fit']) byID(id).disabled = true;
+@@ -357 +354 @@
+-      empty.textContent = 'Нажмите «Править», чтобы добавить узлы и связи.';
++      empty.textContent = 'Откройте редактор, чтобы добавить узлы и связи.';
+@@ -402,2 +399,31 @@
+-  function applyPan() {
+-    if (!graphGroup || !box) return;
++  const clamp = (value, min, max) => Math.max(min, Math.min(max, value));
++  const size = () => ({ w: viewport.clientWidth, h: viewport.clientHeight });
++  const center = ({ w, h }) => ({ x: w / 2, y: h / 2 });
++  const margin = length => Math.min(12, length / 8);
++  const nativeZoom = () => window.noikosNativeZoom === true;
++
++  function active() {
++    return !!box && !viewport.hidden && viewport.clientWidth > 0 && viewport.clientHeight > 0;
++  }
++
++  function fitScale({ w, h }) {
++    return Math.min(1.25, (w - 2 * margin(w)) / (box.maxX - box.minX),
++      (h - 2 * margin(h)) / (box.maxY - box.minY));
++  }
++
++  const minScale = view => fitScale(view) / 2;
++
++  function constrainAxis(translation, start, end, length) {
++    // When the graph fits, keep it inside the canvas. When it overflows,
++    // let either edge reach the margin without letting the graph drift away.
++    const near = margin(length) - start * pan.scale;
++    const far = length - margin(length) - end * pan.scale;
++    return clamp(translation, Math.min(near, far), Math.max(near, far));
++  }
++
++  function applyPan(view = size()) {
++    pan.x = constrainAxis(pan.x, box.minX, box.maxX, view.w);
++    pan.y = constrainAxis(pan.y, box.minY, box.maxY, view.h);
++    priorSize = view;
++    // WebKit can suspend animation frames in a detached or recycled card.
++    // Commit the transform now, leaving WebKit to coalesce paints.
+@@ -405,0 +432,5 @@
++    byID('minus').disabled = pan.scale <= minScale(priorSize) + 1e-6;
++    byID('plus').disabled = pan.scale >= maxScale - 1e-6;
++    byID('fit').disabled = false;
++    const belowFitHeight = (box.maxY - box.minY) * pan.scale <= priorSize.h - 2 * margin(priorSize.h) + 1e-6;
++    viewport.classList.toggle('can-pan-vertically', !belowFitHeight);
+@@ -409,5 +440,4 @@
+-    if (!box || !viewport.clientWidth || !viewport.clientHeight) return;
+-    const { minX, minY, maxX, maxY } = box;
+-    const w = viewport.clientWidth, h = viewport.clientHeight;
+-    const scale = Math.min(1.15, (w - 24) / (maxX - minX), (h - 24) / (maxY - minY));
+-    pan = { x: (w - (maxX + minX) * scale) / 2, y: (h - (maxY + minY) * scale) / 2, scale };
++    if (!active()) return false;
++    const view = size(), scale = fitScale(view);
++    pan = { x: (view.w - (box.maxX + box.minX) * scale) / 2,
++      y: (view.h - (box.maxY + box.minY) * scale) / 2, scale };
+@@ -415,11 +445,29 @@
+-    applyPan();
+-  }
+-
+-  function zoom(multiplier, x = viewport.clientWidth / 2, y = viewport.clientHeight / 2) {
+-    if (!box) return;
+-    const next = Math.max(.02, Math.min(3, pan.scale * multiplier));
+-    const ratio = next / pan.scale;
+-    pan = { x: x - (x - pan.x) * ratio, y: y - (y - pan.y) * ratio, scale: next };
+-    fitMode = false;
+-    applyPan();
+-  }
++    applyPan(view);
++    return true;
++  }
++
++  function move(multiplier, anchor, nextAnchor = anchor) {
++    if (!active() || !Number.isFinite(multiplier) || multiplier <= 0) return false;
++    const view = size();
++    const previous = pan;
++    const scale = clamp(previous.scale * multiplier, minScale(view), maxScale);
++    const ratio = scale / previous.scale;
++    pan = { x: nextAnchor.x - (anchor.x - previous.x) * ratio,
++      y: nextAnchor.y - (anchor.y - previous.y) * ratio, scale };
++    applyPan(view);
++    if (pan.x !== previous.x || pan.y !== previous.y || pan.scale !== previous.scale) fitMode = false;
++    return true;
++  }
++
++  function zoom(multiplier) {
++    return move(multiplier, center(size()));
++  }
++
++  window.noikosDiagramZoom = (factor, xFraction, yFraction) => {
++    if (!active()) return false;
++    if (factor === 0) return fit();
++    const rect = viewport.getBoundingClientRect();
++    const x = Number.isFinite(xFraction) ? clamp(xFraction * window.innerWidth - rect.left, 0, rect.width) : rect.width / 2;
++    const y = Number.isFinite(yFraction) ? clamp(yFraction * window.innerHeight - rect.top, 0, rect.height) : rect.height / 2;
++    return move(factor, { x, y });
++  };
+@@ -436,0 +485,5 @@
++  function withinCanvas(point) {
++    const view = size();
++    return point.x >= 0 && point.x <= view.w && point.y >= 0 && point.y <= view.h;
++  }
++
+@@ -438 +491 @@
+-    if (!box || points.size >= 2 || event.button !== 0) return;
++    if (!active() || points.size >= 2 || event.button !== 0) return;
+@@ -441 +493,0 @@
+-    transform = gesture();
+@@ -443,0 +496,2 @@
++    const point = localPoint(event);
++    if (event.pointerType === 'mouse') hoverPoint = point;
+@@ -445 +499,2 @@
+-    points.set(event.pointerId, localPoint(event));
++    const prior = gesture();
++    points.set(event.pointerId, point);
+@@ -447,6 +502,5 @@
+-    if (transform.distance && next.distance) zoom(next.distance / transform.distance, transform.x, transform.y);
+-    pan.x += next.x - transform.x;
+-    pan.y += next.y - transform.y;
+-    transform = next;
+-    fitMode = false;
+-    applyPan();
++    if (points.size === 2) {
++      if (!nativeZoom() && prior.distance > 1 && next.distance > 1) move(next.distance / prior.distance, prior, next);
++    } else if (!safariGesture) {
++      move(1, prior, next);
++    }
+@@ -453,0 +508 @@
++  viewport.addEventListener('pointerleave', () => { hoverPoint = null; });
+@@ -455,9 +510,47 @@
+-    viewport.addEventListener(name, event => {
+-      points.delete(event.pointerId);
+-      transform = gesture();
+-    });
+-  }
+-  viewport.addEventListener('keydown', event => {
+-    if (event.key === '+' || event.key === '=') zoom(1.25);
+-    else if (event.key === '-') zoom(.8);
+-    else if (event.key === '0') fit();
++    viewport.addEventListener(name, event => { points.delete(event.pointerId); });
++  }
++
++  function safariPoint(event) {
++    const point = localPoint(event);
++    if (withinCanvas(point)) return point;
++    return hoverPoint || center(size());
++  }
++
++  // Safari sends GestureEvents for trackpad pinches. For touchscreens that
++  // produce both event streams, let the two PointerEvents supply the motion.
++  document.addEventListener('gesturestart', event => {
++    if (nativeZoom() || !active() ||
++        !(viewport.contains(event.target) || withinCanvas(localPoint(event)))) return;
++    event.preventDefault();
++    safariGesture = { scale: event.scale || 1, point: safariPoint(event) };
++  }, { passive: false });
++  document.addEventListener('gesturechange', event => {
++    if (nativeZoom() || !safariGesture || !active() || !(event.scale > 0)) return;
++    event.preventDefault();
++    const point = safariPoint(event);
++    if (points.size < 2) move(event.scale / safariGesture.scale, safariGesture.point, point);
++    safariGesture = { scale: event.scale, point };
++  }, { passive: false });
++  document.addEventListener('gestureend', event => {
++    if (safariGesture && !nativeZoom()) event.preventDefault();
++    safariGesture = null;
++  }, { passive: false });
++
++  viewport.addEventListener('wheel', event => {
++    if ((!event.ctrlKey && !event.metaKey) || !event.deltaY || !active()) return;
++    event.preventDefault();
++    if (safariGesture || (!nativeZoom() && points.size === 2)) return;
++    const unit = event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? viewport.clientHeight : 1;
++    const delta = clamp(event.deltaY * unit, -200, 200);
++    move(Math.exp(-delta * .0035), localPoint(event));
++  }, { passive: false });
++
++  document.addEventListener('keydown', event => {
++    const target = event.target instanceof Element ? event.target : document.activeElement;
++    if (!active() || event.defaultPrevented || event.isComposing || event.altKey || target?.isContentEditable ||
++        target?.closest('input, textarea, select')) return;
++    const modified = event.metaKey || event.ctrlKey;
++    if (!modified && !viewport.contains(target)) return;
++    if (event.key === '+' || event.key === '=' || (modified && event.code === 'Equal')) zoom(1.25);
++    else if (event.key === '-' || (modified && event.code === 'Minus')) zoom(.8);
++    else if (event.key === '0' || (modified && event.code === 'Digit0')) fit();
+@@ -465,6 +558,5 @@
+-      const movement = { ArrowLeft: [28, 0], ArrowRight: [-28, 0], ArrowUp: [0, 28], ArrowDown: [0, -28] }[event.key];
+-      if (!movement) return;
+-      pan.x += movement[0];
+-      pan.y += movement[1];
+-      fitMode = false;
+-      applyPan();
++      if (modified) return;
++      const step = { ArrowLeft: [28, 0], ArrowRight: [-28, 0], ArrowUp: [0, 28], ArrowDown: [0, -28] }[event.key];
++      if (!step) return;
++      const point = center(size());
++      move(1, point, { x: point.x + step[0], y: point.y + step[1] });
+@@ -483,0 +576,3 @@
++      points.clear();
++      safariGesture = null;
++      hoverPoint = null;
+@@ -484,0 +580 @@
++      showTitleField(!!heading);
+@@ -488 +584 @@
+-      byID('apply').focus();
++      sourceField.focus({preventScroll:true});
+@@ -493,0 +590,8 @@
++  function showTitleField(visible) {
++    byID('add-title').hidden = visible;
++    byID('edit-title').parentElement.hidden = !visible;
++  }
++  byID('add-title').addEventListener('click', () => {
++    showTitleField(true);
++    byID('edit-title').focus();
++  });
+@@ -512 +616,5 @@
+-  new ResizeObserver(() => { if (fitMode) fit(); }).observe(viewport);
++  new ResizeObserver(() => {
++    if (!active()) return;
++    if (fitMode || !priorSize) fit();
++    else move(1, center(priorSize), center(size()));
++  }).observe(viewport);
+--- a/expenses/card.html
++++ b/expenses/card.html
+@@ -1,0 +2 @@
++:root { color-scheme: light dark }
+@@ -3,9 +4,9 @@
+-:root { color-scheme: light dark }
+-body { margin: 0; font: 14px/1.35 -apple-system, BlinkMacSystemFont, system-ui, sans-serif; background: var(--ground); color: var(--ink); min-width: 0 }
+-main { min-height: var(--height); padding: 16px 14px; background: radial-gradient(ellipse at 90% 0, var(--halo), transparent 68%); max-width: 540px; margin: auto }
+-header { display: flex; align-items: center; gap: 11px; margin-bottom: 15px }
+-header svg { width: 43px; height: 43px; padding: 10px; flex: none; border-radius: 13px; color: var(--solid-ink); background: var(--solid); fill: none; stroke: currentColor; stroke-width: 1.65; stroke-linecap: round; stroke-linejoin: round }
+-h1 { margin: 0; font-size: 23px; font-weight: 750; letter-spacing: -.5px; line-height: 1.14 }
+-header p { margin: 3px 0 0; font-size: 12px; color: var(--muted) }
+-nav { display: grid; grid-template-columns: repeat(var(--columns, 2), minmax(0, 1fr)); gap: 4px; background: var(--track); border-radius: 13px; padding: 4px; margin-bottom: 13px }
+-button, input, select, textarea { font: inherit; color: inherit; min-width: 0 }
++[hidden] { display: none !important }
++body { margin: 0; color: var(--ink); background: var(--background); font: 14px/1.35 -apple-system, BlinkMacSystemFont, system-ui, sans-serif }
++main { height: 100dvh; overflow-y: auto; overscroll-behavior-y: contain; scrollbar-width: thin; padding: 16px; background: radial-gradient(ellipse at 92% 0, var(--halo), transparent 55%), linear-gradient(155deg, var(--top), var(--background) 78%) }
++.content { max-width: 640px; margin: auto }
++header { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 36px; margin-bottom: 10px }
++h1 { margin: 0; font-size: 22px; font-weight: 720; line-height: 1.1; letter-spacing: -.5px }
++header svg { width: 30px; height: 30px; flex: none; fill: none; stroke: var(--accent); stroke-width: 1.45; stroke-linecap: round; stroke-linejoin: round }
++nav { display: grid; grid-template-columns: repeat(var(--columns), minmax(0, 1fr)); gap: 1px; border-radius: 14px; padding: 3px; margin-bottom: 12px; background: var(--track) }
++button, input, select { font: inherit; color: inherit; min-width: 0 }
+@@ -13,10 +14,11 @@
+-button { min-height: 44px; border: 1px solid var(--line); padding: 6px 9px; background: var(--surface); border-radius: 10px; font-weight: 650 }
+-nav button { background: transparent; border-color: transparent; font-size: 12px; padding-inline: 3px; color: var(--muted) }
+-nav button[aria-pressed=true] { background: var(--surface); color: var(--accent); border-color: var(--line) }
+-button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px }
+-label { min-width: 0; display: block; color: var(--muted); font-weight: 620; font-size: 12px }
+-input, select, textarea { width: 100%; background: var(--surface); border: 1px solid var(--line); border-radius: 10px; padding: 8px; min-height: 44px; font-size: 16px; font-weight: 525; margin-top: 4px }
+-textarea { resize: vertical }
+-.fields { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 9px }
+-[hidden] { display: none !important }
+-.result { margin-top: 12px; border: 1px solid var(--line); background: var(--tint); border-radius: 15px; padding: 11px 12px; overflow-wrap: anywhere }
++button { min-height: 44px; border: 0; border-radius: 11px; background: var(--surface); padding: 7px 9px; color: var(--accent); font-weight: 680 }
++button:disabled { opacity: .38; cursor: default }
++nav button { background: transparent; padding-inline: 2px; color: var(--muted); font-size: 12px }
++nav button[aria-pressed=true] { background: var(--surface); color: var(--ink); box-shadow: 0 1px 5px var(--shadow) }
++:is(button, input, select):focus-visible { outline: 2px solid var(--accent); outline-offset: -2px }
++label { min-width: 0; display: block; color: var(--muted); font-weight: 630; font-size: 12px }
++input, select { display: block; width: 100%; margin-top: 4px; background: var(--surface); border: 1px solid var(--line); border-radius: 11px; padding: 7px 9px; min-height: 44px; font-size: 16px; font-weight: 500; color: var(--ink) }
++input::placeholder { color: var(--muted); opacity: .8 }
++.fields { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px }
++.result { min-width: 0; border-radius: 17px; padding: 13px 14px; margin-bottom: 12px; overflow-wrap: anywhere; position: relative; isolation: isolate; overflow: hidden }
++.result::before { content: ''; position: absolute; inset: 0; z-index: -1; background: radial-gradient(ellipse at 100% 0, var(--glow), transparent 72%), var(--tint) }
+@@ -24,6 +26,4 @@
+-output, .value { display: block; font-size: 27px; line-height: 1.15; font-weight: 780; letter-spacing: -.5px; color: var(--accent); font-variant-numeric: tabular-nums; margin: 3px 0 }
+-.note { color: var(--muted); font-size: 12px; margin: 7px 0 0; overflow-wrap: anywhere }
+-.primary { background: var(--solid); color: var(--solid-ink); border-color: transparent }
+-.primary:disabled { opacity: .63; cursor: default }
+-details { margin-top: 9px }
+-summary { color: var(--accent); min-height: 42px; align-content: center; font-weight: 650; cursor: pointer; touch-action: manipulation }
++output { display: block; font-size: clamp(24px, 8vw, 37px); line-height: 1.06; font-weight: 690; letter-spacing: -.035em; color: var(--accent); font-variant-numeric: tabular-nums; margin: 4px 0 0 }
++output.long { font-size: clamp(19px, 6vw, 25px); letter-spacing: -.025em }
++.note { color: var(--muted); font-size: 12px; margin: 6px 0 0; overflow-wrap: anywhere }
++.note:empty { display: none }
+@@ -31 +31 @@
+-body { --height: 535px; --ground: #edf4ee; --halo: #c9e6d3; --surface: #f9fdf8; --track: #dcebe0; --line: #b7cfbc; --tint: #e5f2e7; --ink: #143522; --muted: #44634d; --accent: #216242; --solid: #236043; --solid-ink: #fff }
++body { --columns: 2; --background: #eef5f1; --top: #eaf5ee; --halo: #d7eee2; --surface: #ffffffd6; --track: #28644c15; --line: #40836830; --tint: #d8ecdf; --glow: #eff5d6; --ink: #183b31; --muted: #48635a; --accent: #1a5b46; --shadow: #2e624420 }
+@@ -33 +33 @@
+- body { --ground: #18251d; --halo: #2a503a; --surface: #25372a; --track: #203328; --line: #4a6d55; --tint: #254632; --ink: #e9f8eb; --muted: #bed6c2; --accent: #b8e4ba; --solid: #a7d6a9; --solid-ink: #192e1e }
++  body { --background: #1b2b29; --top: #1f3531; --halo: #31574b; --surface: #e1ffed15; --track: #101d1c58; --line: #b1e6cf2c; --tint: #294d42; --glow: #465e42; --ink: #f0fff6; --muted: #b7d3c8; --accent: #aae6c8; --shadow: #0715112b }
+@@ -35 +35 @@
+-#shared-head,.payment { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, .85fr) 44px; column-gap: 6px; align-items: end }
++.payment, #shared-head { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, .8fr) 44px; gap: 6px; align-items: end }
+@@ -38,2 +38,2 @@
+-.payment button { padding: 0; color: var(--accent); font-size: 20px }
+-#add { margin-top: 7px; color: var(--accent) }
++.payment button { background: transparent; padding: 0; font-size: 21px }
++#add { margin-top: 7px; color: var(--accent); background: var(--track) }
+@@ -41 +41,5 @@
+-#detail li { margin-top: 5px; padding-top: 5px; border-top: 1px solid var(--line); font-variant-numeric: tabular-nums }
++#detail li { margin-top: 7px; padding-top: 7px; border-top: 1px solid var(--line); font-variant-numeric: tabular-nums }
++#tip-row { display: flex; align-items: end; gap: 8px; margin-top: 8px }
++#tip-row label { flex: 1 }
++#add-tip, #remove-tip, #add-names { background: transparent; padding-inline: 0 }
++.participant { align-self: center; color: var(--muted); font-weight: 560 }
+@@ -43,0 +48 @@
++<div class="content">
+@@ -45,2 +50,2 @@
+-  <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 3h14v18l-3.5-2-3.5 2-3.5-2L5 21zM8.5 8h7m-7 4h7m-7 4H12"/></svg>
+-  <div><h1>Расходы</h1><p>Общие траты и расчёты</p></div>
++  <h1>Расходы</h1>
++  <svg viewBox="0 0 34 34" aria-hidden="true"><path d="M8 5h18v24l-4.5-2.5L17 29l-4.5-2.5L8 29zM12.5 11h9m-9 5h9m-9 5h5"/></svg>
+@@ -50,3 +55 @@
+-  <button type="button" data-mode="shared">Покупки</button>
+-  <button type="button" data-mode="debt">Долги</button>
+-  <button type="button" data-mode="tip">Чаевые</button>
++  <button type="button" data-mode="shared">Общие траты</button>
+@@ -54,8 +57,15 @@
+- <div class="fields">
+-  <label data-fields="split tip">Сумма счёта, ₽<input id="amount" type="text" inputmode="decimal"></label>
+-  <label data-fields="split tip">Человек<input id="people" type="text" inputmode="numeric"></label>
+-  <label data-fields="tip">Чаевые, %<input id="tipPercent" type="text" inputmode="decimal"></label>
+-  <label data-fields="debt">Кто должен<input id="borrower" type="text" maxlength="60" placeholder="Например, Аня"></label>
+-  <label data-fields="debt">Кому<input id="lender" type="text" maxlength="60" placeholder="Например, Игорю"></label>
+-  <label data-fields="debt">Сумма долга, ₽<input id="debtAmount" type="text" inputmode="decimal"></label>
+-  <label data-fields="debt">Уже вернули, ₽<input id="repaid" type="text" inputmode="decimal"></label>
++ <div class="result" aria-live="polite">
++  <p class="caption" id="caption"></p><output id="result"></output>
++  <p class="note" id="note"></p>
++  <ul id="detail"></ul>
++ </div>
++ <div data-fields="split">
++  <div class="fields">
++   <label>Сумма счёта, ₽<input id="amount" type="text" inputmode="decimal" placeholder="0,00"></label>
++   <label>Человек<input id="people" type="text" inputmode="numeric" placeholder="1"></label>
++  </div>
++  <button type="button" id="add-tip" aria-controls="tip-row">+ Чаевые</button>
++  <div id="tip-row" hidden>
++   <label>Чаевые, %<input id="tipPercent" type="text" inputmode="decimal" placeholder="0"></label>
++   <button type="button" id="remove-tip" aria-label="Убрать чаевые">Убрать</button>
++  </div>
+@@ -67 +77 @@
+-  <p class="note">Укажите общую сумму оплат каждого. Если человек ничего не платил, укажите 0.</p>
++  <button id="add-names" type="button">+ Имена</button>
+@@ -69,5 +79 @@
+- <div class="result" aria-live="polite">
+-  <p class="caption" id="caption"></p><output id="result"></output>
+-  <p class="note" id="note"></p>
+-  <ul id="detail"></ul>
+- </div>
++</div>
+@@ -84,7 +90,18 @@
+- let mode = modes.has(data.mode) ? data.mode : 'split';
+- const defaults = {amount: 2400, people: 3, tipPercent: 10, debtAmount: 1500, repaid: 0};
+- for (const [key, fallback] of Object.entries(defaults)) {
+-  const prop = key === 'debtAmount' ? (mode === 'debt' ? 'amount' : null) : (key === 'amount' && mode === 'debt' ? null : key);
+-  byID(key).value = String(data[prop] ?? fallback).replace('.', ',');
+- }
+- for (const key of ['borrower', 'lender']) byID(key).value = typeof data[key] === 'string' ? data[key] : '';
++ let mode = modes.has(data.mode) ? data.mode : data.payments ? 'shared' : 'split';
++ for (const key of ['amount', 'people', 'tipPercent']) {
++  byID(key).value = String(data[key] ?? '').replace('.', ',');
++ }
++ function showTip(open) {
++  byID('tip-row').hidden = !open;
++  byID('add-tip').hidden = open;
++ }
++ showTip(byID('tipPercent').value.trim() !== '');
++ byID('add-tip').addEventListener('click', () => {
++  showTip(true);
++  byID('tipPercent').focus();
++ });
++ byID('remove-tip').addEventListener('click', () => {
++  byID('tipPercent').value = '';
++  showTip(false);
++  calculate();
++ });
+@@ -92 +109 @@
+-  const text = raw.trim();
++  const text = raw.trim().replace(/(?<=\d)[ \u00a0\u202f](?=\d)/g, '');
+@@ -99,0 +117 @@
++  byID('result').classList.toggle('long', result.length > 17);
+@@ -113 +131 @@
+-  return larger ? (people - larger) + ' × ' + money(low) + ' + ' + larger + ' × ' + money(low + 1) : 'На человека ' + money(low);
++  return larger ? (people - larger) + ' × ' + money(low) + ' + ' + larger + ' × ' + money(low + 1) : 'По ' + money(low) + ' с человека';
+@@ -119 +137,2 @@
+-    return [name.value.trim(), minor(amount.value)];
++    const raw = amount.value.trim();
++    return [name.value.trim() || name.placeholder, raw ? minor(raw) : 0];
+@@ -122,4 +141,3 @@
+-   if (entries.length < 2 || entries.some(([name, amount]) => !name || !Number.isFinite(amount)) || distinct.size !== entries.length) {
+-    show('Общие покупки', '—', 'Введите разные имена и суммы для двух или более участников.');
+-    return;
+-   }
++   if (entries.length > 12) return show('Общие траты', '—', 'Не больше 12 участников.');
++   if (distinct.size !== entries.length) return show('Общие траты', '—', 'Имена совпадают. Уточните, кто сколько оплатил.');
++   if (entries.some(([,amount]) => !Number.isFinite(amount))) return show('Общие траты', '—', 'Проверьте суммы оплат.');
+@@ -126,0 +145 @@
++   if (!total) return show('Общая сумма', money(0), '');
+@@ -142 +161 @@
+-   show('Общая сумма', money(total), transfers.length ? splitMessage(total, entries.length) + ' · Переводы ниже' : 'Все уже внесли свою долю.', transfers);
++   show('Общая сумма', money(total), transfers.length ? splitMessage(total, entries.length) : 'Все уже внесли свою долю.', transfers);
+@@ -145,19 +164,3 @@
+-  if (mode === 'debt') {
+-   const total = minor(byID('debtAmount').value);
+-   const paid = minor(byID('repaid').value);
+-   if (!Number.isFinite(total + paid)) {
+-    show('Осталось вернуть', '—', 'Проверьте сумму долга и сколько уже вернули.');
+-    return;
+-   }
+-   if (paid > total) {
+-    show('Переплата', money(paid - total), 'Возвращённая сумма превышает исходный долг.');
+-    return;
+-   }
+-   const borrower = byID('borrower').value.trim();
+-   const lender = byID('lender').value.trim();
+-   const direction = borrower && lender ? borrower + ' → ' + lender + ' · ' : '';
+-   show('Осталось вернуть', money(total - paid), paid === total ? 'Долг закрыт.' : direction + 'Вернули ' + money(paid));
+-   return;
+-  }
+-  const total = minor(byID('amount').value);
+-  const rawPeople = byID('people').value.trim();
++  const raw = byID('amount').value.trim();
++  const total = minor(raw);
++  const rawPeople = byID('people').value.trim() || '1';
+@@ -165,17 +168,14 @@
+-  if (!Number.isFinite(total) || !(people >= 1 && people <= 999)) {
+-   show('Сумма к оплате', '—', 'Введите сумму с точностью до копейки и число людей от 1 до 999.');
+-   return;
+-  }
+-  if (mode === 'tip') {
+-   const rate = minor(byID('tipPercent').value);
+-   if (!(rate >= 0 && rate <= 10000)) {
+-    show('Чаевые', '—', 'Укажите процент чаевых от 0 до 100.');
+-    return;
+-   }
+-   const tips = Math.floor((total * rate + 5000) / 10000);
+-   show('Чаевые', money(tips), 'С чаевыми ' + money(total + tips) + ' · ' + splitMessage(total + tips, people));
+-   return;
+-  }
+-  const last = share(total, people, people - 1);
+-  const first = share(total, people, 0);
+-  show('Доля на человека', last === first ? money(last) : money(last) + ' – ' + money(first), 'Счёт ' + money(total), last === first ? [] : [splitMessage(total, people)]);
++  if (!raw) return show('Сумма к оплате', '—', '');
++  if (!Number.isFinite(total)) return show('Сумма к оплате', '—', 'Проверьте сумму счёта.');
++  if (!(people >= 1 && people <= 999)) return show('Сумма к оплате', '—', 'От 1 до 999 человек.');
++  const rate = minor(byID('tipPercent').value.trim() || '0');
++  if (!(rate >= 0 && rate <= 10000)) return show('Чаевые', '—', 'Укажите от 0 до 100 %.');
++  const tips = Math.floor((total * rate + 5000) / 10000);
++  const due = total + tips;
++  const last = share(due, people, people - 1);
++  const first = share(due, people, 0);
++  const detail = [];
++  if (people > 1) detail.push('Всего ' + money(due));
++  if (tips) detail.push('Чаевые ' + money(tips));
++  show(people > 1 ? 'С человека' : 'К оплате', last === first ? money(last) : money(last) + ' – ' + money(first),
++       detail.join(' · '), last === first ? [] : [splitMessage(due, people)]);
+@@ -187 +187,7 @@
+-   row.querySelector('.name').setAttribute('aria-label', 'Имя участника ' + number);
++   const name = row.querySelector('.name');
++   name.placeholder = 'Участник ' + number;
++   name.hidden = !showNames;
++   const label = row.querySelector('.participant');
++   label.textContent = name.placeholder;
++   label.hidden = showNames;
++   name.setAttribute('aria-label', 'Имя участника ' + number);
+@@ -193,0 +200 @@
++  byID('add-names').hidden = showNames;
+@@ -203 +210,2 @@
+-  person.placeholder = 'Имя';
++  const label = document.createElement('span');
++  label.className = 'participant';
+@@ -214 +222 @@
+-   const focus = row.nextElementSibling?.querySelector('input') ?? row.previousElementSibling?.querySelector('input');
++   const focus = row.nextElementSibling?.querySelector('input:not([hidden])') ?? row.previousElementSibling?.querySelector('input:not([hidden])');
+@@ -220 +228 @@
+-  row.append(person, paid, remove);
++  row.append(label, person, paid, remove);
+@@ -222,3 +230,3 @@
+-  return person;
+- }
+- const initial = typeof data.payments === 'string' ? data.payments.split(/\r?\n/).slice(0, 12).flatMap(line => {
++  return showNames ? person : paid;
++ }
++ const initial = typeof data.payments === 'string' ? data.payments.split(/\r?\n/).filter(line => line.trim()).map(line => {
+@@ -226 +234,2 @@
+-  return split > 0 ? [[line.slice(0, split).trim(), line.slice(split + 1).trim()]] : [];
++  if (split < 0) return ['', line.trim()];
++  return [line.slice(0, split).trim(), line.slice(split + 1).trim()];
+@@ -228 +237,6 @@
+- if (!initial.length) initial.push(['Аня', '1800'], ['Игорь', '600'], ['Оля', '0']);
++ let showNames = initial.some(([name]) => name);
++ byID('add-names').addEventListener('click', () => {
++  showNames = true;
++  updateRows();
++  payments.querySelector('.name').focus();
++ });
+@@ -233 +247 @@
+-  const input = addPayment('', '0');
++  const input = addPayment();
+--- a/expenses/manifest.json
++++ b/expenses/manifest.json
+@@ -3 +3 @@
+-  "description": "Разделение счёта, совместные покупки, долги и чаевые",
++  "description": "Разделить счёт с учётом чаевых или рассчитать переводы по общим тратам",
+@@ -6 +6 @@
+-    "description": "Разделение счёта, совместные покупки, долги и чаевые",
++    "description": "Разделить счёт с учётом чаевых или рассчитать переводы по общим тратам",
+@@ -9 +9 @@
+-    "height": 535,
++    "height": 432,
+@@ -17,3 +17 @@
+-            "shared",
+-            "debt",
+-            "tip"
++            "shared"
+@@ -25 +23 @@
+-          "description": "Сумма счёта или изначальная сумма долга, ₽"
++          "description": "Сумма счёта без чаевых, ₽"
+@@ -33,13 +31 @@
+-          "description": "Чаевые, % от суммы счёта"
+-        },
+-        "repaid": {
+-          "type": "number",
+-          "description": "Уже возвращённая часть долга, ₽"
+-        },
+-        "borrower": {
+-          "type": "string",
+-          "description": "Кто взял в долг"
+-        },
+-        "lender": {
+-          "type": "string",
+-          "description": "Кто дал в долг"
++          "description": "Чаевые, % от счёта, только если указаны"
+@@ -49 +35 @@
+-          "description": "Для общих покупок: один участник и общая сумма его оплат за строку, например Аня: 1200,50"
++          "description": "Для shared от 2 до 12 человек, по строке на человека в формате Имя: сумма. Если имя неизвестно, укажи только сумму. Для тех, кто не платил, укажи 0."
+--- a/expenses/skill.md
++++ b/expenses/skill.md
+@@ -3 +3 @@
+-Когда пользователь просит посчитать расходы или долг вызови `render_expenses`. Все параметры необязательны. Передавай только значения, которые пользователь указал или которые однозначно следуют из его запроса. Карточку можно открыть без аргументов. Пользователь может менять значения в карточке.
++Вызови `render_expenses`, чтобы разделить счёт или рассчитать взаимные переводы. Все поля необязательны. Передай только известные данные. Оставь остальные поля пустыми, не придумывай имена, суммы или процент чаевых.
+@@ -5 +5 @@
+-Режимы: split — разделить счёт поровну, shared — рассчитать переводы по оплатам участников, debt — остаток долга, tip — чаевые и сумма с чаевыми.
++Для одного счёта выбери split. Укажи сумму в рублях в amount, число человек в people. Передавай tipPercent, только если пользователь указал процент чаевых.
+@@ -7 +7 @@
+-Значения, которые карточка подставляет в пустые поля, служат примером. Если данных пользователя для расчёта не хватает, предложи заменить пример в карточке.
++Для общих трат выбери shared. В payments перечисли от 2 до 12 участников, каждого с новой строки. Укажи имя, двоеточие и сумму всех его оплат в рублях. Вместо имени и двоеточия можно оставить одну сумму. Укажи 0 для участника, который ничего не платил.
+--- a/randomizer/card.html
++++ b/randomizer/card.html
+@@ -1,0 +2 @@
++:root { color-scheme: light dark }
+@@ -3,18 +3,0 @@
+-:root { color-scheme: light dark }
+-body { margin: 0; font: 14px/1.35 -apple-system, BlinkMacSystemFont, system-ui, sans-serif; background: var(--ground); color: var(--ink); min-width: 0 }
+-main { min-height: var(--height); padding: 16px 14px; background: radial-gradient(ellipse at 90% 0, var(--halo), transparent 68%); max-width: 540px; margin: auto }
+-header { display: flex; align-items: center; gap: 11px; margin-bottom: 15px }
+-header svg { width: 43px; height: 43px; padding: 10px; flex: none; border-radius: 13px; color: var(--solid-ink); background: var(--solid); fill: none; stroke: currentColor; stroke-width: 1.65; stroke-linecap: round; stroke-linejoin: round }
+-h1 { margin: 0; font-size: 23px; font-weight: 750; letter-spacing: -.5px; line-height: 1.14 }
+-header p { margin: 3px 0 0; font-size: 12px; color: var(--muted) }
+-nav { display: grid; grid-template-columns: repeat(var(--columns, 2), minmax(0, 1fr)); gap: 4px; background: var(--track); border-radius: 13px; padding: 4px; margin-bottom: 13px }
+-button, input, select, textarea { font: inherit; color: inherit; min-width: 0 }
+-button, select { touch-action: manipulation; cursor: pointer }
+-button { min-height: 44px; border: 1px solid var(--line); padding: 6px 9px; background: var(--surface); border-radius: 10px; font-weight: 650 }
+-nav button { background: transparent; border-color: transparent; font-size: 12px; padding-inline: 3px; color: var(--muted) }
+-nav button[aria-pressed=true] { background: var(--surface); color: var(--accent); border-color: var(--line) }
+-button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px }
+-label { min-width: 0; display: block; color: var(--muted); font-weight: 620; font-size: 12px }
+-input, select, textarea { width: 100%; background: var(--surface); border: 1px solid var(--line); border-radius: 10px; padding: 8px; min-height: 44px; font-size: 16px; font-weight: 525; margin-top: 4px }
+-textarea { resize: vertical }
+-.fields { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 9px }
+@@ -22,36 +5,4 @@
+-.result { margin-top: 12px; border: 1px solid var(--line); background: var(--tint); border-radius: 15px; padding: 11px 12px; overflow-wrap: anywhere }
+-.caption { color: var(--muted); font-size: 12px; font-weight: 650; margin: 0 }
+-output, .value { display: block; font-size: 27px; line-height: 1.15; font-weight: 780; letter-spacing: -.5px; color: var(--accent); font-variant-numeric: tabular-nums; margin: 3px 0 }
+-.note { color: var(--muted); font-size: 12px; margin: 7px 0 0; overflow-wrap: anywhere }
+-.primary { background: var(--solid); color: var(--solid-ink); border-color: transparent }
+-.primary:disabled { opacity: .63; cursor: default }
+-details { margin-top: 9px }
+-summary { color: var(--accent); min-height: 42px; align-content: center; font-weight: 650; cursor: pointer; touch-action: manipulation }
+-
+-body { --height: 572px; --ground: #f7eff6; --halo: #edd1f0; --surface: #fff9fe; --track: #ecdeee; --line: #d7bcda; --tint: #f2e3f2; --ink: #3c2342; --muted: #68516d; --accent: #77347f; --solid: #733679; --solid-ink: #fff }
+-@media (prefers-color-scheme: dark) {
+- body { --ground: #241a2c; --halo: #5a2c57; --surface: #3d2c44; --track: #37233d; --line: #735579; --tint: #402644; --ink: #fff2ff; --muted: #ddc3df; --accent: #f3baf4; --solid: #efb4ec; --solid-ink: #3b1a3e }
+-}
+-nav { --columns: 6 }
+-nav button { grid-column: span 2 }
+-nav button:nth-child(n+4) { grid-column: span 3 }
+-#items { height: 72px }
+-#act { width: 100%; margin-top: 9px }
+-#stage { --radius: 52px; width: 136px; height: 136px; margin: 0 auto 10px; position: relative; display: grid; place-items: center }
+-#rotor { width: 100%; height: 100%; border: 2px solid var(--accent); position: absolute; inset: 0; border-radius: 50%; background: var(--tint) }
+-#pointer { position: absolute; top: -4px; left: 50%; transform: translateX(-50%); z-index: 1; width: 0; height: 0; border: 7px solid transparent; border-bottom: 0; border-top: 13px solid var(--solid) }
+-#rotor span { position: absolute; width: 20px; margin-left: -10px; height: 18px; margin-top: -9px; top: 50%; left: 50%; transform: rotate(var(--angle)) translateY(calc(-1 * var(--radius))) rotate(var(--counter)); display: grid; place-items: center; font-size: 10px; font-weight: 750 }
+-#stage.wheel #rotor span { color: #332143 }
+-#stage.bottle #rotor { border-style: dashed }
+-#bottle { width: 17px; height: 55px; border-radius: 5px 5px 7px 7px; background: var(--solid); position: relative; transform-origin: 50% 50%; margin-top: 13px }
+-#bottle::before { content: ''; width: 8px; height: 15px; border-radius: 3px 3px 0 0; background: var(--solid); position: absolute; left: 4.5px; top: -12px }
+-#bottle::after { content: ''; width: 13px; height: 12px; border-radius: 3px; background: var(--solid-ink); opacity: .8; position: absolute; left: 2px; top: 23px }
+-#result { font-size: 22px }
+-#lines { display: grid; gap: 5px; margin-top: 6px }
+-#lines div { border-top: 1px solid var(--line); padding-top: 5px }
+-/* The tray and faces share the randomizer's violet palette. */
+-.result.dice-result {
+-  --tray: #e8d7e9; --tray-rim: #cdb3d1; --die-ink: #44234e;
+-  --ivory: #fffaff; --ivory-shade: #ebdcf0; --ivory-edge: #96779b;
+-  --gem-light: #ecd3f3; --gem-dark: #b89acb; --gem-edge: #785688;
+-  background: linear-gradient(152deg, var(--surface), var(--tint));
++body {
++  margin: 0; color: var(--ink); background: var(--bg); font: 14px/1.35 -apple-system, BlinkMacSystemFont, system-ui, sans-serif;
++  --ink: #3d2547; --muted: #654d6e; --accent: #6b357d; --bg: #f6f0f8; --halo: #efdaf4;
++  --paper: #fffcffce; --line: #a26aae33; --track: #74428b1c; --result: #eddef3; --glow: #fff1dc; --solid: #733985; --solid-ink: #fff;
+@@ -60,4 +11,3 @@
+-  .result.dice-result {
+-    --tray: #302036; --tray-rim: #79577d; --die-ink: #311a3b;
+-    --ivory: #f7e7fa; --ivory-shade: #ddc4e6; --ivory-edge: #a786ac;
+-    --gem-light: #ebcef7; --gem-dark: #ad89c5; --gem-edge: #a580b4;
++  body {
++    --ink: #fbf0ff; --muted: #dcc3e3; --accent: #efc0ff; --bg: #2b2034; --halo: #513762;
++    --paper: #f9e3ff19; --line: #e9b9fb39; --track: #170b1e53; --result: #433151; --glow: #664653; --solid: #e5b4f4; --solid-ink: #35203e;
+@@ -66,68 +16,36 @@
+-.dice-result #result { margin: 3px 0 0; font-size: 41px; line-height: 1; letter-spacing: -1.7px }
+-.dice-result #note:empty { display: none }
+-.dice-result .dice-kind {
+-  float: inline-end; color: var(--accent); background: var(--tint); border: 1px solid var(--line);
+-  padding: 3px 8px; border-radius: 20px; font-size: 12px; font-weight: 750;
+-}
+-#lines.dice {
+-  display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; margin-top: 11px; padding: 10px 8px 11px;
+-  border: 1px solid var(--tray-rim); border-radius: 12px;
+-  background: var(--tray); box-shadow: inset 0 2px 6px #39204518;
+-}
+-.die {
+-  position: relative; display: grid; place-items: center; flex: 0 0 clamp(43px, 11vw, 50px); aspect-ratio: 1;
+-  color: var(--die-ink); line-height: 1;
+-}
+-#lines.dice:not(:has(.die:nth-child(3))) .die { flex-basis: 58px }
+-.die-face { width: 100%; height: 100%; display: grid; place-items: center }
+-.die.d6 .die-face {
+-  border-radius: 12px; border: 1px solid var(--ivory-edge);
+-  background: linear-gradient(145deg,var(--ivory) 45%,var(--ivory-shade));
+-  box-shadow: inset 0 2px 1px #fffd, inset 0 -3px 0 #67327626, 0 2px 4px #38214038;
+-}
+-.pips { display: grid; grid-template: repeat(3, 1fr) / repeat(3, 1fr); width: 30px; aspect-ratio: 1 }
+-.pip { place-self: center; border-radius: 50%; width: 7px; height: 7px; background: currentColor }
+-.die.poly {
+-  --shape: polygon(50% 1%, 93% 24%, 98% 69%, 72% 96%, 27% 96%, 2% 69%, 7% 24%);
+-  --plate: polygon(23% 27%, 77% 27%, 90% 62%, 67% 84%, 33% 84%, 10% 62%);
+-  filter: drop-shadow(0 2px 2px #38214050);
+-}
+-.die.d2 { --shape: circle(48%); --plate: circle(39%) }
+-.die.d4 { --shape: polygon(50% 0%, 99% 86%, 66% 97%, 1% 87%); --plate: polygon(50% 11%, 88% 80%, 12% 80%) }
+-.die.d8 { --shape: polygon(50% 0%, 96% 50%, 50% 100%, 4% 50%); --plate: polygon(50% 10%, 83% 50%, 50% 78%, 17% 50%) }
+-.die.d10, .die.d100 {
+-  --shape: polygon(50% 0%, 94% 28%, 100% 70%, 50% 100%, 0% 70%, 6% 28%);
+-  --plate: polygon(50% 8%, 79% 31%, 91% 66%, 50% 83%, 9% 66%, 21% 31%);
+-}
+-.die.d12 {
+-  --shape: polygon(50% 1%, 86% 16%, 100% 53%, 79% 92%, 50% 100%, 21% 92%, 0% 53%, 14% 16%);
+-  --plate: polygon(50% 16%, 86% 42%, 72% 81%, 28% 81%, 14% 42%);
+-}
+-.die.d20 {
+-  --shape: polygon(50% 1%, 94% 26%, 94% 74%, 50% 99%, 6% 74%, 6% 26%);
+-  --plate: polygon(20% 27%, 80% 27%, 50% 87%);
+-}
+-.die.poly .die-face {
+-  position: relative; isolation: isolate; clip-path: var(--shape); background: var(--gem-edge);
+-}
+-.die.poly .die-face::before, .die.poly .die-face::after {
+-  content: ""; position: absolute; z-index: -1; inset: 1px;
+-  clip-path: var(--shape); background: conic-gradient(from 25deg, var(--gem-dark), var(--gem-light), var(--gem-dark) 67%, var(--gem-light));
+-}
+-.die.poly .die-face::after {
+-  clip-path: var(--plate); background: linear-gradient(140deg, var(--gem-light), var(--gem-dark));
+-}
+-.die-number { font-size: 15px; font-weight: 780; font-variant-numeric: tabular-nums }
+-.die.d4 .die-number { transform: translateY(5px) }
+-.die.d20 .die-number { transform: translateY(-2px) }
+-.die .spoken {
+-  position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap;
+-}
+-@media (prefers-reduced-motion: no-preference) {
+-  .die.rolled { animation: settle-die 280ms cubic-bezier(.22,.75,.32,1) var(--delay, 0ms) both }
+-}
+-@keyframes settle-die {
+-  from { transform: translateY(-7px) rotate(var(--tilt, -8deg)) scale(.92) }
+-  65% { transform: translateY(1px) rotate(2deg) }
+-  to { transform: none }
+-}
++main { height: 100dvh; overflow-y: auto; overscroll-behavior-y: contain; scrollbar-width: thin; padding: 16px; background: radial-gradient(ellipse at 92% 0, var(--halo), transparent 60%), var(--bg) }
++.content { max-width: 640px; margin: auto }
++header { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 36px; margin-bottom: 10px }
++h1 { margin: 0; font-size: 22px; font-weight: 720; line-height: 1.1; letter-spacing: -.5px }
++header svg { width: 30px; height: 30px; flex: none; fill: none; stroke: var(--accent); stroke-width: 1.45; stroke-linecap: round; stroke-linejoin: round }
++nav { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 1px; padding: 3px; border-radius: 14px; background: var(--track); margin-bottom: 12px }
++button, input, textarea { font: inherit; color: inherit; min-width: 0 }
++button { min-height: 44px; border: 0; border-radius: 11px; background: var(--solid); color: var(--solid-ink); padding: 7px 8px; font-weight: 680; cursor: pointer; touch-action: manipulation }
++nav button { background: transparent; padding-inline: 2px; color: var(--muted); font-size: 12px }
++nav button[aria-pressed=true] { background: var(--paper); color: var(--ink); box-shadow: 0 1px 5px #34214520 }
++:is(button, input, textarea):focus-visible { outline: 2px solid var(--accent); outline-offset: -2px }
++label { min-width: 0; display: block; color: var(--muted); font-weight: 630; font-size: 12px }
++input, textarea { display: block; width: 100%; margin-top: 4px; background: var(--paper); border: 1px solid var(--line); border-radius: 11px; padding: 7px 9px; min-height: 44px; font-size: 16px; color: var(--ink) }
++textarea { min-height: 76px; resize: vertical }
++textarea::placeholder { color: var(--muted); opacity: .8 }
++.fields { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; margin-top: 8px }
++.fields { grid-template-columns: minmax(0, 1fr) minmax(0, 1.4fr) }
++.fields #act { align-self: end }
++.fields.numbers { grid-template-columns: repeat(3, minmax(0, 1fr)) }
++.numbers #act { grid-column: 2 / -1 }
++.numbers #unique[hidden] + #act { grid-column: 1 / -1 }
++#unique { min-width: 0; color: var(--accent); background: var(--track) }
++#unique[aria-pressed=true] { color: var(--accent); background: var(--paper); box-shadow: inset 0 0 0 1px var(--accent) }
++.result { margin-top: 12px; border-radius: 17px; padding: 13px 14px; overflow-wrap: anywhere; background: radial-gradient(ellipse at 100% 0, var(--glow), transparent 75%), var(--result) }
++.caption { color: var(--muted); font-size: 12px; font-weight: 650; margin: 0 }
++output { display: block; font-size: clamp(24px, 8vw, 36px); line-height: 1.08; font-weight: 700; letter-spacing: -.035em; color: var(--accent); font-variant-numeric: tabular-nums; margin-top: 4px }
++output.long { font-size: clamp(19px, 6vw, 25px); letter-spacing: -.025em }
++.note { color: var(--muted); font-size: 12px; margin: 6px 0 0 }
++.result.teams .caption, .result.teams output { display: inline; margin: 0 }
++.result.teams output { font-size: 21px; margin-inline-start: 4px }
++.note:empty, .caption:empty, output:empty, #lines:empty { display: none }
++#lines { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(110px, 100%), 1fr)); gap: 6px; list-style: none; margin: 9px 0 0; padding: 0 }
++#lines li { min-width: 0; padding: 8px 9px; background: var(--paper); border-radius: 10px; font-size: 14px }
++#lines li b { display: block; font-size: 12px; color: var(--muted); margin-bottom: 2px }
++#lines.numbers { display: flex; flex-wrap: wrap }
++#lines.numbers li { font-size: 16px; min-width: 36px; text-align: center; font-weight: 670; font-variant-numeric: tabular-nums; color: var(--accent) }
+@@ -135,0 +54 @@
++<div class="content">
+@@ -137,2 +56,2 @@
+-  <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="4"/><path d="M7.5 7.5h.01m9 0h.01m-4.5 4.5h.01m-4.5 4.5h.01m9 0h.01" stroke-width="2.9"/></svg>
+-  <div><h1>Рандомайзер</h1><p>Игры и случайный выбор</p></div>
++  <h1>Рандомайзер</h1>
++  <svg viewBox="0 0 34 34" aria-hidden="true"><path d="M5 10h5.5c2.4 0 4 2.5 6.5 7s4.1 7 6.5 7H29m-4-4 4 4-4 4M5 24h5.5c2.4 0 4-2.5 6.5-7s4.1-7 6.5-7H29m-4-4 4 4-4 4"/></svg>
+@@ -141,3 +60 @@
+-  <button type="button" data-mode="bottle">Бутылочка</button>
+-  <button type="button" data-mode="draw">Жеребьёвка</button>
+-  <button type="button" data-mode="wheel">Колесо</button>
++  <button type="button" data-mode="draw">Выбор</button>
+@@ -145 +62 @@
+-  <button type="button" data-mode="dice">Кубики</button>
++  <button type="button" data-mode="numbers">Числа</button>
+@@ -147,5 +64,7 @@
+- <div id="stage" aria-hidden="true"><div id="rotor"></div><div id="pointer"></div><div id="bottle"></div></div>
+- <label id="items-label">Имена или варианты, по одному на строку<textarea id="items" maxlength="1600" spellcheck="false"></textarea></label>
+- <div class="fields">
+-  <label id="count-label" hidden><span id="count-text"></span><input id="count" type="text" inputmode="numeric"></label>
+-  <label id="sides-label" hidden>Граней на кубике<input id="sides" type="text" inputmode="numeric"></label>
++ <label id="items-label"><span id="items-name"></span><textarea id="items" maxlength="1600" spellcheck="false" placeholder="По одному на строку"></textarea></label>
++ <div id="fields" class="fields">
++  <label id="min-label" hidden>От<input id="min" type="text" maxlength="8" spellcheck="false"></label>
++  <label id="max-label" hidden>До<input id="max" type="text" maxlength="8" spellcheck="false"></label>
++  <label><span id="count-text"></span><input id="count" type="text" inputmode="numeric" maxlength="2"></label>
++  <button type="button" id="unique" aria-pressed="false" hidden>Без повторов</button>
++  <button type="button" id="act" data-card-result=""></button>
+@@ -153,3 +72 @@
+- <button class="primary" type="button" id="act" data-card-result=""></button>
+- <div class="result" aria-live="polite">
+-  <span class="dice-kind" id="dice-kind" hidden></span>
++ <div class="result" aria-live="polite" hidden>
+@@ -157 +74 @@
+-  <div id="lines"></div><p class="note" id="note"></p>
++  <ul id="lines" role="list"></ul><p class="note" id="note"></p>
+@@ -158,0 +76 @@
++</div>
+@@ -165,15 +83,9 @@
+- const actions = {bottle: 'Крутить бутылочку', draw: 'Выбрать случайно', wheel: 'Крутить колесо', teams: 'Разделить на команды', dice: 'Бросить кубики'};
+- const hints = {bottle: 'Бутылочка укажет на случайного участника.', draw: 'Каждое имя может выпасть один раз за жеребьёвку.', wheel: 'Секторы идут в порядке списка, от метки 1.', teams: 'Размеры команд будут отличаться максимум на одного человека.', dice: 'Каждый кубик бросается независимо.'};
+- const captions = {bottle: 'Бутылочка укажет на', draw: 'Результат жеребьёвки', wheel: 'Выпадет сектор', teams: 'Распределение', dice: 'Сумма броска'};
+- const colors = ['#e5b8ee', '#f0cee1', '#cadafc', '#d2ede6', '#efd9b7'];
+- const reduced = window.matchMedia('(prefers-reduced-motion: reduce)');
+- const stage = byID('stage');
+- const rotor = byID('rotor');
+- const bottle = byID('bottle');
+- const counts = {draw: 1, teams: 2, dice: 2};
+- let mode = Object.hasOwn(actions, data.mode) ? data.mode : 'wheel';
+- if (Number.isInteger(data.count) && Object.hasOwn(counts, mode)) counts[mode] = data.count;
+- byID('items').value = typeof data.items === 'string' ? data.items : 'Аня\nБорис\nВика\nГлеб';
+- byID('sides').value = Number.isInteger(data.sides) ? String(data.sides) : '6';
+- let rotation = 0;
+- let timer;
++ const actions = {draw: 'Выбрать', teams: 'Разделить', numbers: 'Сгенерировать'};
++ const counts = {draw: 1, teams: 2, numbers: 1};
++ let mode = Object.hasOwn(actions, data.mode) ? data.mode : data.mode === 'dice' ? 'numbers' : 'draw';
++ let unique = data.unique === true;
++ if (Number.isInteger(data.count)) counts[mode] = data.count;
++ byID('items').value = typeof data.items === 'string' ? data.items : '';
++ byID('min').value = Number.isInteger(data.min) ? String(data.min) : '1';
++ byID('max').value = Number.isInteger(data.max) ? String(data.max) : Number.isInteger(data.sides) ? String(data.sides) : '100';
++ byID('unique').setAttribute('aria-pressed', String(unique));
+@@ -193,0 +106,13 @@
++ function randomNumbers(min, max, count) {
++  const length = max - min + 1;
++  if (!unique) return Array.from({length: count}, () => min + randomIndex(length));
++  // Partial Fisher–Yates over a virtual range, with one recorded choice per result.
++  const swaps = new Map();
++  return Array.from({length: count}, (_, i) => {
++   const last = length - i - 1;
++   const pick = randomIndex(last + 1);
++   const value = swaps.get(pick) ?? pick;
++   swaps.set(pick, swaps.get(last) ?? last);
++   return min + value;
++  });
++ }
+@@ -202,6 +127,5 @@
+- function entries() {
+-  const names = byID('items').value.split(/\r?\n/).map(x => x.trim()).filter(Boolean);
+-  return [...new Set(names)];
+- }
+- function show(result, note, lines = []) {
+-  byID('caption').textContent = captions[mode];
++ function show(label, result, note = '', lines = []) {
++  const panel = document.querySelector('.result');
++  panel.hidden = !label && !result && !note;
++  panel.classList.toggle('teams', mode === 'teams' && lines.length > 0);
++  byID('caption').textContent = label;
+@@ -208,0 +133 @@
++  byID('result').classList.toggle('long', result.length > 18);
+@@ -211,31 +136,7 @@
+-  details.replaceChildren();
+-  details.classList.remove('dice');
+-  details.removeAttribute('role');
+-  details.removeAttribute('aria-label');
+-  details.parentElement.classList.remove('dice-result');
+-  byID('dice-kind').hidden = true;
+-  for (const text of lines) {
+-   const line = document.createElement('div');
+-   line.textContent = text;
+-   details.append(line);
+-  }
+- }
+- const pipPositions = [[], [5], [1,9], [1,5,9], [1,3,7,9], [1,3,5,7,9], [1,3,4,6,7,9]];
+- function showDice(values, sides, rolled) {
+-  show(String(values.reduce((sum, roll) => sum + roll, 0)), '');
+-  const kind = byID('dice-kind');
+-  kind.textContent = 'd' + sides;
+-  kind.hidden = false;
+-  const details = byID('lines');
+-  details.classList.add('dice');
+-  details.parentElement.classList.add('dice-result');
+-  details.setAttribute('role', 'list');
+-  details.setAttribute('aria-label', 'Значения кубиков');
+-  values.forEach((value, index) => {
+-   const die = document.createElement('span');
+-   die.className = 'die d' + sides;
+-   die.setAttribute('role', 'listitem');
+-   if (rolled) {
+-    die.classList.add('rolled');
+-    die.style.setProperty('--delay', (index % 4) * 24 + 'ms');
+-    die.style.setProperty('--tilt', index % 2 ? '8deg' : '-8deg');
++  details.classList.toggle('numbers', mode === 'numbers');
++  details.replaceChildren(...lines.map(({heading, text}) => {
++   const item = document.createElement('li');
++   if (heading) {
++    const title = document.createElement('b');
++    title.textContent = heading;
++    item.append(title);
+@@ -243,55 +144,18 @@
+-   const spoken = document.createElement('span');
+-   spoken.className = 'spoken';
+-   spoken.textContent = String(value);
+-   const face = document.createElement('span');
+-   face.className = 'die-face';
+-   face.setAttribute('aria-hidden', 'true');
+-   if (sides === 6) {
+-    const pips = document.createElement('span');
+-    pips.className = 'pips';
+-    for (const position of pipPositions[value]) {
+-     const pip = document.createElement('span');
+-     pip.className = 'pip';
+-     pip.style.gridArea = (Math.floor((position - 1) / 3) + 1) + ' / ' + ((position - 1) % 3 + 1);
+-     pips.append(pip);
+-    }
+-    face.append(pips);
+-   } else {
+-    die.classList.add('poly');
+-    const number = document.createElement('span');
+-    number.className = 'die-number';
+-    number.textContent = String(value);
+-    face.append(number);
+-   }
+-   die.append(spoken, face);
+-   details.append(die);
+-  });
+- }
+- function updateStage() {
+-  clearTimeout(timer);
+-  byID('act').disabled = false;
+-  const items = entries().slice(0, 20);
+-  rotation = 0;
+-  stage.className = mode;
+-  stage.hidden = !['bottle', 'wheel'].includes(mode);
+-  bottle.hidden = mode !== 'bottle';
+-  byID('pointer').hidden = mode !== 'wheel';
+-  rotor.replaceChildren();
+-  for (const element of [rotor, bottle]) {
+-   element.style.transition = 'none';
+-   element.style.transform = 'none';
+-  }
+-  rotor.style.background = '';
+-  if (stage.hidden || !items.length) return;
+-  const step = 360 / items.length;
+-  if (mode === 'wheel') {
+-   const slices = items.map((_, i) => colors[i % colors.length] + ' ' + i * step + 'deg ' + (i + 1) * step + 'deg');
+-   rotor.style.background = 'conic-gradient(from ' + (-step / 2) + 'deg, ' + slices.join(',') + (items.length === 1 ? ', ' + colors[0] : '') + ')';
+-  }
+-  items.forEach((_, i) => {
+-   const mark = document.createElement('span');
+-   mark.style.setProperty('--angle', i * step + 'deg');
+-   mark.style.setProperty('--counter', -i * step + 'deg');
+-   mark.textContent = String(i + 1);
+-   rotor.append(mark);
+-  });
++   item.append(text);
++   return item;
++  }));
++ }
++ function showNumbers(values) {
++  if (values.length === 1) show('Случайное число', String(values[0]));
++  else show('Сумма', String(values.reduce((sum, value) => sum + value, 0)), '', values.map(value => ({text: String(value)})));
++ }
++ function showDraw(picked, total) {
++  if (picked.length === 1) show('Выпало', picked[0]);
++  else show('Выбрано', picked.length + ' из ' + total, '', picked.map(text => ({text})));
++ }
++ function showTeams(teams) {
++  const total = teams.reduce((sum, team) => sum + team.length, 0);
++  show('Участников', String(total), '', teams.map((team, i) => ({heading: 'Команда ' + (i + 1), text: team.join(', ')})));
++ }
++ function updateUnique() {
++  byID('unique').hidden = mode !== 'numbers' || !(integer('count') > 1);
+@@ -300,0 +165 @@
++  const numbers = mode === 'numbers';
+@@ -302,5 +167,7 @@
+-  byID('items-label').hidden = mode === 'dice';
+-  byID('count-label').hidden = !Object.hasOwn(counts, mode);
+-  byID('sides-label').hidden = mode !== 'dice';
+-  byID('count-text').textContent = {draw: 'Сколько выбрать', teams: 'Сколько команд', dice: 'Сколько кубиков'}[mode] ?? '';
+-  byID('count').value = counts[mode] ?? '';
++  byID('items-label').hidden = numbers;
++  byID('items-name').textContent = mode === 'teams' ? 'Участники' : 'Варианты';
++  for (const id of ['min-label', 'max-label']) byID(id).hidden = !numbers;
++  byID('fields').classList.toggle('numbers', numbers);
++  byID('count-text').textContent = {draw: 'Сколько выбрать', teams: 'Команд', numbers: 'Чисел'}[mode];
++  byID('count').value = counts[mode];
++  updateUnique();
+@@ -308,20 +175,8 @@
+-  updateStage();
+-  show('—', hints[mode]);
+- }
+- function animateChoice(items, index) {
+-  const element = mode === 'wheel' ? rotor : bottle;
+-  const target = 360 * index / items.length * (mode === 'wheel' ? -1 : 1);
+-  rotation += 1080 + ((target - rotation) % 360 + 360) % 360;
+-  const duration = reduced.matches || replay ? 0 : 850;
+-  element.style.transition = duration ? 'transform 850ms cubic-bezier(.15,.55,.13,1)' : 'none';
+-  element.style.transform = 'rotate(' + rotation + 'deg)';
+-  if (!duration) {
+-   show(items[index], '№ ' + (index + 1) + ' в списке');
+-   return;
+-  }
+-  byID('act').disabled = true;
+-  show('Вращение…', '');
+-  timer = setTimeout(() => {
+-   show(items[index], '№ ' + (index + 1) + ' в списке');
+-   byID('act').disabled = false;
+-  }, duration);
++  show('', '');
++ }
++ function integer(id) {
++  const text = byID(id).value.trim().replace('−', '-');
++  return /^-?\d+$/.test(text) ? Number(text) : NaN;
++ }
++ function entries() {
++  return [...new Set(byID('items').value.split(/\r?\n/).map(x => x.trim()).filter(Boolean))];
+@@ -329,0 +185,14 @@
++  const count = integer('count');
++  if (mode === 'numbers') {
++   const min = integer('min');
++   const max = integer('max');
++   if (!(count >= 1 && count <= 20)) { show('', '', 'Укажите от 1 до 20 чисел.'); return; }
++   if (!(min >= -1000000 && min <= max && max <= 1000000)) {
++    show('', '', 'Границы — от −1 000 000 до 1 000 000. Первая должна быть не больше второй.');
++    return;
++   }
++   const length = max - min + 1;
++   if (unique && count > length) { show('', '', 'В диапазоне недостаточно разных чисел.'); return; }
++   showNumbers(randomNumbers(min, max, count));
++   return;
++  }
+@@ -331,12 +200 @@
+-  const rawCount = byID('count').value.trim();
+-  const count = /^\d+$/.test(rawCount) ? Number(rawCount) : NaN;
+-  if (mode === 'dice') {
+-   if (!(count >= 1 && count <= 12)) { show('—', 'Введите число кубиков от 1 до 12.'); return; }
+-   const rawSides = byID('sides').value.trim();
+-   const sides = /^\d+$/.test(rawSides) ? Number(rawSides) : NaN;
+-   if (!(sides >= 2 && sides <= 1000)) { show('—', 'Введите число граней от 2 до 1000.'); return; }
+-   const dice = Array.from({length: count}, () => randomIndex(sides) + 1);
+-   showDice(dice, sides, true);
+-   return;
+-  }
+-  const minimum = mode === 'bottle' || mode === 'teams' ? 2 : 1;
++  const minimum = mode === 'teams' ? 2 : 1;
+@@ -344,5 +202,5 @@
+-   show('—', 'Введите от ' + minimum + ' до 20 разных имён или вариантов.');
+-   return;
+-  }
+-  if (mode === 'wheel' || mode === 'bottle') {
+-   animateChoice(items, randomIndex(items.length));
++   show('', '', 'Нужно от ' + minimum + ' до 20 разных ' + (mode === 'teams' ? 'имён.' : 'вариантов.'));
++   return;
++  }
++  if (!(count >= minimum && count <= items.length)) {
++   show('', '', 'Укажите число от ' + minimum + ' до ' + items.length + '.');
+@@ -353,6 +211,3 @@
+-   if (!(count >= 1 && count <= items.length)) { show('—', 'Укажите, сколько вариантов выбрать (от 1 до ' + items.length + ').'); return; }
+-   const picked = order.slice(0, count);
+-   show(count === 1 ? picked[0] : count + ' из ' + items.length, '', count === 1 ? [] : picked);
+-   return;
+-  }
+-  if (!(count >= 2 && count <= items.length)) { show('—', 'Укажите от 2 до ' + items.length + ' команд.'); return; }
++   showDraw(order.slice(0, count), items.length);
++   return;
++  }
+@@ -361 +216 @@
+-  show(items.length + ' / ' + count, 'Участники / команды', teams.map((team, i) => 'Команда ' + (i + 1) + ' · ' + team.join(', ')));
++  showTeams(teams);
+@@ -365 +220 @@
+-  // Restore the recorded outcome without drawing again when reopening a card.
++  // Reuse the recorded sequence when the page store restores this button action.
+@@ -373,3 +228,8 @@
+- byID('items').addEventListener('input', () => { updateStage(); show('—', hints[mode]); });
+- byID('count').addEventListener('input', () => { counts[mode] = byID('count').value; show('—', hints[mode]); });
+- byID('sides').addEventListener('input', () => show('—', hints[mode]));
++ byID('items').addEventListener('input', () => show('', ''));
++ byID('count').addEventListener('input', () => { counts[mode] = byID('count').value; updateUnique(); show('', ''); });
++ for (const id of ['min', 'max']) byID(id).addEventListener('input', () => show('', ''));
++ byID('unique').addEventListener('click', () => {
++  unique = !unique;
++  byID('unique').setAttribute('aria-pressed', String(unique));
++  show('', '');
++ });
+@@ -377,3 +237,3 @@
+- if (mode === 'dice' && Array.isArray(data.initialRoll)) {
+-  showDice(data.initialRoll, Number(byID('sides').value), false);
+- }
++ if (mode === 'numbers' && data.initialRoll?.length) showNumbers(data.initialRoll);
++ if (mode === 'draw' && data.initialDraw?.length) showDraw(data.initialDraw, entries().length);
++ if (mode === 'teams' && data.initialGroups?.length) showTeams(data.initialGroups);
+--- a/randomizer/manifest.json
++++ b/randomizer/manifest.json
+@@ -3 +3 @@
+-  "description": "Бутылочка, жеребьёвка, колесо фортуны, команды и кубики",
++  "description": "Случайный выбор, распределение по командам и генерация целых чисел",
+@@ -6 +6 @@
+-    "description": "Бутылочка, жеребьёвка, колесо фортуны, команды и кубики",
++    "description": "Случайный выбор, распределение по командам и генерация целых чисел",
+@@ -9 +9 @@
+-    "height": 572,
++    "height": 416,
+@@ -16 +15,0 @@
+-            "bottle",
+@@ -18 +16,0 @@
+-            "wheel",
+@@ -20 +18 @@
+-            "dice"
++            "numbers"
+@@ -22 +20 @@
+-          "description": "Режим работы карточки"
++          "description": "draw — случайный выбор из списка, teams — распределение по командам, numbers — целые числа"
+@@ -26 +24,2 @@
+-          "description": "До 20 имён, названий или вариантов, по одному на строку"
++          "description": "До 20 имён, названий или вариантов, по одному на строку",
++          "maxLength": 1600
+@@ -30 +29,3 @@
+-          "description": "Сколько вариантов выбрать, команд создать или кубиков бросить"
++          "description": "Сколько вариантов выбрать, сколько команд или чисел получить",
++          "minimum": 1,
++          "maximum": 20
+@@ -32 +33 @@
+-        "sides": {
++        "min": {
+@@ -34 +35,13 @@
+-          "description": "Количество граней одного кубика"
++          "minimum": -1000000,
++          "maximum": 1000000,
++          "description": "Нижняя граница в режиме numbers, включительно"
++        },
++        "max": {
++          "type": "integer",
++          "minimum": -1000000,
++          "maximum": 1000000,
++          "description": "Верхняя граница в режиме numbers, включительно"
++        },
++        "unique": {
++          "type": "boolean",
++          "description": "В режиме numbers вернуть числа без повторов"
+--- a/randomizer/skill.md
++++ b/randomizer/skill.md
+@@ -3 +3 @@
+-Когда пользователь просит случайный выбор или одну из игр вызови `render_randomizer`. Все параметры необязательны. Передавай только значения, которые пользователь указал или которые однозначно следуют из его запроса. Карточку можно открыть без аргументов. Пользователь может менять значения в карточке.
++На запрос о случайном выборе, распределении по командам или случайных целых числах вызови `render_randomizer`. Передавай только указанные пользователем параметры или те, что однозначно следуют из запроса. Карточка открывается без аргументов и позволяет редактировать значения.
+@@ -5 +5 @@
+-Режимы: bottle — бутылочка, draw — жеребьёвка без повторов, wheel — колесо фортуны, teams — распределение по командам, dice — бросок кубиков.
++Режимы: `draw` — выбор без повторов, `teams` — команды примерно равного размера, `numbers` — случайные целые числа в диапазоне `min`…`max` включительно (по умолчанию от 1 до 100). `unique: true` исключает повторы. Передавай варианты в `items` по одному на строку. `count` — количество выбранных вариантов, команд или чисел в зависимости от режима.
+@@ -7 +7 @@
+-Карточка открывается с выбранными параметрами. Для кубиков первый бросок происходит сразу. Остальные розыгрыши и повторные броски запускает игрок кнопкой в карточке.
++Если указаны параметры задачи, карточка может сразу вывести результат. Пользователь может повторить действие кнопкой.
+--- a/recipes/card.html
++++ b/recipes/card.html
+@@ -2,67 +2,89 @@
+-:root{color-scheme:light dark;--paper:#fbf4e8;--panel:#fffaf1;--ink:#271b17;--muted:#735d51;--line:#ead9c5;--accent:#9b402e;--accentText:#fff9f1;--wash:#f6e5d6;--green:#46654b;--greenWash:#e7eddf}
+-@media(prefers-color-scheme:dark){:root{--paper:#241b18;--panel:#30231f;--ink:#fff1df;--muted:#dbc1ad;--line:#564035;--accent:#ed9d81;--accentText:#301912;--wash:#482c24;--green:#afcfa8;--greenWash:#2c3b2b}}
+-*{box-sizing:border-box}
+-body{margin:0;background:var(--paper);color:var(--ink);font:16px/1.42 -apple-system,BlinkMacSystemFont,Arial,sans-serif}
+-main{max-width:560px;margin:auto;padding:17px 15px 20px}
+-h1,h2,p{margin:0}
+-header{margin-bottom:7px}
+-.catalog-controls{position:sticky;top:0;z-index:1;background:var(--paper);padding:8px 0 6px}
+-html:has(#catalog:not([hidden])){scroll-padding-top:116px}
+-h1{font:700 33px/1.09 Georgia,serif;letter-spacing:-.7px}
+-h2{font:700 27px/1.13 Georgia,serif;letter-spacing:-.35px}
+-.small{color:var(--muted);font-size:14px}
+-button,input{font:inherit;color:inherit}
+-button{cursor:pointer;touch-action:manipulation}
+-button:focus-visible,input:focus-visible,summary:focus-visible{outline:2px solid var(--accent);outline-offset:3px}
+-.search{display:flex;align-items:center;gap:7px;background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:0 10px 0 12px}
+-.search svg{width:18px;height:18px;flex:none;color:var(--accent)}
+-.search input{background:none;border:0;min-width:0;width:100%;height:46px;padding:0;outline-offset:-1px}
+-.search input::placeholder{color:var(--muted);opacity:1}
+-.search input::-webkit-search-cancel-button{-webkit-appearance:none}
+-.clear{background:none;border:0;color:var(--accent);font-size:22px;min-width:35px;min-height:44px;padding:0}
+-.filters{display:flex;gap:6px;overflow-x:auto;margin:5px -4px 0;padding:4px;scroll-padding-inline:4px}
+-.filters button,.back,.variants button{border:1px solid var(--line);background:var(--panel);border-radius:12px;padding:7px 10px;font-size:14px;font-weight:650;min-height:44px}
+-.filters button{flex:none}
+-@media(max-height:150px){.catalog-controls{position:static}html:has(#catalog:not([hidden])){scroll-padding-top:0}}
+-.filters button[aria-pressed=true],.variants button[aria-pressed=true]{background:var(--accent);border-color:var(--accent);color:var(--accentText)}
+-#status{margin:4px 0 8px;min-height:20px}
+-.result{display:flex;width:100%;text-align:left;gap:10px;align-items:center;background:var(--panel);border:1px solid var(--line);border-radius:14px;margin-bottom:8px;padding:9px}
+-.result:active{background:var(--wash)}
+-.food{display:grid;place-items:center;flex:none;width:47px;height:47px;border-radius:12px;background:var(--wash);font-size:24px}
+-.result .body{flex:1;min-width:0}
+-.result strong{font-size:16px;line-height:1.21;display:block;font-weight:730}
+-.result .small{margin-top:3px;display:block;font-size:13px}
+-.chev{font-size:23px;color:var(--accent);padding:0 3px}
+-.back{color:var(--accent);margin-bottom:13px;min-height:44px}
+-.hero{background:var(--wash);border-radius:17px;padding:12px;display:flex;gap:10px;align-items:center}
+-.hero .food{width:46px;height:46px;background:var(--panel)}
+-.hero .small{margin-top:5px}
+-.variant-picker{margin-top:13px}
+-.variant-picker h3{margin:0 0 6px;font-size:15px}
+-.variants{display:flex;flex-wrap:wrap;gap:6px}
+-.variants button{padding-inline:8px}
+-.serves{display:flex;justify-content:space-between;align-items:center;margin-top:12px;font-weight:650}
+-.counter{display:flex;align-items:center;gap:10px}
+-.counter button{background:var(--panel);border:1px solid var(--line);border-radius:10px;width:44px;height:44px;color:var(--accent);font-size:23px;line-height:1}
+-.counter button:disabled{opacity:.45}
+-.counter output{min-width:20px;text-align:center;font-variant-numeric:tabular-nums}
+-.nutrients{border-radius:14px;background:var(--greenWash);color:var(--green);padding:10px 9px;margin:12px 0 15px}
+-.nutrients strong{display:block;font-size:14px;margin:0 3px 4px}
+-.macrogrid{display:grid;grid-template-columns:repeat(4,1fr);text-align:center;gap:4px}
+-.macrogrid b{display:block;font-size:19px;color:var(--ink);font-variant-numeric:tabular-nums}
+-.macrogrid span{font-size:13px}
+-h3{margin:13px 0 5px;font-size:17px}
+-ul,ol{margin:0;padding:0}
+-ul{list-style:none;padding-bottom:7px}
+-ul li{display:flex;align-items:baseline;justify-content:space-between;gap:9px;padding:6px 1px;border-bottom:1px solid var(--line)}
+-ul li .availability{display:block;color:var(--accent);font-size:13px;font-weight:600}
+-ul li .amount{white-space:nowrap;font-weight:650;font-variant-numeric:tabular-nums}
+-ol{counter-reset:step;list-style:none}
+-ol li{counter-increment:step;display:grid;grid-template-columns:25px 1fr;gap:8px;margin:8px 0}
+-ol li::before{content:counter(step);text-align:center;align-self:start;border-radius:7px;background:var(--wash);color:var(--accent);font-weight:750}
+-footer{overflow-wrap:anywhere;margin-top:15px;color:var(--muted);font-size:13px}
+-@media(min-width:660px){
+-  main:has(#detail:not([hidden])){max-width:820px;padding-inline:22px}
+-  .recipe-body{display:grid;grid-template-columns:minmax(0,2fr) minmax(0,3fr);gap:24px}
+-}
+-[hidden]{display:none!important}
++:root {
++  color-scheme: light dark;
++  --bg: #faf4e9; --top: #f9eee0; --halo: #f6dab9; --paper: #fffaf1d9; --ink: #3b2a25; --muted: #685247;
++  --accent: #874735; --action: #8d4936; --action-ink: #fff8f1; --line: #9c684831; --track: #87473515; --wash: #f4dfcc;
++  --warm: #fff3d4; --green: #355747; --green-wash: #e5eee0;
++}
++@media (prefers-color-scheme: dark) {
++  :root {
++    --bg: #2a211e; --top: #30231e; --halo: #53362b; --paper: #fce3cc13; --ink: #fff3e5; --muted: #dbc3b1;
++    --accent: #f3b49b; --action: #f0ad93; --action-ink: #3e271d; --line: #f0c3a432; --track: #fcd0b61b; --wash: #473027;
++    --warm: #634433; --green: #c1e0c3; --green-wash: #314437;
++  }
++}
++* { box-sizing: border-box }
++[hidden] { display: none !important }
++body { margin: 0; background: var(--bg); color: var(--ink); font: 14px/1.4 -apple-system, BlinkMacSystemFont, system-ui, sans-serif }
++main { height: 100dvh; overflow-y: auto; overscroll-behavior-y: contain; scrollbar-width: thin; scroll-padding-top: 114px; background: radial-gradient(ellipse at 92% 0, var(--halo), transparent 58%), linear-gradient(160deg, var(--top), var(--bg) 70%) }
++main:has(#detail:not([hidden])) { scroll-padding-top: 8px }
++#catalog, #detail { max-width: 720px; margin: auto; padding: 14px 14px 18px }
++h1,h2,h3,p { margin: 0 }
++header { min-height: 47px; display: flex; justify-content: space-between; align-items: center; gap: 8px }
++header svg { width: 31px; height: 31px; flex: none; fill: none; stroke: var(--accent); stroke-width: 1.4; stroke-linecap: round; stroke-linejoin: round }
++h1, h2 { font-weight: 720; line-height: 1.1; letter-spacing: -.035em }
++h1 { font-size: 25px }
++h2 { font-size: clamp(23px, 7vw, 36px); overflow-wrap: anywhere }
++h3 { font-size: 16px; margin: 0 0 7px; letter-spacing: -.01em }
++.small { color: var(--muted); font-size: 12px }
++button,input { font: inherit; color: inherit }
++button { cursor: pointer; touch-action: manipulation }
++button:focus-visible,input:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px }
++.catalog-controls, .detail-top { position: sticky; top: 0; z-index: 1; background: var(--bg) }
++.catalog-controls { padding: 4px 0 2px; border-radius: 12px 12px 0 0 }
++.search { display: flex; align-items: center; gap: 8px; background: var(--paper); border: 1px solid var(--line); border-radius: 12px; padding: 0 3px 0 11px }
++.search svg { width: 17px; height: 17px; flex: none; color: var(--accent) }
++.search input { background: none; border: 0; min-width: 0; width: 100%; height: 46px; padding: 0 4px; font-size: 16px }
++.search input::placeholder { color: var(--muted); opacity: .84 }
++.search input::-webkit-search-cancel-button { -webkit-appearance: none }
++.clear { background: none; border: 0; color: var(--accent); font-size: 22px; min-width: 44px; min-height: 44px; padding: 0; border-radius: 10px }
++.filters { display: flex; gap: 4px; overflow-x: auto; padding: 4px 0 2px; scroll-padding-inline: 5px; scrollbar-width: none }
++.filters button,.back,.variants button { border: 0; border-radius: 11px; background: var(--track); color: var(--ink); padding: 6px 9px; font-size: 13px; font-weight: 650; min-height: 44px }
++.filters button { flex: none }
++.filters button[aria-pressed=true],.variants button[aria-pressed=true] { background: var(--action); color: var(--action-ink) }
++#status { margin: 5px 1px 9px; min-height: 17px }
++#results { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(224px, 100%), 1fr)); gap: 6px }
++.result { display: flex; width: 100%; min-width: 0; text-align: left; gap: 10px; align-items: center; background: var(--paper); border: 0; border-radius: 14px; padding: 7px }
++.result:active { background: var(--wash) }
++.food { display: grid; place-items: center; flex: none; width: 45px; height: 45px; border-radius: 12px; background: var(--wash); font-size: 24px }
++.result .body { flex: 1; min-width: 0 }
++.result strong { font-size: 15px; line-height: 1.2; display: block; font-weight: 690; overflow-wrap: anywhere }
++.result .small { margin-top: 3px; display: block }
++.chev { font-size: 22px; color: var(--accent); padding-inline: 3px }
++.detail-top { background: linear-gradient(var(--bg) 83%, transparent); padding-bottom: 4px }
++.back { color: var(--accent); background: transparent; padding-left: 1px; border-radius: 8px }
++.hero { background: radial-gradient(ellipse at 100% 0, var(--warm), transparent 73%), var(--wash); border-radius: 17px; padding: 12px; display: flex; gap: 11px; align-items: center }
++.hero .food { width: clamp(48px, 15vw, 70px); height: clamp(48px, 15vw, 70px); font-size: clamp(28px, 8vw, 43px); background: var(--paper) }
++.hero .small { margin-top: 5px }
++.variant-picker { margin-top: 11px }
++.variant-picker h3 { margin-bottom: 4px; color: var(--muted); font-size: 12px }
++.variants { display: flex; flex-wrap: wrap; gap: 4px }
++.serves { display: flex; justify-content: space-between; align-items: center; margin-top: 8px; font-weight: 650 }
++.counter { display: flex; align-items: center; gap: 6px }
++.counter button { background: var(--paper); border: 0; border-radius: 10px; width: 44px; height: 44px; color: var(--accent); font-size: 21px; line-height: 1 }
++.counter button:disabled { opacity: .43; cursor: default }
++.counter output { min-width: 20px; text-align: center; font-variant-numeric: tabular-nums }
++.nutrients { border-radius: 15px; background: var(--green-wash); color: var(--green); padding: 9px; margin: 9px 0 13px }
++.nutrients strong { display: block; font-size: 12px; margin: 0 3px 5px }
++.macrogrid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); text-align: center; gap: 4px }
++.macrogrid b { display: block; font-size: clamp(17px, 5vw, 23px); color: var(--ink); font-variant-numeric: tabular-nums }
++.macrogrid span { font-size: 11px }
++.recipe-body { display: grid; gap: 13px }
++ul, ol { margin: 0; padding: 0; list-style: none }
++#shopping button, #steps button { width: 100%; min-height: 44px; display: grid; align-items: center; gap: 8px; text-align: left; background: none; border: 0; border-radius: 8px; padding: 6px 1px; color: var(--ink) }
++#shopping li + li, #steps li + li { border-top: 1px solid var(--line) }
++#shopping button { grid-template-columns: minmax(0, 1fr) auto 16px }
++#shopping button::after { content: ''; display: grid; place-items: center; width: 15px; height: 15px; border: 1px solid var(--accent); border-radius: 4px; color: var(--accent) }
++#shopping button[aria-pressed=true]::after { content: '✓'; border-color: transparent; background: var(--wash) }
++#shopping .availability { display: block; color: var(--accent); font-size: 11px; font-weight: 630 }
++#shopping .amount { white-space: nowrap; font-weight: 660; font-variant-numeric: tabular-nums }
++#steps { counter-reset: step }
++#steps li { counter-increment: step }
++#steps button { grid-template-columns: 24px minmax(0, 1fr); align-items: start }
++#steps button::before { content: counter(step); min-height: 24px; text-align: center; align-content: center; border-radius: 7px; background: var(--wash); color: var(--accent); font-size: 12px; font-weight: 730 }
++#steps button[aria-pressed=true]::before { content: '✓'; color: var(--green); background: var(--green-wash) }
++#shopping button[aria-pressed=true], #steps button[aria-pressed=true] { color: var(--muted) }
++#shopping button[aria-pressed=true] > span:first-child, #steps button[aria-pressed=true] > span { text-decoration: line-through }
++#shopping button > span, #steps button > span { pointer-events: none }
++footer { overflow-wrap: anywhere; margin-top: 15px; color: var(--muted); font-size: 11px }
++@media (min-width: 570px) { .recipe-body { grid-template-columns: minmax(0, 2fr) minmax(0, 3fr); gap: 20px } }
++@media (max-height: 220px) { .catalog-controls, .detail-top { position: static } main { scroll-padding-top: 4px } }
+@@ -72 +94,4 @@
+-  <header><h1>Рецепты</h1></header>
++  <header>
++    <h1>Рецепты</h1>
++    <svg viewBox="0 0 34 34" aria-hidden="true"><path d="M5 18h24a12 12 0 0 1-24 0zm5-4v-2m7 2v-3m7 3v-2M11 30h12M7 18c0-6 4.5-10.5 10-10.5S27 12 27 18m-10-11V4"/></svg>
++  </header>
+@@ -85 +110 @@
+-  <button type="button" class="back" id="back">‹ Все рецепты</button>
++  <div class="detail-top"><button type="button" class="back" id="back">‹ Все рецепты</button></div>
+@@ -769,0 +795 @@
++const scrollPane = $('catalog').parentElement;
+@@ -803,0 +830 @@
++const checked = new Set();
+@@ -906,0 +934,12 @@
++function checklistButton(key) {
++  const button = node('button');
++  button.type = 'button';
++  button.setAttribute('aria-pressed', String(checked.has(key)));
++  button.addEventListener('click', () => {
++    if (checked.has(key)) checked.delete(key);
++    else checked.add(key);
++    button.setAttribute('aria-pressed', String(checked.has(key)));
++  });
++  return button;
++}
++
+@@ -916 +955,3 @@
+-    entry.append(label,node('span',amountLabel(id, grams * portions / 2),'amount'));
++    const button = checklistButton(selected.id + ':product:' + id);
++    button.append(label,node('span',amountLabel(id, grams * portions / 2),'amount'));
++    entry.append(button);
+@@ -931 +972,7 @@
+-  $('steps').replaceChildren(...recipe.steps.map(step => node('li',step)));
++  $('steps').replaceChildren(...recipe.steps.map((step, index) => {
++    const item = node('li');
++    const button = checklistButton(recipe.id + ':step:' + index);
++    button.append(node('span', step));
++    item.append(button);
++    return item;
++  }));
+@@ -936 +983 @@
+-  listOffset = window.scrollY;
++  listOffset = scrollPane.scrollTop;
+@@ -958 +1005 @@
+-  window.scrollTo(0,0);
++  scrollPane.scrollTo(0,0);
+@@ -971 +1018 @@
+-  window.scrollTo(0,listOffset);
++  scrollPane.scrollTo(0,listOffset);

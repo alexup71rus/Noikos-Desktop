@@ -71,11 +71,17 @@ final class SavedProviderTests: XCTestCase {
         let secondSnapshot = catalog.remoteProfile
         XCTAssertEqual(try SavedProviderState.key(for: secondSnapshot, defaults: defaults, credential: credential), "fixture-second")
         XCTAssertThrowsError(try SavedProviderState.key(for: firstSnapshot, defaults: defaults, credential: credential))
+        XCTAssertEqual(try catalog.chatKey(for: firstSnapshot, requiresKey: true), "fixture-first")
+        let originalKeys = keys
+        keys = keys.filter { $0.value != "fixture-first" }
+        XCTAssertThrowsError(try catalog.chatKey(for: firstSnapshot, requiresKey: true))
+        keys = originalKeys
 
         var movedProfile = profile
         movedProfile.base = "https://other.example/v1"
         try catalog.saveProvider(movedProfile, newKey: nil, name: "First moved", editing: first)
         XCTAssertFalse(catalog.hasKey(for: first))
+        XCTAssertThrowsError(try catalog.chatKey(for: firstSnapshot))
         XCTAssertEqual(catalog.activeProviderID, second)
         XCTAssertTrue(catalog.isRemote)
         XCTAssertEqual(try SavedProviderState.key(for: secondSnapshot, defaults: defaults, credential: credential), "fixture-second")

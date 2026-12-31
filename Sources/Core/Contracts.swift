@@ -150,7 +150,7 @@ enum ThinkingSupport: String, Codable, Sendable {
     case none, toggle, always, effort
 }
 
-struct ModelCapabilities: Equatable, Sendable {
+struct ModelCapabilities: Codable, Equatable, Sendable {
     var thinking: ThinkingSupport = .none
     var maxContext: Int? = nil
     var vision = false
@@ -223,12 +223,4 @@ struct ContextUsage: Sendable {
     var hardInputLimit: Int { limit - Self.reserve(in: limit) }
     var softInputLimit: Int { limit * HistoryDefaults.current.thresholdPercent / 100 }
     var reachedCompactionThreshold: Bool { tokens >= softInputLimit }
-}
-
-// The welcome screen only edits the composer. These strings are never used
-// to detect intent, pin a skill, or alter the tool catalog.
-enum ChatExample {
-    static func game(_ title: String) -> String {
-        "Запусти игру «\(title)» из моих навыков."
-    }
 }

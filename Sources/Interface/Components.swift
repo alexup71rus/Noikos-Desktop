@@ -119,14 +119,19 @@ extension ModelCatalog {
     }
 
     var compactName: String {
-        guard !isRemote, let current else { return activeName }
-        if current.family == .gigachat, let suffix = current.displayName.range(of: " · Q") {
-            return String(current.displayName[..<suffix.lowerBound])
-        }
-        return current.displayName
+        isRemote ? activeName : current?.compactName ?? activeName
     }
 
     var hasSelection: Bool { isRemote || current != nil }
+}
+
+extension ModelFile {
+    var compactName: String {
+        if family == .gigachat, let suffix = displayName.range(of: " · Q") {
+            return String(displayName[..<suffix.lowerBound])
+        }
+        return displayName
+    }
 }
 
 extension ToolGroup {
@@ -144,20 +149,14 @@ extension ToolGroup {
 extension SkillInfo {
     var icon: String {
         switch id {
-        case "astronomy": "moon.stars"
-        case "beacons": "light.beacon.max"
         case "converter": "arrow.left.arrow.right"
         case "currency": "banknote"
         case "diagram": "point.3.connected.trianglepath.dotted"
         case "expenses": "wallet.bifold"
         case "chart": "chart.xyaxis.line"
-        case "quiz": "questionmark.bubble"
-        case "game": "gamecontroller"
         case "qr": "qrcode"
-        case "trip": "map"
         case "recipes": "fork.knife"
         case "weather": "cloud.sun"
-        case "loom": "square.grid.3x3"
         case "reminders": "checklist"
         case "randomizer": "dice"
         default: "puzzlepiece.extension"
@@ -228,12 +227,11 @@ struct CPUThreadPicker: View {
 struct ComputeModePicker: View {
     @ObservedObject var chat: ChatSession
     let model: ModelFile
-    @Binding var contextChange: ContextChangeConfirmation?
 
     var body: some View {
         Picker("Вычисления", selection: Binding(
             get: { chat.computeMode(for: model) },
-            set: { chat.changeComputeMode($0, for: model, confirmIn: $contextChange) }
+            set: { chat.setComputeMode($0, for: model) }
         )) {
             ForEach(chat.computeModes(for: model), id: \.self) { item in
                 Text(item.rawValue).tag(item)
@@ -269,11 +267,23 @@ struct ModelMenu: View {
     @ObservedObject var chat: ChatSession
     @ObservedObject var memory: ModelMemory
     var quick = false
-    @State private var contextChange: ContextChangeConfirmation?
 
     var body: some View {
-        let selection = ChatModelSelection(chat: chat, pending: $contextChange) { chat.error = $0 }
-        Menu {
+        if chat.configuration != nil {
+            Label(chat.conversationModelName, systemImage: chat.conversationRemote == nil ? "macbook" : "cloud")
+                .font(.system(size: quick ? 13 : 15, weight: .semibold))
+                .lineLimit(1).truncationMode(.middle)
+                .help("Модель этого чата · " + chat.conversationModelName)
+                .accessibilityLabel("Модель")
+                .accessibilityValue(chat.conversationModelName)
+        } else {
+            picker
+        }
+    }
+
+    private var picker: some View {
+        let selection = ChatModelSelection(chat: chat) { chat.error = $0 }
+        return Menu {
             if !models.installed.isEmpty {
                 Section("На Mac") {
                     ForEach(models.installed) { model in
@@ -288,7 +298,7 @@ struct ModelMenu: View {
                         Divider()
                         let mode = chat.computeMode(for: model)
                         Menu("Вычисления · \(mode.rawValue)") {
-                            ComputeModePicker(chat: chat, model: model, contextChange: $contextChange).pickerStyle(.inline)
+                            ComputeModePicker(chat: chat, model: model).pickerStyle(.inline)
                         }.disabled(chat.localGenerationActive)
                         if mode.usesCPUThreads {
                             Menu("Потоки CPU · \(chat.computeSettings(for: model).threads)") {
@@ -332,9 +342,6 @@ struct ModelMenu: View {
                             chat.adapters.select(adapter.id)
                         }
                     }
-                    if chat.showAdapterChangeAdvice {
-                        Text("Изменение активного LoRA потребует заново прочитать историю.")
-                    }
                 }
                 .disabled(chat.localGenerationActive)
             }
@@ -360,9 +367,8 @@ struct ModelMenu: View {
         .tint(.accentForeground)
         .menuIndicator(.visible)
         .fixedSize(horizontal: false, vertical: true)
-        .help(memory.loadError ?? chat.modelChangeAdvice ?? models.activeName)
+        .help(memory.loadError ?? models.activeName)
         .accessibilityLabel("Модель")
         .accessibilityValue(models.activeName)
-        .confirmContextChange($contextChange)
     }
 }

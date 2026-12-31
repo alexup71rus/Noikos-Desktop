@@ -561,49 +561,10 @@ final class KiwixStore: NSObject, ObservableObject {
         ZIMReader.matchesTitle(title, terms: terms)
     }
 
-    func quiz(topic: String) async throws -> QuizDeck {
-        let active = archives.filter(\.enabled).map { ($0, location($0.id)) }
-        guard !active.isEmpty else { return QuizDeck(notice: "Нет включённых архивов Kiwix.") }
-        let topics = topic.split(whereSeparator: { ",;\n".contains($0) })
-            .map { String($0.prefix(128)).trimmingCharacters(in: .whitespacesAndNewlines) }
-            .filter { !$0.isEmpty }.prefix(8)
-        let work = Task.detached(priority: .userInitiated) {
-            var articles: [QuizDeck.Article] = []
-            var alternatives: [String] = []
-            for (archive, url) in active {
-                try Task.checkCancellation()
-                let source = archive.source
-                if topics.isEmpty {
-                    let hits = (try? NoikosZIMBridge.sample(url, limit: 12)) ?? []
-                    articles += hits.map { .init(title: $0.title, text: $0.text, archive: source) }
-                } else {
-                    for topic in topics {
-                        try Task.checkCancellation()
-                        let hits = (try? ZIMReader.search(url, query: topic, limit: 2)) ?? []
-                        articles += hits.map { .init(title: $0.title, text: $0.text, archive: source) }
-                    }
-                    if topics.count == 1, let query = topics.first, archive.indexed {
-                        let related = (try? NoikosZIMBridge.search(url, query: query, focus: [], limit: 10)) ?? []
-                        articles += related.map { .init(title: $0.title, text: $0.text, archive: source) }
-                    }
-                    if !articles.isEmpty && articles.count < 6 {
-                        alternatives = (try? NoikosZIMBridge.sample(url, limit: 6).map(\.title)) ?? []
-                    }
-                }
-                if articles.count >= 10 { break }
-            }
-            return QuizDeck.make(articles: articles, alternatives: alternatives)
-        }
-        let deck = try await withTaskCancellationHandler(operation: { try await work.value }, onCancel: { work.cancel() })
-        try Task.checkCancellation()
-        guard active.allSatisfy({ entry in archives.contains { $0.id == entry.0.id && $0.enabled } }) else {
-            throw NoikosError("Список справочников изменился. Откройте викторину заново.")
-        }
-        return deck
-    }
-
-    func search(_ query: String, question: String? = nil, section: String? = nil) async throws -> KiwixResults {
-        let active = archives.filter(\.enabled).map { ($0, location($0.id)) }
+    func search(_ query: String, question: String? = nil, section: String? = nil,
+                allowedArchives: Set<UUID>? = nil) async throws -> KiwixResults {
+        let active = archives.filter { $0.enabled && (allowedArchives?.contains($0.id) ?? true) }
+            .map { ($0, location($0.id)) }
         guard !active.isEmpty else { throw NoikosError("Включите справочник в разделе Kiwix.") }
         guard !query.isEmpty, query.count <= 256 else { throw NoikosError("Для поиска Kiwix нужны ключевые слова до 256 символов.") }
         let section = section.map { String($0.prefix(128)) }

@@ -26,8 +26,8 @@ extension ChatSession {
         var plan = ChatToolPlan(pinnedSkill: pinnedSkill, pinnedGroup: pinnedGroup, allowTools: allowTools, voice: voice)
         var previousRenderer: String?
         if let pinnedSkill {
-            try activate(allowTools ? loadSkill(pinnedSkill) : skills.activateTextOnly(pinnedSkill))
-        } else if voice == nil, allowTools, toolsEnabled, pinnedGroup == nil, index - 2 >= contextStart,
+            try activate(allowTools ? loadSkill(pinnedSkill) : withConversationSkills { try skills.activateTextOnly(pinnedSkill) })
+        } else if voice == nil, allowTools, conversationToolsEnabled, pinnedGroup == nil, index - 2 >= contextStart,
                   items[index - 3].unavailable != true,
                   items[index - 2].allowsCardContinuation, let recent = items[index - 2].recentCard,
                   let skill = try? loadSkill(recent.skillID), skill.id == recent.skillID,
@@ -37,11 +37,12 @@ extension ChatSession {
             try activate(skill, continuing: true)
             if recent.rendered { previousRenderer = skill.id }
         }
-        if voice == nil, allowTools, toolsEnabled, pinnedSkill == nil,
-           let server = hub.serverForDiscovery(question: items[index - 1].text, pinned: pinnedGroup) {
+        let toolPreferences = conversationToolPreferences
+        if voice == nil, allowTools, conversationToolsEnabled, toolPreferences.mcpEnabled, pinnedSkill == nil,
+           let server = hub.serverForDiscovery(question: items[index - 1].text, pinned: pinnedGroup, allowed: toolPreferences.manualMCPRoutes) {
             self[response: index].status = "Получаю инструменты \(server)…"
             do {
-                _ = try await hub.discoverMCP(server: server, query: nil)
+                _ = try await hub.discoverMCP(server: server, query: nil, allowed: toolPreferences.manualMCPRoutes)
             } catch {
                 try Task.checkCancellation()
                 // A pinned server is a requirement. Opportunistic discovery
@@ -53,8 +54,9 @@ extension ChatSession {
                     privateRead: false, result: error.localizedDescription, failed: true))
             }
             try Task.checkCancellation()
-        } else if voice == nil, request.remote == nil, allowTools, toolsEnabled, pinnedSkill == nil, pinnedGroup == nil {
-            hub.exposeCachedLocalTools()
+        } else if voice == nil, request.remote == nil, allowTools, conversationToolsEnabled, toolPreferences.mcpEnabled,
+                  pinnedSkill == nil, pinnedGroup == nil {
+            hub.exposeCachedLocalTools(allowed: toolPreferences.manualMCPRoutes)
         }
         let deferTools = request.remote.map(OpenAIResponses.supportsAdditionalTools) ?? (request.model?.family == .lfm3)
         var messages = [items[index - 1].turn(vision: request.capabilities.vision)]
@@ -62,7 +64,7 @@ extension ChatSession {
         let runtime = Self.runtimeDescription(profile: request.remote, localID: request.model?.id ?? "",
                                               limit: request.limit, vision: request.capabilities.vision)
         var previousCalls = Set<String>()
-        let searchProvider = hub.webSearchProvider
+        let searchProvider = toolPreferences.searchProvider
         let links = ArticleLinks(items[index - 1].text, offline: searchProvider == .noikos)
         let internetRestricted = links.forbidsInternet
         plan.blockOnlineWeb = internetRestricted && searchProvider != .noikos
@@ -82,18 +84,16 @@ extension ChatSession {
             let atLimit = round == ToolSpec.maximumRounds || previousCalls.count >= ToolSpec.maximumCallsPerRequest
             var tools = atLimit || readingFinished ? [] : try toolCatalog(plan)
             plan.awaitsLink = !links.forbidsReading && links.urls.isEmpty && allowedReadURLs.isEmpty &&
-                searchProvider == hub.webSearchProvider && tools.contains { $0.name == "web_read" }
-            if searchProvider != hub.webSearchProvider {
-                tools.removeAll(where: ToolGroup.web.includes)
-            } else if links.forbidsReading || (links.urls.isEmpty && allowedReadURLs.isEmpty) {
+                tools.contains { $0.name == "web_read" }
+            if links.forbidsReading || (links.urls.isEmpty && allowedReadURLs.isEmpty) {
                 tools.removeAll { $0.name == "web_read" }
             }
             if pageReads > 0 { tools.removeAll { $0.name != "web_read" } }
             if searchProvider == .noikos, let readerIndex = tools.firstIndex(where: { $0.name == "web_read" }) {
-                let allowFresh = hub.noikosAllowsFreshRead && !internetRestricted && voice == nil
+                let allowFresh = toolPreferences.noikosAllowsFreshRead && hub.noikosAllowsFreshRead && !internetRestricted && voice == nil
                 tools[readerIndex] = CoreToolSpecs.savedWebRead(allowFresh: allowFresh)
             }
-            if let screenControl, round == 0, allowTools, toolsEnabled {
+            if let screenControl, round == 0, allowTools, conversationToolsEnabled {
                 tools += screenControl.tools
             }
             plan.savedSearchReadAttempted = searchProvider == .noikos && !allowedReadURLs.isEmpty ? pageReads > 0 : nil
@@ -114,7 +114,7 @@ extension ChatSession {
             try Task.checkCancellation()
             if generatedWith == nil { generation = ChatGeneration(.automatic) }
             let names = generatedWith ?? []
-            if let screenControl, round == 0, repairs == 0, allowTools, toolsEnabled,
+            if let screenControl, round == 0, repairs == 0, allowTools, conversationToolsEnabled,
                answer.calls.count == 1, let call = answer.calls.first, call.name == ScreenRequestControl.look.name,
                names.contains(call.name) {
                 try await answerScreenQuestion(screenControl, index: index)
@@ -123,7 +123,7 @@ extension ChatSession {
             }
             if names.contains(ToolSpec.activationName) {
                 let excluded = excludedSkillIDs(voice: voice)
-                let ids = skills.enabledSkills.map(\.id).filter { !excluded.contains($0) }
+                let ids = conversationSkills.map(\.id).filter { !excluded.contains($0) }
                 generation.indexedSkills = skills.bundledIDs(in: ids)
             }
             toolNamesByStep.append(names)
@@ -158,9 +158,6 @@ extension ChatSession {
                     let available = try toolCatalog(plan)
                     guard available.contains(where: { $0.name == call.name }) else {
                         throw NoikosError("Инструмент больше недоступен.")
-                    }
-                    if ToolGroup.web.toolNames.contains(call.name), searchProvider != hub.webSearchProvider {
-                        throw NoikosError("Поисковая система изменилась. Повторите запрос.")
                     }
                     let includeKiwix = searchProvider == .noikos && call.name == "web_search" &&
                         pinnedGroup == nil && pinnedSkill == nil && !active.values.contains(where: \.isAuthored) &&
@@ -207,7 +204,7 @@ extension ChatSession {
                         failure["tool"] = call.name
                         if call.arguments["fresh"] as? Bool == true {
                             failure["next_step"] = "Ответь по уже полученным сохранённым источникам, если их достаточно. Укажи, что подтвердить не удалось."
-                        } else if searchProvider == .noikos && hub.noikosAllowsFreshRead && !internetRestricted && voice == nil {
+                        } else if searchProvider == .noikos && toolPreferences.noikosAllowsFreshRead && hub.noikosAllowsFreshRead && !internetRestricted && voice == nil {
                             failure["next_step"] = "Если нужна именно эта страница, можно запросить её оригинал с fresh=true."
                         } else {
                             failure["next_step"] = "Сообщи причину сбоя. Если нужен текст страницы, предложи прислать его или приложить файл."

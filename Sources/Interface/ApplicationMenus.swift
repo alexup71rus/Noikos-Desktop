@@ -29,6 +29,18 @@ extension ApplicationController {
         let menu = NSMenu()
         menu.addItem(action("Открыть Noikos", #selector(showMain), ""))
         menu.addItem(action(.newChat))
+        let local = workspace.skills.enabledSkills.filter { workspace.skills.canOpenCard($0.id) }
+            .sorted { $0.title.localizedStandardCompare($1.title) == .orderedAscending }
+        if !local.isEmpty {
+            let cards = NSMenu(title: "Карточки")
+            for skill in local {
+                let item = action(skill.title, #selector(openLocalCard(_:)), "")
+                item.image = NSImage(systemSymbolName: skill.icon, accessibilityDescription: nil)
+                item.representedObject = skill.id
+                cards.addItem(item)
+            }
+            menu.addItem(withTitle: cards.title, action: nil, keyEquivalent: "").submenu = cards
+        }
         menu.addItem(.separator())
         let character = action("Показывать персонажа", #selector(setCompanionVisibility(_:)), "")
         character.state = companion.enabled ? .on : .off
@@ -38,6 +50,11 @@ extension ApplicationController {
         menu.addItem(action(.settings))
         menu.addItem(action(.quit))
         return menu
+    }
+
+    @objc private func openLocalCard(_ sender: NSMenuItem) {
+        guard let id = sender.representedObject as? String, workspace.skills.canOpenCard(id) else { return }
+        openCard(id)
     }
 
     // NSHostingView disables custom actions during AppKit menu validation.
@@ -111,7 +128,7 @@ extension ApplicationController {
         guard dialogue.enabled else { return }
         if dialogue.active {
             menu.addItem(action("Завершить разговор", #selector(endLiveFromMenu), ""))
-        } else if workspace.blocked || (!dialogue.usesGPTLive && workspace.models.checkingModel) {
+        } else if workspace.blocked || (!dialogue.usesGPTLive && workspace.chat.checkingConversationModel) {
             let item = menu.addItem(withTitle: "Начать Live", action: nil, keyEquivalent: "")
             item.subtitle = "Дождитесь завершения текущей операции"
         } else {

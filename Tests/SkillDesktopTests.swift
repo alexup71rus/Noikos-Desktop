@@ -270,7 +270,7 @@ final class SkillDesktopTests: XCTestCase {
         try runDesktopSkillTests()
     }
 
-    @MainActor func testDisabledSkillsLeaveSystemToolsInNextRequest() async throws {
+    @MainActor func testDisabledSkillsAffectOnlyNewChats() async throws {
         let bundle = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
             .appending(path: "Vendor/Noikos/Skills/Bundled")
         let data = try ChatFixture(bundle: bundle)
@@ -289,12 +289,13 @@ final class SkillDesktopTests: XCTestCase {
             { _, tools in
                 let names = Set(tools.map(\.name))
                 XCTAssertTrue(names.contains("fact_add") && names.contains("web_search"))
-                XCTAssertTrue(names.isDisjoint(with: ["weather", SkillLibrary.activationName, SkillLibrary.listingName]))
+                XCTAssertTrue(names.contains("weather") && names.contains(SkillLibrary.activationName))
                 return Reply(text: "Second")
             },
             { _, tools in
                 let names = Set(tools.map(\.name))
-                XCTAssertTrue(names.contains("weather") && names.contains(SkillLibrary.activationName))
+                XCTAssertTrue(names.contains("fact_add") && names.contains("web_search"))
+                XCTAssertTrue(names.isDisjoint(with: ["weather", SkillLibrary.activationName, SkillLibrary.listingName]))
                 return Reply(text: "Third")
             }
         ])
@@ -320,12 +321,13 @@ final class SkillDesktopTests: XCTestCase {
         workspace.submit()
         try await data.wait { !chat.busy }
         XCTAssertEqual(chat.items.last?.text, "Second")
+        await workspace.newChat()
+        workspace.chat.draft = "Three"
+        workspace.submit()
+        try await data.wait { !workspace.chat.busy }
+        XCTAssertEqual(workspace.chat.items.last?.text, "Third")
         master.selection.wrappedValue = true
         XCTAssertFalse(data.skills.isEnabled(custom))
-        chat.draft = "Three"
-        workspace.submit()
-        try await data.wait { !chat.busy }
-        XCTAssertEqual(chat.items.last?.text, "Third")
         master.selection.wrappedValue = false
         data.skills.setEnabled(true, for: "weather")
         XCTAssertEqual(chat.availableSkills.map(\.id), ["weather"])
