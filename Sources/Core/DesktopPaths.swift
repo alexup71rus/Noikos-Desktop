@@ -31,6 +31,12 @@ enum DesktopPaths {
         root.appending(path: "Silero", directoryHint: .isDirectory)
     }
 
+    static var recognitionRoot: URL { recognitionRoot(in: root) }
+
+    static func recognitionRoot(in dataRoot: URL) -> URL {
+        dataRoot.appending(path: "SpeechRecognition", directoryHint: .isDirectory)
+    }
+
     static var isPortableOverride: Bool {
         portableOverrideRoot(environment: ProcessInfo.processInfo.environment, bundleURL: Bundle.main.bundleURL) != nil
     }
@@ -139,6 +145,7 @@ enum DesktopPreferenceMigration {
             }
         }
         relocateDictionaryKeys("companion.physics", in: defaults, home: home)
+        relocateDictionaryKeys("companion.repeatingActions", in: defaults, home: home)
         relocatePathKeys(prefixes: ["companion.height.model.", "companion.events."], in: defaults, home: home)
     }
 

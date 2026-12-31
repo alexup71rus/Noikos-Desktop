@@ -269,6 +269,24 @@ final class CompanionMotionTests: XCTestCase {
         }
     }
 
+    func testCatRepeatsShortGesturesAndKeepsDancingBetweenCycles() {
+        for phase in [CompanionPhase.happy, .dance] {
+            let motion = CatMotion()
+            let poses = (0...460).map { frame in
+                motion.advance(time: Double(frame) / 60, phase: phase, level: 0, pointer: .neutral,
+                               animateIdle: false, loopDuration: 3)
+            }
+            for start in [0, 180, 360] {
+                let cycle = poses[start..<(start + 90)]
+                XCTAssertGreaterThan(cycle.map(\.gesture.lift).max() ?? 0, 15)
+                if phase == .dance {
+                    XCTAssertGreaterThan(cycle.map(\.gesture.lean).max() ?? 0, 20)
+                    XCTAssertLessThan(cycle.map(\.gesture.lean).min() ?? 0, -20)
+                }
+            }
+        }
+    }
+
     func testCatOnlyFidgetsWhenEnabledAndStillFollowsThePointer() {
         let motion = CatMotion()
         var flick = 0.0, breeze = 0.0

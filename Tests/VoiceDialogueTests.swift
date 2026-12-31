@@ -25,6 +25,7 @@ final class TestMicrophone: DialogueInput {
 @MainActor
 final class TestSpeaker: DialogueOutput {
     var replies = [String]()
+    var languages = [String]()
     var hold = false
     var startingLevel = 0.7
     private(set) var meter: ((Double) -> Void)?
@@ -36,6 +37,7 @@ final class TestSpeaker: DialogueOutput {
         try await beforePlay?()
         guard shouldPlay() else { return }
         replies.append(text)
+        languages.append(choice.language)
         onPlay?()
         lastCaption = onCaption
         onCaption(text)
@@ -199,12 +201,12 @@ final class VoiceDialogueTests: XCTestCase {
         let call = VoiceDialogue(input: mic, output: output, defaults: data.defaults, livePreview: service)
         let original = call.choice
         call.usesGPTLive = true
-        call.liveLanguage = "uk"
+        call.setLiveLanguage("en")
         call.liveVoice = "pearl"
         call.previewLive(using: catalog)
         XCTAssertTrue(call.preparingPreview && call.previewing)
         XCTAssertEqual(service.started.first?.0, "pearl")
-        XCTAssertEqual(service.started.first?.1, "uk")
+        XCTAssertEqual(service.started.first?.1, "en")
         let old = try XCTUnwrap(service.events.first)
         old(.level(0, playing: false))
         XCTAssertTrue(call.preparingPreview)
@@ -631,7 +633,7 @@ final class VoiceDialogueTests: XCTestCase {
         call.usesGPTLive = true
         call.sources.web = false
         call.microphoneUID = "builtin-test"
-        call.liveLanguage = "ru"
+        call.setLiveLanguage("ru")
         call.liveVoice = "pearl"
         call.begin(in: workspace)
         try await data.wait { call.stage == .listening && live.started }
@@ -727,6 +729,108 @@ final class VoiceDialogueTests: XCTestCase {
         reopened.end()
     }
 
+    func testSavedGigaAMRoutesTheHeldPhraseThroughTheSelectedMicrophone() async throws {
+        let data = try ChatFixture()
+        defer { data.close() }
+        try await data.withModel()
+        let workspace = data.workspace(ScriptedEngine([{ _, _ in Reply(text: "Привет!") }]))
+        workspace.chat.toolsEnabled = false
+        let tiny = TestMicrophone(), system = TestMicrophone(), gigaAM = TestMicrophone(), speaker = TestSpeaker()
+        let preferences = DialoguePreferences(data.defaults)
+        preferences.recognizer = .gigaAM
+        preferences.microphoneUID = "gigaam-test-mic"
+        preferences.choice = SpeechChoice(language: "ru", voiceID: "")
+        let call = VoiceDialogue(input: tiny, output: speaker, defaults: data.defaults, systemInput: system,
+                                 gigaAMInput: gigaAM, gigaAMAvailable: { true })
+        XCTAssertEqual(call.recognizer, .gigaAM)
+        XCTAssertTrue(VoiceRecognizer.gigaAM.supports(language: "ru-RU"))
+        XCTAssertFalse(VoiceRecognizer.gigaAM.supports(language: "en"))
+        call.begin(in: workspace, activation: .shortcut)
+        try await data.wait { gigaAM.recording }
+        XCTAssertEqual(gigaAM.microphoneUID, "gigaam-test-mic")
+        XCTAssertTrue(tiny.events.isEmpty && system.events.isEmpty)
+        call.finishPhrase()
+        gigaAM.events[0](.final("Ты здесь?"))
+        try await data.wait { speaker.replies == ["Привет!"] }
+        call.end()
+    }
+
+    func testMissingGigaAMTemporarilyUsesTheBuiltInRecognizer() async throws {
+        let data = try ChatFixture()
+        defer { data.close() }
+        try await data.withModel()
+        let workspace = data.workspace(ScriptedEngine([]))
+        let preferences = DialoguePreferences(data.defaults)
+        preferences.recognizer = .gigaAM
+        preferences.choice = SpeechChoice(language: "ru")
+        let tiny = TestMicrophone(), gigaAM = TestMicrophone()
+        var available = false
+        let call = VoiceDialogue(input: tiny, output: TestSpeaker(), defaults: data.defaults,
+                                 gigaAMInput: gigaAM, gigaAMAvailable: { available })
+        XCTAssertEqual(call.recognizer, .tinyASR)
+        XCTAssertEqual(preferences.recognizer, .gigaAM)
+        available = true
+        call.refreshRecognizerAvailability()
+        XCTAssertEqual(call.recognizer, .gigaAM)
+        available = false
+        call.begin(in: workspace, activation: .shortcut)
+        try await data.wait { tiny.recording }
+        XCTAssertTrue(gigaAM.events.isEmpty)
+        XCTAssertEqual(preferences.recognizer, .gigaAM)
+        call.end()
+    }
+
+    func testInputLanguageMigrationKeepsSpeechAndGPTLivePreferencesIndependent() throws {
+        let data = try ChatFixture()
+        defer { data.close() }
+        let preferences = DialoguePreferences(data.defaults)
+        preferences.choice = SpeechChoice(language: "en")
+        data.defaults.set("uk", forKey: "dialogue.liveLanguage")
+        let input = TestMicrophone(), output = TestSpeaker()
+        let call = VoiceDialogue(input: input, output: output, defaults: data.defaults)
+        XCTAssertEqual(call.recognitionLanguage, "en")
+        XCTAssertEqual(call.liveLanguage, "en")
+        call.setLiveLanguage("auto")
+        XCTAssertEqual(call.liveLanguage, "en")
+        call.choice = SpeechChoice(language: "ru")
+        let reopened = VoiceDialogue(input: input, output: output, defaults: data.defaults)
+        XCTAssertEqual(reopened.recognitionLanguage, "en")
+        XCTAssertEqual(reopened.choice.language, "ru")
+    }
+
+    func testAutoInputUsesTinyASRAndKeepsTheSpeechLanguage() async throws {
+        let data = try ChatFixture()
+        defer { data.close() }
+        try await data.withModel()
+        let workspace = data.workspace(ScriptedEngine([{ _, _ in Reply(text: "Hello!") }]))
+        workspace.chat.toolsEnabled = false
+        let preferences = DialoguePreferences(data.defaults)
+        preferences.recognitionLanguage = "ru"
+        preferences.recognizer = .gigaAM
+        preferences.choice = SpeechChoice(language: "en")
+        let tiny = TestMicrophone(), system = TestMicrophone(), gigaAM = TestMicrophone(), speaker = TestSpeaker()
+        let call = VoiceDialogue(input: tiny, output: speaker, defaults: data.defaults, systemInput: system,
+                                 gigaAMInput: gigaAM, gigaAMAvailable: { true })
+        XCTAssertEqual(call.recognizer, .gigaAM)
+        call.setRecognitionLanguage("en")
+        XCTAssertEqual(call.recognizer, .tinyASR)
+        call.recognizer = .system
+        call.setRecognitionLanguage("auto")
+        call.setRecognitionLanguage("uk")
+        XCTAssertEqual(call.recognizer, .tinyASR)
+        XCTAssertEqual(preferences.recognitionLanguage, "auto")
+        XCTAssertEqual(preferences.recognizer, .tinyASR)
+        call.begin(in: workspace, activation: .shortcut)
+        try await data.wait { tiny.recording }
+        XCTAssertEqual(tiny.languages, ["auto"])
+        XCTAssertTrue(system.events.isEmpty && gigaAM.events.isEmpty)
+        call.finishPhrase()
+        tiny.events[0](.final("Hello"))
+        try await data.wait { speaker.replies == ["Hello!"] }
+        XCTAssertEqual(speaker.languages, ["en"])
+        call.end()
+    }
+
     func testLongCaptionsKeepWordsAndTimingOrder() {
         let text = Array(repeating: "Здесь длинный текст для субтитров", count: 6).joined(separator: " ")
         let pages = SpokenText.captionPages(text)
@@ -794,6 +898,7 @@ final class VoiceDialogueTests: XCTestCase {
         let call = VoiceDialogue(input: microphone, output: speaker, defaults: data.defaults)
         call.enabled = true
         call.choice = SpeechChoice(language: "en", speed: 1.1)
+        call.setRecognitionLanguage("en")
         let reopened = VoiceDialogue(input: microphone, output: speaker, defaults: data.defaults)
         XCTAssertTrue(reopened.enabled)
         XCTAssertEqual(call.choice, reopened.choice)
@@ -1110,5 +1215,37 @@ extension VoiceDialogueTests {
         f.release()
         f.speaker.hold = false
         try await f.data.wait { f.mic.events.count == 2 }
+    }
+}
+
+@MainActor
+final class ComposerDictationTests: XCTestCase {
+    func testCommitIncludesBufferedSpeechAndCancellationRejectsLateTranscript() async throws {
+        let data = try ChatFixture()
+        defer { data.close() }
+        let workspace = data.workspace(ScriptedEngine([]))
+        let microphone = TestMicrophone()
+        var requested = [VoiceRecognizer]()
+        let dictation = VoiceInput { engine in
+            requested.append(engine)
+            return microphone
+        }
+        workspace.chat.draft = "Черновик"
+        dictation.toggle(in: workspace, recognizer: .tinyASR, language: "auto", microphoneUID: "external")
+        try await data.wait { microphone.recording }
+        XCTAssertEqual(microphone.microphoneUID, "external")
+        XCTAssertTrue(microphone.manual)
+        dictation.finish()
+        XCTAssertTrue(microphone.finalized)
+        microphone.events[0](.final("продолжение"))
+        XCTAssertEqual(workspace.chat.draft, "Черновик продолжение")
+        XCTAssertFalse(dictation.listening)
+        dictation.toggle(in: workspace, recognizer: .gigaAM, language: "ru", microphoneUID: "")
+        try await data.wait { microphone.recording }
+        dictation.stop()
+        microphone.events[1](.final("лишнее"))
+        XCTAssertEqual(workspace.chat.draft, "Черновик продолжение")
+        XCTAssertEqual(requested, [.tinyASR, .gigaAM])
+        XCTAssertEqual(microphone.languages, ["auto", "ru"])
     }
 }

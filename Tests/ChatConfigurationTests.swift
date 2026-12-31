@@ -206,12 +206,12 @@ final class ChatConfigurationTests: XCTestCase {
         let id = UUID()
         preferences.liveProviderID = id
         preferences.liveLanguage = "en"
-        preferences.choice = SpeechChoice(language: "uk")
+        preferences.choice = SpeechChoice(language: "ru")
         preferences.fastReplies = false
         let restored = DialoguePreferences(defaults)
         XCTAssertEqual(restored.liveProviderID, id)
         XCTAssertEqual(restored.liveLanguage, "en")
-        XCTAssertEqual(restored.choice.language, "uk")
+        XCTAssertEqual(restored.choice.language, "ru")
         XCTAssertFalse(restored.fastReplies)
         restored.liveProviderID = nil
         XCTAssertNil(defaults.object(forKey: "dialogue.liveProvider"))

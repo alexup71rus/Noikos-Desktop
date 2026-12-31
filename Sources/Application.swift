@@ -61,13 +61,19 @@ final class ApplicationController: NSObject, NSApplicationDelegate, ObservableOb
     private var panelObservers = Set<AnyCancellable>()
     private var closing = false
     private var eventMonitor: Any?
+    private let keyboardFocus = DesktopKeyboardFocus()
     private var transcriptHeight: CGFloat = 135
     private var quickControlsHeight = QuickPanelLayout.initialControls
     let voice = VoiceInput()
     let voiceShortcut = VoiceShortcut()
     private(set) lazy var companion = DesktopCompanion()
     let voices = VoiceLibrary()
-    lazy var dialogue = VoiceDialogue(input: TinyASRInput(), output: VoiceOutput(library: voices), ducking: .shared)
+    let recognition = GigaAMLibrary()
+    lazy var dialogue: VoiceDialogue = {
+        let files = recognition.files
+        return VoiceDialogue(input: TinyASRInput(), output: VoiceOutput(library: voices),
+                             gigaAMInput: files.makeInput(), gigaAMAvailable: { files.installed }, ducking: .shared)
+    }()
     let voicePointer = VoicePointer()
     let generalSettings = GeneralSettings()
     @Published var preferences = PreferencesPage.general
@@ -99,6 +105,7 @@ final class ApplicationController: NSObject, NSApplicationDelegate, ObservableOb
         } catch { NSApp.presentError(error) }
         Task.detached(priority: .background) {
             _ = StorageMaintenance.cleanOrphanedTemporaryFiles()
+            GigaAMFiles().cleanOrphanedDownloads()
         }
 #if canImport(NoikosSearchKit)
         NoikosNews.setActive(true, database: PublicTools.indexURL)
@@ -159,7 +166,10 @@ final class ApplicationController: NSObject, NSApplicationDelegate, ObservableOb
         localServer.launch()
         NotificationCenter.default.publisher(for: NSApplication.didChangeScreenParametersNotification)
             .sink { [weak self] _ in self?.resizePanel(); self?.companion.resize() }.store(in: &observations)
-        eventMonitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .keyUp]) { [weak self] event in
+        let inputEvents: NSEvent.EventTypeMask = [.keyDown, .keyUp, .leftMouseDown, .rightMouseDown, .otherMouseDown]
+        eventMonitor = NSEvent.addLocalMonitorForEvents(matching: inputEvents) { [weak self] event in
+            self?.keyboardFocus.handle(event)
+            guard event.type == .keyDown || event.type == .keyUp else { return event }
             if self?.voiceShortcut.isRecording == true { return event }
             if self?.handleDialogueKey(event) == true { return nil }
             guard event.type == .keyDown else { return event }

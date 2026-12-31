@@ -1,8 +1,163 @@
-import Foundation
+import AppKit
 import XCTest
 @testable import NoikosDesktop
 
 final class LiveMotionLibraryTests: XCTestCase {
+    @MainActor
+    func testActionMenusOnlyShowModelClipsAndKeepDuplicateNamesDistinct() async throws {
+        let root = try fixture(motions: [
+            "Manual": [["File": "hipsway.motion3.json"], ["File": "step.motion3.json"],
+                       ["File": "first.motion3.json", "Name": "Dance"],
+                       ["File": "second.motion3.json", "Name": "Dance"]]
+        ], expressions: [["Name": "Smile", "File": "smile.exp3.json"]])
+        for file in ["hipsway", "step", "first", "second"] {
+            try motion(value: 2).write(to: root.appending(path: "\(file).motion3.json"))
+        }
+        try expression(value: 3).write(to: root.appending(path: "smile.exp3.json"))
+        _ = NSApplication.shared
+        let data = try ChatFixture()
+        defer { data.close() }
+        data.defaults.set(true, forKey: "companion.enabled")
+        let companion = DesktopCompanion(defaults: data.defaults)
+        defer { companion.dismiss() }
+        companion.select(root.path)
+        let voice = VoiceDialogue(input: TestMicrophone(), output: TestSpeaker(), defaults: data.defaults)
+        let app = ApplicationController(workspace: data.workspace(ScriptedEngine([])), dialogue: voice, companion: companion)
+        for menu in [app.companionMenu(), app.statusMenu()] {
+            let actions = try XCTUnwrap(menu.item(withTitle: "Действия")?.submenu)
+            actions.update()
+            let names = actions.items.map(\.title)
+            for name in ["hipsway", "step", "Smile"] { XCTAssertTrue(names.contains(name), name) }
+            XCTAssertFalse(names.contains("Танец"))
+            XCTAssertFalse(names.contains("Реакции Нойкоса"))
+            let dances = actions.items.filter { $0.title == "Dance" }
+            XCTAssertEqual(dances.count, 2)
+            let ids = try dances.map { item -> String in
+                actions.performActionForItem(at: actions.index(of: item))
+                let current = try XCTUnwrap(companion.repeatingAction?.item)
+                XCTAssertEqual(current.name, "Dance")
+                return current.bindingID
+            }
+            XCTAssertNotEqual(ids[0], ids[1])
+            try companion.setRepeatingAction(nil)
+        }
+    }
+
+    @MainActor
+    func testAutomaticReactionsStillWorkWithoutManualActions() async throws {
+        _ = NSApplication.shared
+        let data = try ChatFixture()
+        defer { data.close() }
+        data.defaults.set(true, forKey: "companion.enabled")
+        let companion = DesktopCompanion(defaults: data.defaults)
+        defer { companion.dismiss() }
+        companion.select(try fixture().path)
+        let character = try XCTUnwrap(companion.character)
+        XCTAssertTrue(character.canAnimate(.dance))
+        let voice = VoiceDialogue(input: TestMicrophone(), output: TestSpeaker(), defaults: data.defaults)
+        let app = ApplicationController(workspace: data.workspace(ScriptedEngine([])), dialogue: voice, companion: companion)
+        for menu in [app.companionMenu(), app.statusMenu()] {
+            XCTAssertNil(menu.item(withTitle: "Действия"))
+            XCTAssertNotNil(menu.item(withTitle: "Пропускать клики"))
+        }
+        companion.update(.speaking, level: 0.6)
+        XCTAssertEqual(companion.visualPhase, .speaking)
+    }
+
+    @MainActor
+    func testLegacyReactionLoopIsRemovedOnlyForOtherCharacterAndKeepsAutomaticBindings() async throws {
+        let data = try ChatFixture()
+        defer { data.close() }
+        let dance = CompanionAnimation.reaction(.dance)
+        let model = DesktopCompanion.arch
+        var bindings = CompanionBindings()
+        bindings[.reaction(.happy)] = [.happy, .joy]
+        bindings[dance] = [.click]
+        bindings.save(modelID: model, defaults: data.defaults)
+        data.defaults.set(model, forKey: "companion.selection")
+        let key = "companion.repeatingActions"
+        data.defaults.set([DesktopCompanion.cloud: dance.bindingID, model: dance.bindingID], forKey: key)
+        let companion = DesktopCompanion(defaults: data.defaults)
+        defer { companion.dismiss() }
+        companion.loadPreview()
+        XCTAssertEqual(companion.selection, model)
+        XCTAssertNil(companion.error)
+        XCTAssertNil(companion.repeatingAction)
+        XCTAssertNil(data.defaults.dictionary(forKey: key)?[model])
+        XCTAssertThrowsError(try companion.setRepeatingAction(dance.bindingID))
+        XCTAssertEqual(companion.bindings(for: model), bindings)
+        companion.react()
+        XCTAssertEqual(companion.visualPhase, .dance)
+        companion.select(DesktopCompanion.cloud)
+        XCTAssertEqual(companion.repeatingAction?.phase, .dance)
+    }
+
+    @MainActor
+    func testManualMotionRepeatsWithoutIdleAnimationAndKeepsLipSync() async throws {
+        let root = try fixture(motions: ["Dance": [["File": "dance.motion3.json"]]])
+        try Data("""
+        {"Meta":{"Duration":1,"Loop":false},"Curves":[
+          {"Target":"Parameter","Id":"ParamAngleX","Segments":[0,0,0,1,20]},
+          {"Target":"Parameter","Id":"ParamMouthOpenY","Segments":[0,0]}
+        ]}
+        """.utf8).write(to: root.appending(path: "dance.motion3.json"))
+        let character = try LiveCharacter(url: root)
+        let item = CompanionAnimation.motion(try XCTUnwrap(character.motionLibrary.first))
+        let action = try item.play(on: .live(character), loops: true)
+        XCTAssertFalse(try item.play(on: .live(character)).loops)
+        var renderer = LiveCharacterAnimation(character: character)
+        func frame(_ playback: CompanionPlayback?, speaking: Bool = false) -> [String: Float] {
+            renderer.parameters(delta: 0.05, phase: .idle, level: speaking ? 0.8 : 0, cursor: nil,
+                                reduceMotion: false, animateIdle: false, physicsStrength: 0,
+                                playback: playback, speechActive: speaking)
+        }
+        for _ in 0..<3 {
+            for _ in 0..<9 { _ = frame(action) }
+            XCTAssertEqual(try XCTUnwrap(frame(action)["ParamAngleX"]), 10, accuracy: 0.001)
+            for _ in 0..<9 { _ = frame(action, speaking: true) }
+            let end = frame(action, speaking: true)
+            XCTAssertEqual(try XCTUnwrap(end["ParamAngleX"]), 0, accuracy: 0.001)
+            XCTAssertGreaterThan(try XCTUnwrap(end["ParamMouthOpenY"]), 0.5)
+        }
+        for _ in 0..<10 { _ = frame(action) }
+        for _ in 0..<6 { _ = frame(nil) }
+        XCTAssertEqual(frame(nil)["ParamAngleX"], character.rig.defaults["ParamAngleX"])
+    }
+
+    @MainActor
+    func testActionIsModelSpecificAndSurvivesReloadUntilItsClipBreaks() async throws {
+        let data = try ChatFixture()
+        defer { data.close() }
+        let root = try fixture(motions: ["Manual": [["File": "step.motion3.json"], ["File": "bad.motion3.json"]]])
+        let file = root.appending(path: "step.motion3.json")
+        try motion(value: 12).write(to: file)
+        try Data("{}".utf8).write(to: root.appending(path: "bad.motion3.json"))
+        let companion = DesktopCompanion(defaults: data.defaults)
+        try companion.setRepeatingAction(CompanionAnimation.reaction(.dance).bindingID)
+        companion.select(root.path)
+        XCTAssertNil(companion.repeatingAction)
+        let rows = companion.actionSections.flatMap(\.rows)
+        let step = try XCTUnwrap(rows.first { $0.name == "step" })
+        let bad = try XCTUnwrap(rows.first { $0.name == "bad" })
+        try companion.setRepeatingAction(step.bindingID)
+        XCTAssertThrowsError(try companion.setRepeatingAction(bad.bindingID))
+        XCTAssertEqual(companion.repeatingAction?.item.bindingID, step.bindingID)
+        XCTAssertTrue(companion.bindings(for: companion.selection).changes.isEmpty)
+        let reopened = DesktopCompanion(defaults: data.defaults)
+        reopened.loadPreview()
+        XCTAssertEqual(reopened.repeatingAction?.item.bindingID, step.bindingID)
+        try Data("{}".utf8).write(to: file)
+        reopened.select(reopened.selection)
+        XCTAssertNotNil(reopened.character)
+        XCTAssertNil(reopened.repeatingAction)
+        XCTAssertNotNil(reopened.error)
+        reopened.select(DesktopCompanion.cloud)
+        XCTAssertEqual(reopened.repeatingAction?.phase, .dance)
+        reopened.select(root.path)
+        XCTAssertNil(reopened.error)
+        XCTAssertNil(reopened.repeatingAction)
+    }
+
     @MainActor
     func testIndexesEveryMotionAndOnlyLabelsLoadedVariationsAutomatic() async throws {
         let motions = [

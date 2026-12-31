@@ -88,7 +88,7 @@ final class CatMotion {
 
     func advance(time: TimeInterval, phase: CompanionPhase, level: Double, pointer: CompanionPointer,
                  speechActive: Bool = false, animateIdle: Bool = true, clicked: Bool = false,
-                 dragging: Bool = false, revision: UInt64 = 0) -> CatPose {
+                 dragging: Bool = false, revision: UInt64 = 0, loopDuration: TimeInterval? = nil) -> CatPose {
         let delta = min(1.0 / 15, max(0, lastFrame.map { time - $0 } ?? 0))
         lastFrame = time
         let targetPhase = CatPose(phase: clicked ? .idle : phase, speechActive: speechActive)
@@ -121,7 +121,12 @@ final class CatMotion {
         if animateIdle {
             target = idle.sample(at: pose.elapsed, resting: phase == .idle && !dragging && pointer.hover < 0.1)
         }
-        target.react(to: pose, phase: phase, age: pose.elapsed - phaseStart, clicked: clicked, side: clickSide,
+        var age = pose.elapsed - phaseStart
+        // Replay the short gestures, but keep the dance and thinking rhythms continuous.
+        if let loopDuration, loopDuration > 0, phase == .happy || phase == .attention || phase == .listening {
+            age = age.truncatingRemainder(dividingBy: loopDuration)
+        }
+        target.react(to: pose, phase: phase, age: age, clicked: clicked, side: clickSide,
                      dragging: dragging, dropped: pose.elapsed - droppedAt)
         pose.gesture = joints.follow(target, delta: delta)
         pose.eyeOpening = min(animateIdle ? blink.opening(at: pose.elapsed) : 1, 1 - pose.gesture.squint)

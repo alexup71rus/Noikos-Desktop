@@ -46,11 +46,13 @@ struct VoicePreferences: View {
     @EnvironmentObject private var app: ApplicationController
     @ObservedObject var dialogue: VoiceDialogue
     @ObservedObject var library: VoiceLibrary
+    @ObservedObject var recognition: GigaAMLibrary
     @ObservedObject var models: ModelCatalog
     @State private var browse = false
     @State private var showSources = false
     @State private var showCues = false
     @State private var importing = false
+    @State private var dictating = false
     @State private var removal: VoiceModel?
     @State private var help = false
     @State private var configured: UUID?
@@ -94,6 +96,16 @@ struct VoicePreferences: View {
                 }
                 MicrophonePicker(selection: $dialogue.microphoneUID, dictation: app.voice)
                     .disabled(dialogue.active)
+                if dialogue.enabled {
+                    if !dialogue.usesGPTLive {
+                        VoiceRecognitionSettings(selection: $dialogue.recognizer, language: dialogue.recognitionLanguage,
+                                                 library: recognition, active: dialogue.active || dictating)
+                    }
+                    VoiceLanguagePicker(field: dialogue.usesGPTLive ? .live : .recognition, selection: dialogue.usesGPTLive
+                        ? Binding(get: { dialogue.liveLanguage }, set: dialogue.setLiveLanguage)
+                        : Binding(get: { dialogue.recognitionLanguage }, set: dialogue.setRecognitionLanguage))
+                        .disabled(dialogue.active || dictating)
+                }
                 if dialogue.active {
                     HStack {
                         Text("Идёт разговор").foregroundStyle(.secondary)
@@ -110,12 +122,16 @@ struct VoicePreferences: View {
         .formStyle(.grouped)
         .background(filePanel)
         .onAppear {
+            refreshRecognition()
             if dialogue.enabled && !dialogue.usesGPTLive && !dialogue.active { library.prepare(dialogue.choice.voiceID) }
         }
         .onDisappear { dialogue.stopPreview() }
+        .onReceive(app.voice.$listening) { dictating = $0 }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
             available = AVSpeechSynthesisVoice.speechVoices()
+            refreshRecognition()
         }
+        .onChange(of: recognition.installed) { _, _ in dialogue.refreshRecognizerAvailability() }
         .sheet(isPresented: $showCues) { VoiceCuePreferences(dialogue: dialogue) }
         .sheet(isPresented: $showSources) {
             VoiceSourcePreferences(dialogue: dialogue, chat: app.workspace.chat, hub: app.workspace.hub,
@@ -144,6 +160,9 @@ struct VoicePreferences: View {
 
     private var localVoice: some View {
         Section {
+            VoiceLanguagePicker(field: .output, selection: Binding(
+                get: { dialogue.choice.language }, set: changeOutputLanguage
+            ))
             HStack(spacing: 10) {
                 Picker("Озвучка", selection: Binding(get: { selected?.id ?? "" }, set: selectVoice)) {
                     ForEach(library.installed) { voice in
@@ -272,23 +291,6 @@ struct VoicePreferences: View {
                     .accessibilityIdentifier("VoiceCues")
             }
             VoiceShortcutPicker(shortcut: app.voiceShortcut)
-            HStack {
-                if !dialogue.usesGPTLive {
-                    Picker("Распознавание", selection: $dialogue.recognizer) {
-                        ForEach(VoiceRecognizer.allCases, id: \.self) { engine in
-                            Label(engine.rawValue, systemImage: engine.symbol).tag(engine)
-                                .disabled(engine == .tinyASR && (try? TinyASRRuntime.languageCode(dialogue.choice.language)) == nil)
-                        }
-                    }
-                }
-                if dialogue.usesGPTLive { Text("Язык"); Spacer() }
-                Picker("Язык", selection: dialogue.usesGPTLive ? $dialogue.liveLanguage :
-                        Binding(get: { dialogue.choice.language }, set: changeLanguage)) {
-                    ForEach(VoiceDefaults.shared.languages, id: \.code) { pack in
-                        Text(pack.name).tag(pack.code)
-                    }
-                }.labelsHidden().accessibilityLabel("Язык")
-            }.disabled(dialogue.active)
         } footer: {
             Text("Удерживайте клавишу в любом приложении. Отпустите, чтобы отправить. В чате потяните кнопку записи вверх для Live.")
                 .fixedSize(horizontal: false, vertical: true)
@@ -313,32 +315,30 @@ struct VoicePreferences: View {
         }.fixedSize(horizontal: false, vertical: true).frame(width: 310).padding(18)
     }
 
-    private func applyChoice(_ choice: SpeechChoice) {
-        if dialogue.recognizer == .tinyASR, (try? TinyASRRuntime.languageCode(choice.language)) == nil {
-            dialogue.recognizer = .system
-        }
-        dialogue.choice = choice
+    private func refreshRecognition() {
+        recognition.refreshFromDisk()
+        dialogue.refreshRecognizerAvailability()
     }
 
-    private func changeLanguage(_ code: String) {
+    private func changeOutputLanguage(_ code: String) {
         var next = dialogue.choice
         next.language = code
         next.voiceID = library.installed.first { $0.languageCode.hasPrefix(code + "_") }?.id ?? ""
         next.speakerID = next.voiceID == VoiceLibrary.sileroID ? SpeechChoice.preferredSpeaker : 0
-        applyChoice(next)
+        dialogue.choice = next
     }
 
     private func selectVoice(_ id: String) {
         dialogue.previewError = nil
         var next = dialogue.choice
         if let model = library.installed.first(where: { $0.id == id }),
-           let language = model.languageCode.split(separator: "_").first, VoiceDefaults.shared.languages.contains(where: { $0.code == language }) {
-            next.language = String(language)
+           let language = DialogueLanguage(locale: model.languageCode) {
+            next.language = language.rawValue
         }
         next.voiceID = id
         next.speakerID = id == VoiceLibrary.sileroID ? SpeechChoice.preferredSpeaker : 0
         if id == dialogue.choice.voiceID { next.speakerID = dialogue.choice.speakerID }
-        applyChoice(next)
+        dialogue.choice = next
     }
 
     private func importVoice() {
@@ -356,6 +356,175 @@ struct VoicePreferences: View {
             do { selectVoice(try await library.importModel(from: url).id) }
             catch { dialogue.previewError = error.localizedDescription }
         }
+    }
+}
+
+struct VoiceLanguagePicker: View {
+    enum Field: String {
+        case recognition = "Язык распознавания"
+        case output = "Язык озвучки"
+        case live = "Язык"
+    }
+
+    let field: Field
+    @Binding var selection: String
+
+    var body: some View {
+        Picker(field.rawValue, selection: $selection) {
+            ForEach(DialogueLanguage.allCases, id: \.self) { language in
+                Text(language.title).tag(language.rawValue)
+            }
+            if field == .recognition { Text("Авто").tag("auto") }
+        }
+        .accessibilityIdentifier(field == .output ? "VoiceOutputLanguage" : "VoiceLanguage")
+    }
+}
+
+struct VoiceRecognitionSettings: View {
+    @Binding var selection: VoiceRecognizer
+    let language: String
+    @ObservedObject var library: GigaAMLibrary
+    let active: Bool
+    @State private var managing = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 10) {
+                Picker("Распознавание", selection: $selection) {
+                    ForEach(VoiceRecognizer.allCases, id: \.self) { engine in
+                        if engine.supports(language: language), engine != .gigaAM || library.installed {
+                            Text(engine.rawValue).tag(engine)
+                        }
+                    }
+                }
+                .accessibilityIdentifier("VoiceRecognizer")
+                Button { managing = true } label: {
+                    Label("Модели…", systemImage: "square.grid.2x2")
+                }
+                .accessibilityIdentifier("ManageRecognitionModels")
+            }
+            .disabled(active)
+            if let error = library.error { VoiceRecognitionError(message: error) }
+        }
+        .sheet(isPresented: $managing) {
+            VoiceRecognitionModelManager(library: library, selection: selection, language: language, active: active) { engine in
+                if selection != engine { selection = engine }
+                managing = false
+            } remove: {
+                if library.remove(), selection == .gigaAM { selection = .builtIn(for: language) }
+            }
+            .interactiveDismissDisabled(library.progress != nil)
+        }
+    }
+}
+
+struct VoiceRecognitionModelManager: View {
+    @ObservedObject var library: GigaAMLibrary
+    let selection: VoiceRecognizer
+    let language: String
+    let active: Bool
+    let select: (VoiceRecognizer) -> Void
+    let remove: () -> Void
+    @Environment(\.dismiss) private var dismiss
+    @State private var confirmingRemoval = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 9) {
+            Text("Модели распознавания").font(.title3.weight(.semibold)).padding(.bottom, 4)
+            builtIn(.tinyASR)
+            gigaAMModel
+            builtIn(.system)
+            if let progress = library.progress {
+                ProgressView(value: progress).accessibilityLabel("Загрузка GigaAM")
+                Text("Не закрывайте окно до завершения загрузки.")
+                    .font(.callout).foregroundStyle(.secondary)
+            }
+            if confirmingRemoval {
+                HStack {
+                    Text("Удалить GigaAM v3?")
+                    Spacer()
+                    Button("Отмена") { confirmingRemoval = false }
+                    Button("Удалить", role: .destructive) {
+                        confirmingRemoval = false
+                        if !active { remove() }
+                    }.disabled(active)
+                }.padding(.top, 4)
+            }
+            if let error = library.error { VoiceRecognitionError(message: error) }
+            HStack {
+                Spacer()
+                if library.progress != nil {
+                    Button("Отменить загрузку", action: library.cancelDownload)
+                } else {
+                    Button("Готово") { dismiss() }.keyboardShortcut(.defaultAction)
+                }
+            }.padding(.top, 7)
+        }
+        .padding(22)
+        .frame(width: 414)
+    }
+
+    private func builtIn(_ engine: VoiceRecognizer) -> some View {
+        let compatible = engine.supports(language: language)
+        let actionable = compatible && !active && library.progress == nil && !confirmingRemoval
+        let status = compatible ? (engine == selection ? "Выбрано" : "Выбрать") : "Недоступно в режиме «Авто»"
+        return Button { select(engine) } label: {
+            modelLabel(engine, status: status, detail: "Встроено", highlighted: actionable && engine != selection)
+        }
+        .buttonStyle(.bordered)
+        .disabled(!actionable)
+    }
+
+    private var gigaAMModel: some View {
+        let compatible = VoiceRecognizer.gigaAM.supports(language: language)
+        let actionable = library.progress == nil && !confirmingRemoval && (!library.installed || (compatible && !active))
+        let status: String
+        if library.progress != nil { status = "Загрузка…" }
+        else if !library.installed { status = "Скачать" }
+        else if !compatible { status = "Установлено" }
+        else { status = selection == .gigaAM ? "Выбрано" : "Выбрать" }
+
+        return HStack(spacing: 8) {
+            Button {
+                if library.installed { select(.gigaAM) }
+                else { library.download() }
+            } label: {
+                modelLabel(.gigaAM, status: status, detail: compatible ? "225 МБ" : "Только русский",
+                           highlighted: actionable && selection != .gigaAM)
+            }
+            .buttonStyle(.bordered)
+            .disabled(!actionable)
+            .accessibilityIdentifier(library.installed ? "SelectGigaAM" : "DownloadGigaAM")
+            if library.installed {
+                RemoveButton("Удалить GigaAM v3") { confirmingRemoval = true }
+                    .disabled(active || confirmingRemoval)
+                    .accessibilityIdentifier("RemoveGigaAM")
+            }
+        }
+    }
+
+    private func modelLabel(_ engine: VoiceRecognizer, status: String, detail: String, highlighted: Bool) -> some View {
+        HStack(spacing: 10) {
+            Image(systemName: engine.symbol).font(.system(size: 15)).foregroundStyle(Color.secondary)
+                .frame(width: 18).accessibilityHidden(true)
+            Text(engine.rawValue).font(.body.weight(.medium)).foregroundStyle(Color.primary)
+            Text(detail).font(.caption).foregroundStyle(.secondary)
+            Spacer(minLength: 10)
+            Text(status).font(.callout).foregroundStyle(highlighted ? Color.accentForeground : Color.secondary)
+        }
+        .padding(.horizontal, 8)
+        .frame(maxWidth: .infinity, minHeight: 40)
+        .contentShape(Rectangle())
+    }
+}
+
+private struct VoiceRecognitionError: View {
+    let message: String
+
+    var body: some View {
+        Label(message, systemImage: "exclamationmark.circle")
+            .font(.caption).foregroundStyle(Color.errorText)
+            .fixedSize(horizontal: false, vertical: true)
     }
 }
 
@@ -420,7 +589,8 @@ struct VoiceCatalogSheet: View {
 
     private static let locale = Locale(identifier: "ru")
     private static let recommendedIDs = [
-        "ru_RU-dmitri-medium", "ru_RU-irina-medium", "en_US-lessac-medium", "en_US-john-medium", "uk_UA-ukrainian_tts-medium", "uk_UA-mykyta-high"
+        "ru_RU-dmitri-medium", "ru_RU-irina-medium", "ru_RU-denis-medium", "ru_RU-ruslan-medium",
+        "en_US-lessac-medium", "en_US-john-medium"
     ]
     private static let sileroLicense = URL(string: "https://github.com/snakers4/silero-models/blob/master/LICENSE")!
 
@@ -436,7 +606,9 @@ struct VoiceCatalogSheet: View {
         #endif
     }
 
-    private var voices: [VoiceModel] { silero + library.catalog }
+    private var voices: [VoiceModel] {
+        silero + library.catalog.filter { DialogueLanguage(locale: $0.languageCode) != nil }
+    }
 
     private var languages: [String] {
         Set(voices.map(\.languageCode)).sorted {
@@ -452,7 +624,8 @@ struct VoiceCatalogSheet: View {
     private var displayed: [VoiceModel] {
         switch page {
         case .recommended:
-            let picks = silero + Self.recommendedIDs.compactMap { id in library.catalog.first { $0.id == id } }
+            let supported = voices
+            let picks = silero + Self.recommendedIDs.compactMap { id in supported.first { $0.id == id } }
             return picks.filter { $0.languageCode == initialLanguage } + picks.filter { $0.languageCode != initialLanguage }
         case .search:
             let term = query.trimmingCharacters(in: .whitespacesAndNewlines)

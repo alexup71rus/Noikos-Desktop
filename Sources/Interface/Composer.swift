@@ -299,7 +299,9 @@ struct Composer: View {
 
     private func dictate() {
         dialogue.stopPreview()
-        voice.toggle(in: workspace, language: dialogue.choice.language, microphoneUID: dialogue.microphoneUID)
+        if !voice.listening { dialogue.refreshRecognizerAvailability() }
+        voice.toggle(in: workspace, recognizer: dialogue.recognizer, language: dialogue.recognitionLanguage,
+                     microphoneUID: dialogue.microphoneUID)
     }
 
     @ViewBuilder private var control: some View {
@@ -307,7 +309,7 @@ struct Composer: View {
                                             voiceEnabled: dialogue.enabled && !voice.listening, direct: dialogue.usesGPTLive,
                                             selected: models.hasSelection)
         if voice.listening {
-            RoundButton("mic.slash.fill", "Завершить диктовку", diameter: 32, action: voice.stop)
+            RoundButton("mic.slash.fill", "Завершить диктовку", diameter: 32, action: voice.finish)
                 .foregroundStyle(Color.accentForeground)
         }
         let voiceBlocked = action == .voice && (workspace.blocked || (!dialogue.usesGPTLive && models.checkingModel))

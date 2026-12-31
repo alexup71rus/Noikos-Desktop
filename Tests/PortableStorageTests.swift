@@ -250,6 +250,7 @@ final class PortableStorageTests: XCTestCase {
         src.set(5, forKey: "noikosSearch.capacityGB")
         src.set(50, forKey: "noikosSearch.batch")
         src.set(15, forKey: "local.idleMinutes")
+        src.set("auto", forKey: "dialogue.recognitionLanguage")
         src.set(0.75, forKey: "companion.opacity")
         src.set(["/tmp/model-a", "/tmp/model-b"], forKey: "companion.recent")
         src.set(Data("facts-blob".utf8), forKey: "tools.facts")
@@ -261,10 +262,11 @@ final class PortableStorageTests: XCTestCase {
         XCTAssertFalse(raw.contains("top-secret-token"))
 
         let count = try PortableSettings.restore(into: dst, from: root)
-        XCTAssertEqual(count, 8)
+        XCTAssertEqual(count, 9)
         XCTAssertEqual(dst.integer(forKey: "noikosSearch.capacityGB"), 5)
         XCTAssertEqual(dst.integer(forKey: "noikosSearch.batch"), 50)
         XCTAssertEqual(dst.string(forKey: "desktopAppearance"), "dark")
+        XCTAssertEqual(dst.string(forKey: "dialogue.recognitionLanguage"), "auto")
         XCTAssertEqual(dst.bool(forKey: "tools.web"), true)
         XCTAssertEqual(dst.integer(forKey: "local.idleMinutes"), 15)
         XCTAssertEqual(dst.double(forKey: "companion.opacity"), 0.75, accuracy: 0.0001)
@@ -281,7 +283,7 @@ final class PortableStorageTests: XCTestCase {
         let freshSuite = UUID().uuidString
         let fresh = try XCTUnwrap(UserDefaults(suiteName: freshSuite))
         defer { fresh.removePersistentDomain(forName: freshSuite) }
-        XCTAssertEqual(PortableSettings.restoreIfFresh(into: fresh, from: root), 8)
+        XCTAssertEqual(PortableSettings.restoreIfFresh(into: fresh, from: root), 9)
         XCTAssertEqual(fresh.string(forKey: "desktopAppearance"), "dark")
         XCTAssertEqual(fresh.double(forKey: "companion.opacity"), 0.75, accuracy: 0.0001)
     }
@@ -405,6 +407,7 @@ final class PortableStorageTests: XCTestCase {
         defaults.set([oldCharacter.path, character.path, "cloud"], forKey: "companion.recent")
         defaults.set(211.0, forKey: "companion.height.model." + oldCharacter.path)
         defaults.set([oldCharacter.path: 0.7], forKey: "companion.physics")
+        defaults.set([oldCharacter.path: "reaction-dance"], forKey: "companion.repeatingActions")
         defaults.set(Data([1, 2, 3]), forKey: "folderModels." + original.path)
         _ = try PortableSettings.export(from: defaults, to: settingsRoot)
 
@@ -427,7 +430,9 @@ final class PortableStorageTests: XCTestCase {
         preferences.saveSelection(nil, in: .user, directory: skills)
         XCTAssertEqual(SkillPreferences(defaults: defaults, home: home).selection(in: .user, directory: skills), [])
 
-        XCTAssertEqual(try PortableSettings.restore(into: portable, from: settingsRoot, home: home), 2)
+        XCTAssertEqual(try PortableSettings.restore(into: portable, from: settingsRoot, home: home), 3)
+        XCTAssertEqual(portable.dictionary(forKey: "companion.repeatingActions") as? [String: String],
+                       [character.path: "reaction-dance"])
         XCTAssertEqual(portable.string(forKey: "companion.selection"), character.path)
         XCTAssertEqual(portable.stringArray(forKey: "companion.recent"), [character.path, "cloud"])
     }

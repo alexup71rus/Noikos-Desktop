@@ -10,7 +10,7 @@ struct LiveCharacterView: View {
     var followsPointer = true
     var animateIdle = true
     var physicsStrength: Float = 1
-    var preview: CompanionPlayback? = nil
+    var playback: CompanionPlayback? = nil
     var eventRevision: UInt64 = 0
     var event: CompanionEvent? = nil
     var speechActive = false
@@ -19,9 +19,9 @@ struct LiveCharacterView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
-        LiveCharacterSurface(character: character, phase: phase, level: level, reduceMotion: reduceMotion && preview == nil,
+        LiveCharacterSurface(character: character, phase: phase, level: level, reduceMotion: reduceMotion && playback == nil,
                              frameRate: frameRate, followsPointer: followsPointer, animateIdle: animateIdle,
-                             physicsStrength: physicsStrength, preview: preview, animationRevision: character.animationRevision,
+                             physicsStrength: physicsStrength, playback: playback, animationRevision: character.animationRevision,
                              eventRevision: eventRevision, event: event, speechActive: speechActive, hitRegion: hitRegion)
             .id(ObjectIdentifier(character))
             .allowsHitTesting(false)
@@ -38,7 +38,7 @@ private struct LiveCharacterSurface: NSViewRepresentable {
     let followsPointer: Bool
     let animateIdle: Bool
     let physicsStrength: Float
-    let preview: CompanionPlayback?
+    let playback: CompanionPlayback?
     let animationRevision: UInt64
     let eventRevision: UInt64
     let event: CompanionEvent?
@@ -52,14 +52,14 @@ private struct LiveCharacterSurface: NSViewRepresentable {
     func updateNSView(_ view: LiveCharacterStage, context: Context) {
         let changed = view.phase != phase || view.reduceMotion != reduceMotion
             || view.followsPointer != followsPointer || view.animateIdle != animateIdle
-            || view.physicsStrength != physicsStrength || view.preview?.start != preview?.start
+            || view.physicsStrength != physicsStrength || view.playback?.start != playback?.start
             || view.animationRevision != animationRevision || view.eventRevision != eventRevision || view.event != event
             || view.speechActive != speechActive || view.hitRegion !== hitRegion
         if view.hitRegion !== hitRegion {
             view.hitRegion = hitRegion
             view.framebufferOnly = hitRegion == nil
         }
-        view.preview = preview
+        view.playback = playback
         view.phase = phase
         view.animationRevision = animationRevision
         view.eventRevision = eventRevision
@@ -106,7 +106,7 @@ private final class LiveCharacterStage: MTKView {
     var followsPointer = true
     var animateIdle = true
     var physicsStrength: Float = 1
-    var preview: CompanionPlayback? = nil
+    var playback: CompanionPlayback? = nil
     var animationRevision: UInt64 = 0
     var eventRevision: UInt64 = 0
     var event: CompanionEvent? = nil
@@ -187,7 +187,7 @@ private final class LiveCharacterStage: MTKView {
             return
         }
         // Let the gaze, expression and hair settle, then stop submitting static frames.
-        let still = preview == nil && phase == .idle && (event ?? CompanionEvent(phase)) == .idle
+        let still = playback == nil && phase == .idle && (event ?? CompanionEvent(phase)) == .idle
             && (reduceMotion || (!animateIdle && !followsPointer))
         settleUntil = still ? ProcessInfo.processInfo.systemUptime + 1 : nil
         guard timer == nil else { return }
@@ -220,7 +220,7 @@ private final class LiveCharacterStage: MTKView {
     }
 
     private func gazeDirection(at time: TimeInterval, in window: NSWindow) -> SIMD2<Float>? {
-        guard !reduceMotion, preview == nil, let screen = window.screen else { return nil }
+        guard !reduceMotion, playback == nil || playback?.loops == true, let screen = window.screen else { return nil }
         let panel = window as? CompanionPanel
         let idle = animateIdle && panel != nil
         guard followsPointer || idle else { return nil }
@@ -249,7 +249,7 @@ private final class LiveCharacterStage: MTKView {
         let cursor = gazeDirection(at: now, in: window)
         character.rig.update(animation.parameters(delta: delta, phase: phase, level: level(),
                                                    cursor: cursor, reduceMotion: reduceMotion, animateIdle: animateIdle,
-                                                   physicsStrength: physicsStrength, preview: preview,
+                                                   physicsStrength: physicsStrength, playback: playback,
                                                    eventRevision: eventRevision, event: event, speechActive: speechActive))
         guard let buffer = frames[slot].vertices,
               let command = character.scene.encode(to: texture, mask: mask, buffer: buffer) else { return }

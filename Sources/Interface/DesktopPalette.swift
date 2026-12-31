@@ -1,3 +1,4 @@
+import Combine
 import SwiftUI
 
 // Accented text and solid controls have different contrast requirements.
@@ -41,5 +42,70 @@ extension Color {
 extension View {
     func desktopPalette() -> some View {
         accentColor(.actionFill).tint(.accentForeground)
+            .focusEffectDisabled()
+    }
+}
+
+/// Keep the key view loop intact. Highlight only deliberate keyboard navigation,
+/// never a sheet's automatically assigned first responder or a mouse click.
+@MainActor
+final class DesktopKeyboardFocus {
+    private final class Highlight: NSView {
+        override func hitTest(_ point: NSPoint) -> NSView? { nil }
+        override func draw(_ dirtyRect: NSRect) {
+            let radius = min(bounds.height / 2, 8)
+            DesktopPalette.action.withAlphaComponent(NSWorkspace.shared.accessibilityDisplayShouldIncreaseContrast ? 0.38 : 0.21).setFill()
+            NSBezierPath(roundedRect: bounds, xRadius: radius, yRadius: radius).fill()
+        }
+    }
+
+    private let highlight = Highlight()
+    private weak var window: NSWindow?
+    private var observers = Set<AnyCancellable>()
+
+    func handle(_ event: NSEvent) {
+        switch event.type {
+        case .leftMouseDown, .rightMouseDown, .otherMouseDown:
+            if window != nil { clear() }
+        case .keyDown:
+            guard !event.modifierFlags.contains(.command),
+                  let window = event.window, !(window is NSSavePanel),
+                  window.isKeyWindow, self.window !== window else { return }
+            let arrow = (123...126).contains(event.keyCode) && !(window.firstResponder is NSTextView)
+            guard event.keyCode == 48 || arrow else { return }
+            follow(window)
+        default:
+            break
+        }
+    }
+
+    private func follow(_ window: NSWindow) {
+        clear()
+        self.window = window
+        NotificationCenter.default.publisher(for: NSWindow.didResignKeyNotification, object: window)
+            .sink { [weak self] _ in self?.clear() }.store(in: &observers)
+        window.publisher(for: \.firstResponder)
+            .receive(on: RunLoop.main)
+            .sink { [weak self, weak window] _ in
+                guard let self, let window, self.window === window else { return }
+                self.display(in: window)
+            }.store(in: &observers)
+    }
+
+    private func display(in window: NSWindow) {
+        highlight.removeFromSuperview()
+        // Text editors already show the insertion point or selection.
+        guard let view = window.firstResponder as? NSView, view !== window.contentView,
+              !(view is NSTextView), !(view is NSScrollView), !view.bounds.isEmpty, view.window === window else { return }
+        highlight.frame = view.bounds
+        highlight.autoresizingMask = [.width, .height]
+        highlight.setAccessibilityElement(false)
+        view.addSubview(highlight)
+    }
+
+    private func clear() {
+        highlight.removeFromSuperview()
+        observers.removeAll()
+        window = nil
     }
 }

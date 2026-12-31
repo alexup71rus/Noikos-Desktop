@@ -212,6 +212,46 @@ final class TinyASRTests: XCTestCase {
         XCTAssertEqual(text.components(separatedBy: "голосовой диалог").count, 3)
     }
 
+    func testAutoDetectsEachSpokenLanguageAndReplaysTheBeginning() throws {
+        let runtime = try makeRuntime()
+        let english = try spokenAudio("Please tell me about voice recognition and give me a short example.", voice: "Samantha")
+        let leadingSilence = [Float](repeating: 0, count: 16_000 * 8)
+        let clips = [
+            (try russianSpeech(), "расскажи мне про голосовой диалог"),
+            (leadingSilence + english, "please tell me about voice recognition")
+        ]
+        for (samples, expected) in clips {
+            let utterance = try TinyASRUtterance(runtime: runtime, language: "auto", automatic: true)
+            var final: String?
+            for chunk in chunks(samples) {
+                for event in try utterance.append(chunk) {
+                    if case .final(let text) = event { final = text; break }
+                }
+                if final != nil { break }
+            }
+            let text = try XCTUnwrap(final).lowercased()
+            XCTAssertTrue(text.contains(expected), text)
+        }
+    }
+
+    func testAutoDoesNotSubmitSilenceAndDetectsShortPushToTalkOnRelease() throws {
+        let runtime = try makeRuntime()
+        let silent = try TinyASRUtterance(runtime: runtime, language: "auto", automatic: true)
+        let silence = [Float](repeating: 0, count: 16_000 * 9)
+        for chunk in chunks(silence) {
+            XCTAssertEqual(try silent.append(chunk), [.level(0)])
+        }
+        XCTAssertEqual(try silent.finish(), "")
+
+        let shortSpeech = try spokenAudio("Good morning.", voice: "Samantha", trailingSilence: 0)
+        let manual = try TinyASRUtterance(runtime: runtime, language: "auto", automatic: false)
+        for chunk in chunks(shortSpeech) {
+            XCTAssertTrue(try manual.append(chunk).allSatisfy { if case .level = $0 { return true }; return false })
+        }
+        let text = try manual.finish().lowercased()
+        XCTAssertTrue(text.contains("good morning"), text)
+    }
+
     private func makeRuntime() throws -> TinyASRRuntime {
         let project = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
         return try TinyASRRuntime(
@@ -221,17 +261,20 @@ final class TinyASRTests: XCTestCase {
     }
 
     private func russianSpeech() throws -> [Float] {
+        try spokenAudio("Расскажи мне про голосовой диалог на русском языке и покажи короткий пример.", voice: "Milena")
+    }
+
+    private func spokenAudio(_ phrase: String, voice: String, trailingSilence: Int = 35_200) throws -> [Float] {
         // Generate speech locally, without a recording or an audio device.
         let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".caf")
         defer { try? FileManager.default.removeItem(at: url) }
         let speech = Process()
         speech.executableURL = URL(fileURLWithPath: "/usr/bin/say")
-        speech.arguments = ["-v", "Milena", "-r", "210", "-o", url.path, "--data-format=LEI16@16000",
-                            "Расскажи мне про голосовой диалог на русском языке и покажи короткий пример."]
+        speech.arguments = ["-v", voice, "-r", "210", "-o", url.path, "--data-format=LEI16@16000", phrase]
         try speech.run()
         speech.waitUntilExit()
         guard speech.terminationStatus == 0 else {
-            throw NoikosError("Для тестов TinyASR установите русский голос Milena в macOS.")
+            throw NoikosError("Для тестов TinyASR установите голос \(voice) в macOS.")
         }
         let file = try AVAudioFile(forReading: url)
         XCTAssertEqual(file.processingFormat.sampleRate, TinyASRRuntime.sampleRate)
@@ -241,7 +284,7 @@ final class TinyASRTests: XCTestCase {
         try file.read(into: buffer)
         let channel = try XCTUnwrap(buffer.floatChannelData?[0])
         let samples = Array(UnsafeBufferPointer(start: channel, count: Int(buffer.frameLength)))
-        return [Float](repeating: 0, count: 4800) + samples + [Float](repeating: 0, count: 35200)
+        return [Float](repeating: 0, count: 4800) + samples + [Float](repeating: 0, count: trailingSilence)
     }
 
     private func withRoomNoise(_ samples: [Float]) -> [Float] {

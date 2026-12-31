@@ -4,6 +4,39 @@ import XCTest
 
 @MainActor
 final class VoiceRegressionTests: XCTestCase {
+    func testVoiceLanguagesAreIndependentOfExtraPhrasePacks() {
+        XCTAssertEqual(DialogueLanguage.allCases.map(\.title), ["Русский", "Английский"])
+        XCTAssertEqual(DialogueLanguage(locale: "ru_RU"), .russian)
+        XCTAssertEqual(DialogueLanguage(locale: "en-GB"), .english)
+        XCTAssertNil(DialogueLanguage(locale: "auto"))
+        XCTAssertNil(DialogueLanguage(locale: "uk_UA"))
+        XCTAssertNil(DialoguePreferences.languageCode("auto"))
+        XCTAssertEqual(DialoguePreferences.languageCode("auto", allowsAutomatic: true), "auto")
+    }
+
+    func testLegacyOutputFallsBackWithoutOverwritingStoredDataOrRecognition() throws {
+        let suite = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let preferences = DialoguePreferences(defaults)
+        preferences.recognitionLanguage = "auto"
+        for code in ["uk", "uk-UA", "uk_UA"] {
+            let old = SpeechChoice(language: code, voiceID: "uk_UA-mykyta-high", speakerID: 7, speed: 1.05)
+            let data = try JSONEncoder().encode(old)
+            defaults.set(data, forKey: "dialogue.choice")
+            let restored = preferences.choice
+            XCTAssertEqual(restored.language, "ru")
+            XCTAssertNotEqual(restored.voiceID, old.voiceID)
+            XCTAssertEqual(restored.speed, old.speed)
+            XCTAssertEqual(preferences.recognitionLanguage, "auto")
+            XCTAssertEqual(defaults.data(forKey: "dialogue.choice"), data)
+        }
+        let baya = try XCTUnwrap(VoiceLibrary.sileroVoice.speakers.first { $0.name == "Байя" })
+        let selected = SpeechChoice(language: "ru", voiceID: VoiceLibrary.sileroID, speakerID: baya.id, speed: 1.05)
+        preferences.choice = selected
+        XCTAssertEqual(preferences.choice, selected)
+    }
+
     func testDefaultSpeechUsesEugeneWhenSileroIsAvailable() async throws {
         let suite = UUID().uuidString
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))

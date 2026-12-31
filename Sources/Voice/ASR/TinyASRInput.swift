@@ -21,11 +21,17 @@ final class TinyASRInput {
         }
     }
     private var preparation: Task<AVAudioEngine?, Never>?
-    private let worker = TinyASRWorker()
+    private let worker: TinyASRWorker
+    private let languageCode: (String) throws -> String
     private var microphone: TinyASRMicrophone?
     private var listeningID: UUID?
     private var isFinishing = false
     private var onEvent: ((TinyASREvent) -> Void)?
+
+    init(worker: TinyASRWorker = TinyASRWorker(), languageCode: @escaping (String) throws -> String = TinyASRRuntime.languageCode) {
+        self.worker = worker
+        self.languageCode = languageCode
+    }
 
     // Resolving an explicit input alongside Bluetooth can take a second. Only
     // bind the stopped engine here. Install the tap and start I/O on press.
@@ -49,7 +55,7 @@ final class TinyASRInput {
         }
 
         do {
-            let code = try TinyASRRuntime.languageCode(language)
+            let code = try languageCode(language)
             guard await AVCaptureDevice.requestAccess(for: .audio) else {
                 throw TinyASRError("Разрешите Noikos Desktop доступ к микрофону в настройках конфиденциальности macOS.")
             }
@@ -237,11 +243,13 @@ final class TinyASRWorker: @unchecked Sendable {
     private static let maximumPendingSteps = 256
     private let inbox = OSAllocatedUnfairLock(initialState: Inbox())
     private let queue = DispatchQueue(label: "Noikos.TinyASR", qos: .userInitiated)
+    private let engineName: String
     private let makeUtterance: (@Sendable (String, Bool) throws -> any TinyASRDecoding)?
     private var runtime: TinyASRRuntime?
     private var active: (id: UUID, utterance: any TinyASRDecoding)?
 
-    init(makeUtterance: (@Sendable (String, Bool) throws -> any TinyASRDecoding)? = nil) {
+    init(engineName: String = "TinyASR", makeUtterance: (@Sendable (String, Bool) throws -> any TinyASRDecoding)? = nil) {
+        self.engineName = engineName
         self.makeUtterance = makeUtterance
     }
 
@@ -313,7 +321,7 @@ final class TinyASRWorker: @unchecked Sendable {
             guard let request else { cancelActive(); continue }
             if case .overflow = step {
                 cancelActive()
-                complete(request, with: .failure("TinyASR не успевает обработать звук. Повторите фразу."), overflowed: true)
+                complete(request, with: .failure("\(engineName) не успевает обработать звук. Повторите фразу."), overflowed: true)
                 continue
             }
             guard isCurrent(request) else { continue }

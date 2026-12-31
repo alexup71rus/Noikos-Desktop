@@ -202,6 +202,69 @@ final class ScreenViewingTests: XCTestCase {
         XCTAssertEqual(app.statusMenu().item(withTitle: "Показывать персонажа")?.state, .off)
     }
 
+    func testCompanionActionsRepeatUntilStoppedFromEitherMenu() async throws {
+        let f = try await ScreenFixture([])
+        defer { f.close() }
+        let app = f.controller()
+        let companion = app.companion
+        defer { companion.dismiss() }
+        companion.opacity = 0
+        companion.animateIdle = false
+        companion.followsPointer = false
+        companion.restore()
+        let panel = try XCTUnwrap(NSApp.windows.compactMap { $0 as? CompanionPanel }.first(where: \.isVisible))
+        let host = try XCTUnwrap(panel.contentView)
+        let event = try XCTUnwrap(NSEvent.mouseEvent(with: .rightMouseDown, location: .zero, modifierFlags: [],
+                                                    timestamp: 0, windowNumber: panel.windowNumber, context: nil,
+                                                    eventNumber: 1, clickCount: 1, pressure: 1))
+        func actions(_ menu: NSMenu?) throws -> NSMenu {
+            menu?.update()
+            let item = try XCTUnwrap(menu?.item(withTitle: "Действия"))
+            XCTAssertTrue(item.isEnabled)
+            let actions = try XCTUnwrap(item.submenu)
+            actions.update()
+            return actions
+        }
+        let initial = try actions(host.menu(for: event))
+        XCTAssertEqual(initial.item(withTitle: "Без повтора")?.state, .on)
+        XCTAssertNil(initial.item(withTitle: "Реакции Нойкоса"))
+        XCTAssertTrue(try XCTUnwrap(initial.item(withTitle: "Танец")).isEnabled)
+        XCTAssertNotNil(initial.item(withTitle: "В покое"))
+        try select("Танец", in: initial)
+        let dance = try XCTUnwrap(companion.repeatingAction)
+        XCTAssertTrue(dance.loops)
+        XCTAssertEqual(dance.phase, .dance)
+        companion.react()
+        companion.update(.speaking, level: 0.6)
+        XCTAssertEqual(companion.repeatingAction?.start, dance.start)
+        XCTAssertEqual(companion.phase, .speaking)
+        XCTAssertEqual(DesktopCompanion(defaults: f.data.defaults).repeatingAction?.phase, .dance)
+        let dancing = try actions(host.menu(for: event))
+        XCTAssertEqual(dancing.item(withTitle: "Танец")?.state, .on)
+        try select("Радость", in: dancing)
+        XCTAssertEqual(companion.repeatingAction?.phase, .happy)
+        companion.clickThrough = true
+        let status = try actions(app.statusMenu())
+        XCTAssertNil(status.item(withTitle: "Реакции Нойкоса"))
+        XCTAssertEqual(status.item(withTitle: "Танец")?.state, .off)
+        XCTAssertEqual(status.item(withTitle: "Радость")?.state, .on)
+        try select("Остановить повтор", in: status)
+        XCTAssertNil(companion.repeatingAction)
+        XCTAssertNil(DesktopCompanion(defaults: f.data.defaults).repeatingAction)
+        XCTAssertEqual(companion.visualPhase, .speaking)
+        companion.select(DesktopCompanion.arch)
+        try select("Танец", in: initial)
+        XCTAssertNil(companion.repeatingAction, "An old menu belongs to the previous model.")
+        let archActions = try actions(app.statusMenu())
+        XCTAssertNil(archActions.item(withTitle: "Реакции Нойкоса"))
+        XCTAssertNil(archActions.item(withTitle: "Танец"))
+        try select("Приветствие", in: archActions)
+        XCTAssertEqual(companion.repeatingAction?.item.name, "Приветствие")
+        try select("Приветствие", in: actions(app.statusMenu()))
+        XCTAssertNil(companion.repeatingAction)
+        XCTAssertTrue(f.mic.events.isEmpty && f.capture.preparedScopes.isEmpty)
+    }
+
     func testMenuSettingsAndRestoredPreferencesShareOneSwitch() async throws {
         let f = try await ScreenFixture([])
         defer { f.close() }

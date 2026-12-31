@@ -178,11 +178,10 @@ struct CompanionMotionBrowser: View {
             case .live(let character):
                 LiveCharacterView(character: character, phase: phase, level: level, frameRate: rate,
                                   followsPointer: false, animateIdle: idle && playback?.isReaction == true,
-                                  physicsStrength: companion.physicsStrength(for: modelID), preview: playback)
+                                  physicsStrength: companion.physicsStrength(for: modelID), playback: playback)
             case .sprite(let sprite):
                 CompanionSpriteView(sprite: sprite, phase: phase, level: level, dragging: false,
-                                    frameInterval: rate.interval, animateIdle: idle, previewTrack: playback?.track,
-                                    previewing: playback != nil)
+                                    frameInterval: rate.interval, animateIdle: idle, playback: playback)
                     .id(playback?.start)
             }
         }

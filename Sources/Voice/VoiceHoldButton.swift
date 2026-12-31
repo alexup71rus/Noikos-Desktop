@@ -117,7 +117,7 @@ struct VoiceHoldButton: NSViewRepresentable {
         view.isBordered = false
         view.bezelStyle = .regularSquare
         view.title = ""
-        view.focusRingType = .exterior
+        view.focusRingType = .none
         view.setAccessibilityIdentifier("StartDialogue")
         view.setAccessibilityLabel("Записать голосовое сообщение")
         view.setAccessibilityHelp("Удерживайте для записи. Потяните вверх для Live. Для выбора действия откройте меню.")

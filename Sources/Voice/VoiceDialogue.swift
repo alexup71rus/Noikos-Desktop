@@ -36,7 +36,16 @@ final class VoiceDialogue: ObservableObject {
     private let preferences: DialoguePreferences
     private let tinyASR: any DialogueInput
     private let system: any DialogueInput
-    private var input: any DialogueInput { recognizer == .system ? system : tinyASR }
+    private let gigaAM: any DialogueInput
+    private let gigaAMAvailable: () -> Bool
+    private var refreshingRecognizer = false
+    private var input: any DialogueInput {
+        switch recognizer {
+        case .tinyASR: return tinyASR
+        case .system: return system
+        case .gigaAM: return gigaAM
+        }
+    }
     private let output: any DialogueOutput
     private let ducking: VoiceDucking?
     private var duckLease: VoiceDucking.Lease?
@@ -112,12 +121,8 @@ final class VoiceDialogue: ObservableObject {
             preferences.liveVoice = liveVoice
         }
     }
-    @Published var liveLanguage: String {
-        didSet {
-            if oldValue != liveLanguage { stopPreview(); previewError = nil }
-            preferences.liveLanguage = liveLanguage
-        }
-    }
+    @Published private(set) var liveLanguage: String
+    @Published private(set) var recognitionLanguage: String
     @Published var liveProviderID: UUID? {
         didSet {
             if oldValue != liveProviderID && usesGPTLive { end(); previewError = nil }
@@ -136,7 +141,7 @@ final class VoiceDialogue: ObservableObject {
     @Published var recognizer: VoiceRecognizer {
         willSet { if newValue != recognizer { end() } }
         didSet {
-            preferences.recognizer = recognizer
+            if !refreshingRecognizer { preferences.recognizer = recognizer }
             updateInput()
         }
     }
@@ -157,7 +162,9 @@ final class VoiceDialogue: ObservableObject {
     var active: Bool { stage != .off }
 
     init(input: any DialogueInput, output: any DialogueOutput, defaults: UserDefaults = .standard,
-         systemInput: (any DialogueInput)? = nil, live: (any LiveConversation)? = nil,
+         systemInput: (any DialogueInput)? = nil, gigaAMInput: (any DialogueInput)? = nil,
+         gigaAMAvailable: @escaping () -> Bool = { GigaAMFiles().installed },
+         live: (any LiveConversation)? = nil,
          livePreview: (any GPTLivePreviewing)? = nil, timing: FeedbackTiming = FeedbackTiming(),
          screenEnvironment: ScreenViewing.Environment = .init(), ducking: VoiceDucking? = nil) {
         self.ducking = ducking
@@ -180,19 +187,57 @@ final class VoiceDialogue: ObservableObject {
         liveProviderID = preferences.liveProviderID
         self.tinyASR = input
         self.system = systemInput ?? SystemSpeechInput()
+        self.gigaAM = gigaAMInput ?? GigaAMFiles().makeInput()
+        self.gigaAMAvailable = gigaAMAvailable
         self.output = output
         microphoneUID = preferences.microphoneUID
         enabled = preferences.enabled
         recognizer = preferences.recognizer
         let savedChoice = preferences.choice
         choice = savedChoice
-        liveLanguage = preferences.liveLanguage ?? savedChoice.language
+        liveLanguage = preferences.liveLanguage ?? DialoguePreferences.languageCode(savedChoice.language) ?? VoiceDefaults.shared.primary.code
+        recognitionLanguage = preferences.recognitionLanguage
+        // Capture the legacy input language before the first independent change to the TTS language.
+        preferences.recognitionLanguage = recognitionLanguage
+        refreshRecognizerAvailability()
         updateInput()
+    }
+
+    func setLiveLanguage(_ value: String) {
+        guard let language = DialoguePreferences.languageCode(value), language != liveLanguage else { return }
+        stopPreview()
+        previewError = nil
+        liveLanguage = language
+        preferences.liveLanguage = language
+    }
+
+    func setRecognitionLanguage(_ value: String) {
+        guard let language = DialoguePreferences.languageCode(value, allowsAutomatic: true),
+              language != recognitionLanguage else { return }
+        end()
+        recognitionLanguage = language
+        preferences.recognitionLanguage = language
+        if !preferences.recognizer.supports(language: language) { recognizer = .builtIn(for: language) }
+        refreshRecognizerAvailability()
+    }
+
+    func refreshRecognizerAvailability() {
+        guard !active else { return }
+        let saved = preferences.recognizer
+        let available = saved.supports(language: recognitionLanguage) && (saved != .gigaAM || gigaAMAvailable())
+        let selected = available ? saved : VoiceRecognizer.builtIn(for: recognitionLanguage)
+        guard recognizer != selected else { return }
+        // A portable root may be temporarily missing the files. Keep the saved preference
+        // so returning to the root containing GigaAM restores the explicit selection.
+        refreshingRecognizer = true
+        recognizer = selected
+        refreshingRecognizer = false
     }
 
     private func updateInput() {
         tinyASR.microphoneUID = enabled && !usesGPTLive && recognizer == .tinyASR ? microphoneUID : ""
         system.microphoneUID = microphoneUID
+        gigaAM.microphoneUID = enabled && !usesGPTLive && recognizer == .gigaAM ? microphoneUID : ""
     }
 
     func begin(in workspace: DesktopWorkspace, activation: Activation = .live) {
@@ -202,7 +247,10 @@ final class VoiceDialogue: ObservableObject {
             return
         }
         end()
-        if !usesGPTLive { workspace.historyMaintenance.voiceBegan() }
+        if !usesGPTLive {
+            refreshRecognizerAvailability()
+            workspace.historyMaintenance.voiceBegan()
+        }
         self.activation = activation
         self.workspace = workspace
         let chat = workspace.chat
@@ -323,11 +371,11 @@ final class VoiceDialogue: ObservableObject {
         output.prepare(choice)
         stage = .starting
         let id = cycle
-        operation = Task { [weak self, input, choice] in
+        operation = Task { [weak self, input, recognitionLanguage] in
             do {
                 try Task.checkCancellation()
                 let detectingPause = self?.automatic == true
-                try await input.start(language: choice.language, automatic: detectingPause) { [weak self] event in
+                try await input.start(language: recognitionLanguage, automatic: detectingPause) { [weak self] event in
                     guard let self, self.cycle == id else { return }
                     self.receive(event)
                 }

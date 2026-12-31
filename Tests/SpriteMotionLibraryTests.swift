@@ -28,6 +28,9 @@ final class SpriteMotionLibraryTests: XCTestCase {
         let library = sprite.motionLibrary
         XCTAssertEqual(library.map(\.id), ["rest", "drag", "manual", "move", "pose", "voice", "work"])
         XCTAssertEqual(library.map(\.name), library.map(\.id))
+        let model = CompanionModel.sprite(sprite)
+        XCTAssertEqual(model.actionSections.flatMap(\.rows).map(\.name), library.map(\.name))
+        XCTAssertTrue(model.animationSections.contains { $0.kind == .reactions })
         let entries = Dictionary(uniqueKeysWithValues: library.map { ($0.id, $0) })
         XCTAssertEqual(entries["rest"]?.phases, [.idle])
         XCTAssertEqual(entries["voice"]?.phases, [.speaking])
@@ -60,6 +63,7 @@ final class SpriteMotionLibraryTests: XCTestCase {
         let library = sprite.motionLibrary
         XCTAssertEqual(library.map(\.id), ["idle", "running-right", "running-left", "waving", "jumping", "failed",
                                          "waiting", "running", "review"])
+        XCTAssertEqual(library.map(\.name), library.map(\.id))
         let entries = Dictionary(uniqueKeysWithValues: library.map { ($0.id, $0) })
         XCTAssertEqual(entries["idle"]?.phases, [.idle])
         XCTAssertEqual(entries["failed"]?.phases, [])
@@ -69,14 +73,27 @@ final class SpriteMotionLibraryTests: XCTestCase {
 
         let first = try XCTUnwrap(sprite.previewFrame(track: "failed", elapsed: 0))
         let second = try XCTUnwrap(sprite.previewFrame(track: "failed", elapsed: 0.56))
+        let last = try XCTUnwrap(sprite.previewFrame(track: "failed", elapsed: 5))
         XCTAssertFalse(first === second)
-        let preview = SpriteMotion()
-        let layers = preview.advance(sprite: sprite, time: 23, phase: .idle, level: 0,
-                                     dragging: false, animateIdle: false, reduceMotion: true, previewTrack: "failed")
-        XCTAssertTrue(layers.first?.image === first)
-        let advanced = preview.advance(sprite: sprite, time: 23.57, phase: .idle, level: 0,
-                                       dragging: false, animateIdle: false, reduceMotion: true, previewTrack: "failed")
-        XCTAssertTrue(advanced.first?.image === second)
+        XCTAssertFalse(first === last)
+        let track = try XCTUnwrap(entries["failed"])
+        let item = CompanionAnimation.track(track)
+        let preview = try item.play(on: .sprite(sprite))
+        let loop = try item.play(on: .sprite(sprite), loops: true)
+        let motion = SpriteMotion()
+
+        func frame(at time: TimeInterval, playback: CompanionPlayback?) -> CGImage? {
+            motion.advance(sprite: sprite, time: time, phase: .idle, level: 0,
+                           dragging: false, animateIdle: false, reduceMotion: true, playback: playback).first?.image
+        }
+
+        XCTAssertTrue(frame(at: 0, playback: preview) === first)
+        XCTAssertTrue(frame(at: 0.57, playback: preview) === second)
+        XCTAssertTrue(frame(at: 5, playback: preview) === last)
+        XCTAssertTrue(frame(at: 10, playback: loop) === first)
+        XCTAssertTrue(frame(at: 10 + track.duration + 0.05, playback: loop) === first)
+        XCTAssertTrue(frame(at: 10 + 2 * track.duration + 0.57, playback: loop) === second)
+        XCTAssertTrue(frame(at: 21, playback: nil) === sprite.previewFrame(track: "idle", elapsed: 0))
     }
 
     private func temporaryDirectory() throws -> URL {

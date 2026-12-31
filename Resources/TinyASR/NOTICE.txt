@@ -7,4 +7,9 @@ Silero voice activity detection model
 License: MIT (Silero-VAD-MIT.txt)
 Source: https://github.com/snakers4/silero-vad
 
-Both model files are unmodified copies from the Taiga radio prototype.
+The ASR and Silero model files are unmodified copies from the Taiga radio prototype.
+
+TinyLID spoken language identification model
+License: Apache License 2.0 (TinyLID-Apache-2.0.txt)
+Source: https://huggingface.co/TelegramMessenger/TinyASR/resolve/0b8ad96c026b90e3d47e20fa2b3d7b0c87a68239/models/tinylid.bin.gz
+SHA-256: 40237963d6012b31ac8a62a3efe887f0a1a1a07ed6dd99bf0b3e48b739029876

@@ -53,6 +53,45 @@ if [[ ! -f Vendor/CoreKiwix.xcframework/macos-arm64_x86_64/merged.a ]]; then
 fi
 
 ./Scripts/tinyasr-build.sh
+
+# Build the small native GigaAM adapter. The speech model is fetched only by the app on request.
+sherpa_version=1.13.3
+case "$(uname -m)" in
+    arm64) sherpa_arch=arm64; sherpa_hash=49105e206cf229f1c4cb4707275bc904874c899a1304c506707ba56b40580123 ;;
+    x86_64) sherpa_arch=x64; sherpa_hash=887803fc313c49601916172e981d824074b157f426c9af2106deabb9bd7d1af4 ;;
+    *) echo "Unsupported Mac architecture for GigaAM." >&2; exit 1 ;;
+esac
+sherpa="sherpa-onnx-v$sherpa_version-osx-$sherpa_arch-static-no-tts-lib"
+raw=https://raw.githubusercontent.com
+sherpa_source="$raw/k2-fsa/sherpa-onnx/v$sherpa_version"
+onnx_source="$raw/microsoft/onnxruntime/v1.24.4"
+gigaam_licenses=Vendor/VoiceASR/GigaAMLicenses
+mkdir -p "$stage/sherpa-onnx/c-api" "$gigaam_licenses"
+download "https://github.com/k2-fsa/sherpa-onnx/releases/download/v$sherpa_version/$sherpa.tar.bz2" \
+    "$sherpa_hash" ".build/$sherpa.tar.bz2"
+download "$sherpa_source/sherpa-onnx/c-api/c-api.h" \
+    587e1039cc4ee242169494f3c0ba5baecc22482341168d88d57db965e1e77fa9 .build/sherpa-onnx-c-api-$sherpa_version.h
+cp ".build/sherpa-onnx-c-api-$sherpa_version.h" "$stage/sherpa-onnx/c-api/c-api.h"
+tar -xjf ".build/$sherpa.tar.bz2" -C "$stage"
+xcrun clang++ -std=c++17 -O2 -mmacosx-version-min=15.0 -fvisibility=hidden -dynamiclib \
+    -Wl,-dead_strip,-install_name,@rpath/libnoikos-gigaam.dylib -Wl,-exported_symbol,'_noikos_gigaam_*' \
+    -I "$stage" Scripts/GigaAM/bridge.cpp "$stage/$sherpa/lib/"*.a \
+    -framework Foundation -framework CoreML -framework Accelerate -o "$stage/libnoikos-gigaam.dylib"
+mv "$stage/libnoikos-gigaam.dylib" Vendor/VoiceASR/
+download "$sherpa_source/LICENSE" cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30 "$gigaam_licenses/Sherpa-ONNX.txt"
+download "$onnx_source/LICENSE" 2f07c72751aed99790b8a4869cf2311df85a860b22ded05fa22803587a48922c "$gigaam_licenses/ONNX-Runtime.txt"
+download "$onnx_source/ThirdPartyNotices.txt" 0e07b95f3a8d6230037707c5c4a2b554d12c4cb67369669ac255635528ffcee2 "$gigaam_licenses/ONNX-Runtime-ThirdPartyNotices.txt"
+download "$raw/salute-developers/GigaAM/fc30525741be9c11e4d014814a2df3113730da19/LICENSE" \
+    d02ed0afc408cb4ed5eb34b233096ad8c3db8b6751cd9385276a6725dbf92925 "$gigaam_licenses/GigaAM.txt"
+download "$raw/csukuangfj/kaldi-native-fbank/v1.22.3/LICENSE" cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30 "$gigaam_licenses/KaldiNativeFbank.txt"
+download "$raw/k2-fsa/kaldi-decoder/v0.3.0/LICENSE" cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30 "$gigaam_licenses/KaldiDecoder.txt"
+download "$raw/k2-fsa/kaldifst/v1.8.0/LICENSE" a682d6efd1ee5dee08a8e405c233c2c198ea70ae0718129daa83ab58cfe31c5d "$gigaam_licenses/KaldiFst.txt"
+download "$raw/pkufool/simple-sentencepiece/v0.7/LICENSE" c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4 "$gigaam_licenses/SimpleSentencePiece.txt"
+download "$raw/csukuangfj/openfst/v1.8.5-2026-04-11/COPYING" 4300529197035fd3452350718a0b8cee984e9412c9932d7f35fcde849fc97a4b "$gigaam_licenses/OpenFst.txt"
+kiss_source="$raw/mborgerding/kissfft/febd4caeed32e33ad8b2e0bb5ea77542c40f18ec"
+download "$kiss_source/COPYING" a2840585f8411be8e6826a31ef15ae65c950bd74a2437a73b013398a934ad0c6 "$gigaam_licenses/KissFFT-COPYING.txt"
+download "$kiss_source/LICENSES/BSD-3-Clause" 4d6bcab46f27d6d0c878e8305d4bdcfe040d52bf6656b9771f04c9fb9902c0ed "$gigaam_licenses/KissFFT-BSD-3-Clause.txt"
+
 ./Scripts/voices-bootstrap.sh
 
 # Noikos Search is a sibling checkout during development. Existing standalone

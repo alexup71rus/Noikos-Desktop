@@ -65,6 +65,48 @@ extension ApplicationController {
         companion.clickThrough = sender.state != .on
     }
 
+    private struct CompanionAction {
+        let modelID: String
+        let bindingID: String?
+    }
+
+    private func companionActions(_ sections: [CompanionAnimationSection]) -> NSMenu {
+        let menu = NSMenu(title: "Действия")
+        let active = companion.repeatingAction?.item.bindingID
+        func command(_ title: String, id: String?) -> NSMenuItem {
+            let item = action(title, #selector(chooseCompanionAction(_:)), "")
+            item.state = active == id ? .on : .off
+            item.representedObject = CompanionAction(modelID: companion.selection, bindingID: id)
+            return item
+        }
+        menu.addItem(command(active == nil ? "Без повтора" : "Остановить повтор", id: nil))
+        menu.addItem(.separator())
+        for section in sections {
+            if sections.count > 1 { menu.addItem(.sectionHeader(title: section.title)) }
+            var occurrences: [String: Int] = [:]
+            for clip in section.rows {
+                let item = command(clip.name, id: clip.bindingID)
+                occurrences[clip.name, default: 0] += 1
+                if let number = occurrences[clip.name], number > 1 { item.subtitle = "Вариант \(number)" }
+                menu.addItem(item)
+            }
+        }
+        return menu
+    }
+
+    @objc private func chooseCompanionAction(_ sender: NSMenuItem) {
+        guard companion.enabled, let choice = sender.representedObject as? CompanionAction,
+              choice.modelID == companion.selection else { return }
+        do {
+            try companion.setRepeatingAction(sender.state == .on ? nil : choice.bindingID)
+        } catch {
+            let alert = NSAlert()
+            alert.messageText = "Не удалось запустить действие"
+            alert.informativeText = error.localizedDescription
+            alert.runModal()
+        }
+    }
+
     func addLiveControl(to menu: NSMenu) {
         guard dialogue.enabled else { return }
         if dialogue.active {
@@ -79,6 +121,11 @@ extension ApplicationController {
 
     private func addConversationControls(to menu: NSMenu) {
         if companion.enabled {
+            let sections = companion.actionSections
+            if !sections.isEmpty {
+                let actions = menu.addItem(withTitle: "Действия", action: nil, keyEquivalent: "")
+                actions.submenu = companionActions(sections)
+            }
             let clicks = action("Пропускать клики", #selector(setCompanionClickThrough(_:)), "")
             clicks.state = companion.clickThrough ? .on : .off
             menu.addItem(clicks)

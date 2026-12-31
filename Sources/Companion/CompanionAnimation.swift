@@ -13,35 +13,53 @@ enum CompanionModel {
         }
     }
 
+    // Event bindings can use built-in reactions on any model. Only the cat offers them as manual actions.
+    @MainActor var actionSections: [CompanionAnimationSection] {
+        if case .cloud = self { return animationSections }
+        return animationSections.compactMap { section in
+            guard section.kind != .reactions else { return nil }
+            let rows = section.rows.filter { $0.problem == nil }
+            return rows.isEmpty ? nil : CompanionAnimationSection(kind: section.kind, rows: rows)
+        }
+    }
+
     @MainActor var animationSections: [CompanionAnimationSection] {
         var sections = [CompanionAnimationSection]()
-        func append(_ title: String, _ rows: [CompanionAnimation]) {
-            if !rows.isEmpty { sections.append(.init(title: title, rows: rows)) }
+        func append(_ kind: CompanionAnimationSection.Kind, _ rows: [CompanionAnimation]) {
+            if !rows.isEmpty { sections.append(.init(kind: kind, rows: rows)) }
         }
         let phases: [CompanionPhase] = [.idle, .listening, .thinking, .speaking, .happy, .dance, .sad, .attention, .ready]
         switch self {
         case .cloud:
-            append("Реакции Noikos", phases.map(CompanionAnimation.reaction))
+            append(.reactions, phases.map(CompanionAnimation.reaction))
         case .live(let character):
             let library = character.motionLibrary
             let automatic = phases.flatMap { phase in library.filter { $0.phase == phase } }
-            append("Движения модели", automatic.map(CompanionAnimation.motion))
-            append("Другие движения", library.filter { $0.phase == nil }.map(CompanionAnimation.motion))
-            append("Выражения и эффекты", character.expressionLibrary.map(CompanionAnimation.expression))
+            append(.motions, automatic.map(CompanionAnimation.motion))
+            append(.otherMotions, library.filter { $0.phase == nil }.map(CompanionAnimation.motion))
+            append(.expressions, character.expressionLibrary.map(CompanionAnimation.expression))
             let reactions = phases.filter { character.canAnimate($0) }
-            append("Реакции Noikos", reactions.map(CompanionAnimation.reaction))
+            append(.reactions, reactions.map(CompanionAnimation.reaction))
         case .sprite(let sprite):
             let tracks = sprite.motionLibrary
-            append("Движения модели", tracks.map(CompanionAnimation.track))
-            append("Реакции Noikos", [.reaction(.speaking)])
+            append(.motions, tracks.map(CompanionAnimation.track))
+            append(.reactions, [.reaction(.speaking)])
         }
         return sections
     }
 }
 
 struct CompanionAnimationSection {
-    let title: String
+    enum Kind: String {
+        case motions = "Движения модели"
+        case otherMotions = "Другие движения"
+        case expressions = "Выражения и эффекты"
+        case reactions = "Реакции Нойкоса"
+    }
+
+    let kind: Kind
     let rows: [CompanionAnimation]
+    var title: String { kind.rawValue }
 }
 
 enum CompanionAnimation: Identifiable {
@@ -50,12 +68,14 @@ enum CompanionAnimation: Identifiable {
     case track(SpriteMotionEntry)
     case reaction(CompanionPhase)
 
+    static let reactionPrefix = "reaction-"
+
     var id: String {
         switch self {
         case .motion(let entry): "motion-\(entry.id)"
         case .expression(let entry): "expression-\(entry.id)"
         case .track(let entry): "track-\(entry.id)"
-        case .reaction(let phase): "reaction-\(phase)"
+        case .reaction(let phase): "\(Self.reactionPrefix)\(phase)"
         }
     }
 
@@ -95,18 +115,18 @@ enum CompanionAnimation: Identifiable {
         }
     }
 
-    @MainActor func play(on model: CompanionModel) throws -> CompanionPlayback {
+    @MainActor func play(on model: CompanionModel, loops: Bool = false) throws -> CompanionPlayback {
         switch (self, model) {
         case (.motion(let entry), .live(let character)):
             let clip = try character.loadMotion(entry)
-            return CompanionPlayback(item: self, duration: clip.duration, content: .motion(clip))
+            return CompanionPlayback(item: self, duration: clip.duration, content: .motion(clip), loops: loops)
         case (.expression(let entry), .live(let character)):
             let clip = try character.loadExpression(entry)
-            return CompanionPlayback(item: self, duration: 3, content: .expression(clip))
+            return CompanionPlayback(item: self, duration: 3, content: .expression(clip), loops: loops)
         case (.track(let track), .sprite):
-            return CompanionPlayback(item: self, duration: track.duration, content: .track(track.id))
+            return CompanionPlayback(item: self, duration: track.duration, content: .track(track.id), loops: loops)
         case (.reaction(let phase), _):
-            return CompanionPlayback(item: self, duration: phase == .idle ? 4 : 3, content: .reaction(phase))
+            return CompanionPlayback(item: self, duration: phase == .idle ? 4 : 3, content: .reaction(phase), loops: loops)
         default: throw LiveCharacterError("Выберите анимацию этой модели.")
         }
     }
@@ -123,6 +143,7 @@ struct CompanionPlayback {
     let item: CompanionAnimation
     let duration: TimeInterval
     let content: Content
+    let loops: Bool
     let start = ProcessInfo.processInfo.systemUptime
     var elapsed: TimeInterval { max(0, ProcessInfo.processInfo.systemUptime - start) }
 

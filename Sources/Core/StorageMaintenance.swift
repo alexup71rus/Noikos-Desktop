@@ -24,7 +24,7 @@ enum StorageMaintenance {
     static let defaultAttachmentRetentionDays = 30
 
     private static let tempPrefixes = [
-        "Noikos-Kiwix-", "noikos-search-export-", "noikos-voice-", "noikos-silero-", "supergem-voice-", "supergem-silero-", "live2d-"
+        "Noikos-Kiwix-", "noikos-search-export-", "noikos-voice-", "noikos-silero-", "noikos-gigaam-", "supergem-voice-", "supergem-silero-", "live2d-"
     ]
 
     // TemporaryDirectory is shared with other apps on macOS. Match both
@@ -39,7 +39,7 @@ enum StorageMaintenance {
             return prefix != "live2d-" && UUID(uuidString: String(suffix)) != nil
         }
         let ext = prefix == "live2d-" ? ".zip" : ".wav"
-        return values.isRegularFile == true && prefix != "noikos-search-export-" && prefix != "Noikos-Kiwix-" &&
+        return values.isRegularFile == true && prefix != "noikos-search-export-" && prefix != "Noikos-Kiwix-" && prefix != "noikos-gigaam-" &&
             suffix.hasSuffix(ext) && UUID(uuidString: String(suffix.dropLast(ext.count))) != nil
     }
 
@@ -91,6 +91,7 @@ enum StorageMaintenance {
             .init(id: "kiwix", title: "База знаний Kiwix", bytes: kiwix),
             .init(id: "search", title: "Noikos Search", bytes: directorySize(dataRoot.appending(path: "Search"))),
             .init(id: "voices", title: "Голоса и Silero", bytes: voices),
+            .init(id: "recognition", title: "Распознавание речи", bytes: directorySize(DesktopPaths.recognitionRoot(in: dataRoot))),
             .init(id: "conversations", title: "Чаты и вложения", bytes: conversations),
             .init(id: "live2d", title: "Персонажи", bytes: live2d),
             .init(id: "skills", title: "Навыки и документы", bytes: skillsAndLibrary)
@@ -329,8 +330,10 @@ enum PortableSettings {
         "dialogue.fastReplies",
         "dialogue.duckBackground",
         "dialogue.recognizer",
+        "dialogue.recognitionLanguage",
         "companion.enabled",
         "companion.selection",
+        "companion.repeatingActions",
         "companion.fps",
         "companion.followsPointer",
         "companion.animateIdle",
@@ -356,6 +359,7 @@ enum PortableSettings {
         case double(Double)
         case string(String)
         case stringArray([String])
+        case stringMap([String: String])
         case data(Data)
     }
 
@@ -392,6 +396,8 @@ enum PortableSettings {
                 values[key] = .string(text)
             } else if let list = raw as? [String] {
                 values[key] = .stringArray(list)
+            } else if let map = raw as? [String: String] {
+                values[key] = .stringMap(map)
             } else if let number = raw as? NSNumber {
                 if CFGetTypeID(number) == CFBooleanGetTypeID() {
                     values[key] = .bool(number.boolValue)
@@ -445,6 +451,7 @@ enum PortableSettings {
             case .double(let v): defaults.set(v, forKey: key)
             case .string(let v): defaults.set(v, forKey: key)
             case .stringArray(let v): defaults.set(v, forKey: key)
+            case .stringMap(let v): defaults.set(v, forKey: key)
             case .data(let v): defaults.set(v, forKey: key)
             }
             restored += 1

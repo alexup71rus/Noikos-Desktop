@@ -2,8 +2,18 @@ import Foundation
 
 /// A full turn of 16 kHz mono PCM. Runs on the same serial queue as the native engine.
 final class TinyASRUtterance: TinyASRDecoding {
+    private static let languageProbeInterval = 8_000
+    private static let enoughSpeechForLanguageDetection = 32_000
+    private static let shortTurnPause = 12_800
+    private static let maximumLanguageBuffer = 112_000
+    private static let silenceOverlap = 16_000
+
     private let runtime: TinyASRRuntime
     private var automatic: Bool
+    private var waitingForLanguage: Bool
+    private var lastLanguageProbe = 0
+    private var lastSpeechChange = 0
+    private var speechSampleCount = 0
     private var transcript = TinyASRTranscript()
     private var samples = [Float]()
     private var lastPartial = ""
@@ -15,7 +25,13 @@ final class TinyASRUtterance: TinyASRDecoding {
     init(runtime: TinyASRRuntime, language: String, automatic: Bool) throws {
         self.runtime = runtime
         self.automatic = automatic
-        try runtime.start(language: language)
+        waitingForLanguage = language == "auto"
+        if waitingForLanguage {
+            runtime.cancel()
+            try runtime.prepareLanguageDetection()
+        } else {
+            try runtime.start(language: language)
+        }
     }
 
     func enableAutomatic() { automatic = true }
@@ -26,6 +42,9 @@ final class TinyASRUtterance: TinyASRDecoding {
         let peak = Double(incoming.lazy.map { abs($0) }.max() ?? 0)
         var events: [TinyASREvent] = [.level(min(1, peak * 3.5))]
         samples.append(contentsOf: incoming)
+        if waitingForLanguage, try !selectLanguageWhenReady() { return events }
+
+        // The recognizer starts with the original PCM, including audio collected by language detection.
         let chunk = TinyASRRuntime.chunkSize
         let ready = samples.count / chunk * chunk
         for start in stride(from: 0, to: ready, by: chunk) {
@@ -49,12 +68,47 @@ final class TinyASRUtterance: TinyASRDecoding {
     }
 
     func finish() throws -> String {
+        // Push-to-talk can end before we have enough speech for the normal streaming probe.
+        if waitingForLanguage, try !selectDetectedLanguage() {
+            samples.removeAll()
+            return ""
+        }
         if !samples.isEmpty {
             transcript.apply(try runtime.push(samples[...]))
             samples.removeAll()
         }
         transcript.apply(try runtime.finish())
         return transcript.text
+    }
+
+    private func selectLanguageWhenReady() throws -> Bool {
+        let full = samples.count >= Self.maximumLanguageBuffer
+        guard full || samples.count - lastLanguageProbe >= Self.languageProbeInterval else { return false }
+        lastLanguageProbe = samples.count
+        let speech = try runtime.speechSampleCount(in: samples)
+        if speech != speechSampleCount {
+            speechSampleCount = speech
+            lastSpeechChange = samples.count
+        }
+        if speech > 0 {
+            let shortTurnEnded = automatic && samples.count - lastSpeechChange >= Self.shortTurnPause
+            if full || shortTurnEnded || speech >= Self.enoughSpeechForLanguageDetection {
+                return try selectDetectedLanguage()
+            }
+        } else if full {
+            // Silero has found no speech yet. Keep some audio in case a word crosses this boundary.
+            samples.removeFirst(samples.count - Self.silenceOverlap)
+            lastLanguageProbe = samples.count
+            lastSpeechChange = 0
+        }
+        return false
+    }
+
+    private func selectDetectedLanguage() throws -> Bool {
+        guard let language = try runtime.detectLanguage(in: samples) else { return false }
+        try runtime.start(language: language)
+        waitingForLanguage = false
+        return true
     }
 
     private func isEndOfTurn(audio: ArraySlice<Float>, updates: [TinyASRUpdate]) -> Bool {

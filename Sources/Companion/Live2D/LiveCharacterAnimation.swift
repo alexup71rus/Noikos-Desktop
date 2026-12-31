@@ -24,10 +24,10 @@ struct LiveCharacterAnimation {
     private var mouth: Float = 0
     private var lipSyncWeight: Float = 0
     private var physicsWasActive = false
-    private var lastPreview: [String: Float]?
-    private var previewOrigin: [String: Float]?
-    private var previewStart: TimeInterval?
-    private var transition = 0.0
+    private var lastPlaybackPose: [String: Float]?
+    private var playbackOrigin: [String: Float]?
+    private var playbackStart: TimeInterval?
+    private var playbackTime = 0.0
 
     init(character: LiveCharacter) {
         self.character = character
@@ -36,7 +36,7 @@ struct LiveCharacterAnimation {
 
     mutating func parameters(delta: Double, phase: CompanionPhase, level: Double,
                              cursor: SIMD2<Float>?, reduceMotion: Bool, animateIdle: Bool = true,
-                             physicsStrength: Float = 1, preview: CompanionPlayback? = nil,
+                             physicsStrength: Float = 1, playback: CompanionPlayback? = nil,
                              eventRevision: UInt64 = 0, event: CompanionEvent? = nil,
                              speechActive: Bool = false) -> [String: Float] {
         let event = event ?? CompanionEvent(phase)
@@ -53,7 +53,8 @@ struct LiveCharacterAnimation {
         attention += ((phase == .attention ? 1 : 0) - attention) * response
         let gazeBlend = Float(1 - exp(-step * 8))
         // A nil target leaves the idle clip in charge. A zero vector deliberately looks straight ahead.
-        let direction = reduceMotion || preview != nil ? nil : cursor
+        let looping = playback?.loops == true
+        let direction = reduceMotion || (playback != nil && !looping) ? nil : cursor
         gaze += ((direction ?? .zero) - gaze) * gazeBlend
         gazeWeight += ((direction == nil ? 0 : 1) - gazeWeight) * gazeBlend
         sadness += ((phase == .sad ? 1 : 0) - sadness) * response
@@ -74,7 +75,7 @@ struct LiveCharacterAnimation {
         if reduceMotion {
             idleMotion.clear()
         } else if ambient > 0 {
-            let choices = event == .idle || character.idleMotionIsAmbient ? character.motionChoices(for: .idle) : nil
+            let choices = !looping && (event == .idle || character.idleMotionIsAmbient) ? character.motionChoices(for: .idle) : nil
             let single = choices?.clips.count == 1
             idleMotion.apply(choices, event: .idle, step: step, cycle: single ? nil : { $0.duration }, to: &pose) {
                 clip, elapsed, pose in
@@ -83,7 +84,7 @@ struct LiveCharacterAnimation {
         }
         // Idle expressions share the resting pose with idle motion. Their
         // fade must stay underneath the gaze even when a gesture takes over.
-        let resting = animateIdle && event == .idle ? character.expressionChoices(for: .idle) : nil
+        let resting = !looping && animateIdle && event == .idle ? character.expressionChoices(for: .idle) : nil
         idleExpression.apply(resting, event: .idle, step: step, to: &pose) { clip, _, target in
             clip.apply(to: &target)
         }
@@ -177,6 +178,10 @@ struct LiveCharacterAnimation {
                 Self.applyMotion(clip, elapsed: elapsed, oneShot: true, to: &target)
             }
         }
+        // A desktop action owns its authored curves, but speech can still move the mouth.
+        if playback != nil || lastPlaybackPose != nil {
+            applyPlayback(playback, delta: step, to: &pose)
+        }
         let lids = (1 - 0.22 * thinking - 0.30 * happy - 0.14 * sadness) * (1 - ambient * (1 - Self.blink(at: time)))
         for id in character.blinkIDs {
             guard let range = rig.ranges[id], let open = pose[id] else { continue }
@@ -190,9 +195,6 @@ struct LiveCharacterAnimation {
                 let opening = (range.upperBound - neutral + clipOpening * (1 - mouth)) * mouth
                 pose[id] = authored + (neutral + opening - authored) * lipSyncWeight
             }
-        }
-        if preview != nil || lastPreview != nil {
-            applyPreview(preview, delta: step, to: &pose)
         }
         if let physics {
             let active = !reduceMotion && physicsStrength.isFinite && physicsStrength > 0
@@ -235,39 +237,40 @@ struct LiveCharacterAnimation {
         clip.apply(at: elapsed, weight: weight, looping: looping, to: &target)
     }
 
-    // A selected clip plays once, independently of the automatic motion cycle.
     // Keep the last visible pose when a second selection interrupts the first.
-    private mutating func applyPreview(_ preview: CompanionPlayback?, delta: Double, to pose: inout [String: Float]) {
-        if previewStart != preview?.start {
-            previewStart = preview?.start
-            previewOrigin = lastPreview ?? character.rig.defaults
-            transition = 0
+    // Gallery previews play once. A desktop loop ignores the file's one-shot flag.
+    private mutating func applyPlayback(_ playback: CompanionPlayback?, delta: Double, to pose: inout [String: Float]) {
+        if playbackStart != playback?.start {
+            playbackStart = playback?.start
+            playbackOrigin = lastPlaybackPose ?? character.rig.defaults
+            playbackTime = 0
         }
-        switch preview?.content {
+        playbackTime += delta
+        let looping = playback?.loops == true
+        switch playback?.content {
         case .motion(let clip):
-            pose = character.rig.defaults
-            clip.apply(at: preview?.elapsed ?? 0, weight: 1, to: &pose)
+            if !looping { pose = character.rig.defaults }
+            clip.apply(at: looping ? playbackTime : playback?.elapsed ?? 0, weight: 1, looping: looping, to: &pose)
         case .expression(let clip):
-            pose = character.rig.defaults
+            if !looping { pose = character.rig.defaults }
             clip.apply(to: &pose)
         default: break
         }
-        if let origin = previewOrigin {
-            transition += delta
+        if let origin = playbackOrigin {
             let fade: TimeInterval
-            if case .motion(let clip) = preview?.content {
+            if case .motion(let clip) = playback?.content {
                 fade = clip.fadeIn ?? min(0.16, clip.duration / 3)
             } else {
                 fade = 0.16
             }
-            let weight = fade == 0 ? 1 : poseEase(transition / fade)
+            let weight = fade == 0 ? 1 : poseEase(playbackTime / fade)
             for (id, value) in origin {
                 guard let target = pose[id] else { continue }
                 pose[id] = value + (target - value) * weight
             }
-            if weight >= 1 { previewOrigin = nil }
+            if weight >= 1 { playbackOrigin = nil }
         }
-        lastPreview = preview != nil || previewOrigin != nil ? pose : nil
+        lastPlaybackPose = playback != nil || playbackOrigin != nil ? pose : nil
     }
 
     private static let blinkTimes = [2.4, 5.2, 8.7, 9.0, 13.4, 17.1, 21.3, 25.9]

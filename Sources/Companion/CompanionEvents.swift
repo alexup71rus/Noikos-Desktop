@@ -90,7 +90,7 @@ extension CompanionAnimation {
 }
 
 /// Only overrides are stored. A new motion in an updated model inherits its
-/// metadata. An explicitly empty set keeps the clip available for previews only.
+/// metadata. An explicitly empty set keeps the clip available for manual playback only.
 struct CompanionBindings: Equatable {
     typealias Map = [String: Set<CompanionEvent>]
     private(set) var changes: Map = [:]

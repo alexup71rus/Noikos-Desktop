@@ -39,7 +39,7 @@ final class Live2DTests: XCTestCase {
         func advance(_ playback: CompanionPlayback?) {
             for _ in 0..<12 {
                 let pose = animator.parameters(delta: 1.0 / 60, phase: .idle, level: 0, cursor: .zero,
-                                               reduceMotion: false, animateIdle: false, physicsStrength: 0, preview: playback)
+                                               reduceMotion: false, animateIdle: false, physicsStrength: 0, playback: playback)
                 // Never combine the two hands during a transition.
                 XCTAssertTrue(pose["MouseToggle"] == 0 || pose["MouseToggle"] == 1)
                 character.rig.update(pose)

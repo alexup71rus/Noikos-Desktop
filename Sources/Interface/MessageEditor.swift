@@ -117,11 +117,13 @@ struct MessageEditor: NSViewRepresentable {
         let frame = NSRect(x: 0, y: 0, width: 280, height: 23)
         let view = NSScrollView(frame: frame)
         view.borderType = .noBorder
+        view.focusRingType = .none
         view.drawsBackground = false
         view.hasVerticalScroller = true
         view.autohidesScrollers = true
         view.scrollerStyle = .overlay
         let editor = Editor(frame: frame)
+        editor.focusRingType = .none
         editor.minSize = .init(width: 0, height: 23)
         editor.maxSize = .init(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude)
         editor.isVerticallyResizable = true

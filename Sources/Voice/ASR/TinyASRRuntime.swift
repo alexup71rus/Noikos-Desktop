@@ -66,6 +66,10 @@ private final class TinyASRLibrary {
     typealias NewSession = @convention(c) (OpaquePointer, UnsafePointer<CChar>, Clock, UInt32, Int32, UnsafeMutablePointer<CChar>?, Int) -> OpaquePointer?
     typealias Push = @convention(c) (OpaquePointer, UnsafePointer<Float>?, Int) -> UnsafePointer<CChar>?
     typealias Finish = @convention(c) (OpaquePointer) -> UnsafePointer<CChar>?
+    typealias LoadLanguageModel = @convention(c) (UnsafePointer<UInt8>?, Int) -> OpaquePointer?
+    typealias SetLanguageVAD = @convention(c) (OpaquePointer, UnsafePointer<UInt8>?, Int) -> Int32
+    typealias Speech = @convention(c) (OpaquePointer, UnsafePointer<Float>?, Int, UnsafeMutablePointer<Float>?) -> Int64
+    typealias DetectLanguage = @convention(c) (OpaquePointer, UnsafePointer<Float>?, Int, UnsafePointer<CChar>, UnsafeMutablePointer<CChar>?, Int, UnsafeMutablePointer<Float>?) -> Int32
 
     private let handle: UnsafeMutableRawPointer
     let load: Load
@@ -75,6 +79,12 @@ private final class TinyASRLibrary {
     let push: Push
     let finish: Finish
     let freeSession: Free
+    let loadLanguageModel: LoadLanguageModel
+    let freeLanguageModel: Free
+    let setLanguageModelThreads: SetThreads
+    let setLanguageVAD: SetLanguageVAD
+    let speech: Speech
+    let detectLanguage: DetectLanguage
 
     init(url: URL) throws {
         guard let handle = dlopen(url.path, RTLD_LOCAL | RTLD_NOW) else {
@@ -99,6 +109,12 @@ private final class TinyASRLibrary {
         push = try symbol("tinyasr_session_push", as: Push.self)
         finish = try symbol("tinyasr_session_finish", as: Finish.self)
         freeSession = try symbol("tinyasr_session_free", as: Free.self)
+        loadLanguageModel = try symbol("tinylid_load", as: LoadLanguageModel.self)
+        freeLanguageModel = try symbol("tinylid_free", as: Free.self)
+        setLanguageModelThreads = try symbol("tinylid_set_threads", as: SetThreads.self)
+        setLanguageVAD = try symbol("tinylid_set_vad", as: SetLanguageVAD.self)
+        speech = try symbol("tinylid_speech", as: Speech.self)
+        detectLanguage = try symbol("tinylid_detect", as: DetectLanguage.self)
         self.handle = handle
         keepHandle = true
     }
@@ -110,9 +126,13 @@ private final class TinyASRLibrary {
 final class TinyASRRuntime {
     static let sampleRate = 16_000.0
     static let chunkSize = 640
+    private static let languages = DialogueLanguage.allCases.map(\.rawValue)
+    private static let threads = UInt32(min(4, ProcessInfo.processInfo.activeProcessorCount))
 
+    private let resources: URL
     private let library: TinyASRLibrary
     private let model: OpaquePointer
+    private var languageModel: OpaquePointer?
     private var session: OpaquePointer?
 
     init(resources: URL, libraryURL: URL) throws {
@@ -127,27 +147,77 @@ final class TinyASRRuntime {
             }
         }
         guard let model else { throw Self.engineError(error, fallback: "Не удалось загрузить модели TinyASR.") }
-        library.setThreads(model, UInt32(min(4, ProcessInfo.processInfo.activeProcessorCount)))
+        library.setThreads(model, Self.threads)
+        self.resources = resources
         self.library = library
         self.model = model
     }
 
     deinit {
         cancel()
+        if let languageModel { library.freeLanguageModel(languageModel) }
         library.freeModel(model)
     }
 
     static func languageCode(_ value: String) throws -> String {
+        if value == "auto" { return value }
         let code = Locale(identifier: value).language.languageCode?.identifier
-        guard let code, ["ru", "en", "uk"].contains(code) else {
-            throw TinyASRError("TinyASR поддерживает русский, английский и украинский языки.")
+        guard let code, languages.contains(code) else {
+            throw TinyASRError("В TinyASR доступны русский, английский и автоматический выбор языка.")
         }
         return code
+    }
+
+    func prepareLanguageDetection() throws {
+        guard languageModel == nil else { return }
+        let weights = try Self.inflate(resources.appendingPathComponent("tinylid.bin.gz"))
+        let vad = try Self.inflate(resources.appendingPathComponent("silero_vad.onnx.gz"))
+        let loadedModel = weights.withUnsafeBytes { bytes in
+            library.loadLanguageModel(bytes.bindMemory(to: UInt8.self).baseAddress, bytes.count)
+        }
+        guard let loadedModel else { throw TinyASRError("Не удалось загрузить модель определения языка TinyASR.") }
+        let status = vad.withUnsafeBytes { bytes in
+            library.setLanguageVAD(loadedModel, bytes.bindMemory(to: UInt8.self).baseAddress, bytes.count)
+        }
+        guard status == 0 else {
+            library.freeLanguageModel(loadedModel)
+            throw TinyASRError("Не удалось настроить определение речи для выбора языка TinyASR.")
+        }
+        library.setLanguageModelThreads(loadedModel, Self.threads)
+        languageModel = loadedModel
+    }
+
+    func speechSampleCount(in pcm: [Float]) throws -> Int {
+        guard !pcm.isEmpty, let languageModel else { return 0 }
+        let count = pcm.withUnsafeBufferPointer { audio in
+            withUnsafeTemporaryAllocation(of: Float.self, capacity: audio.count) { speech in
+                library.speech(languageModel, audio.baseAddress, audio.count, speech.baseAddress)
+            }
+        }
+        guard count >= 0 else { throw TinyASRError("Не удалось выделить речь для выбора языка TinyASR.") }
+        return Int(count)
+    }
+
+    func detectLanguage(in pcm: [Float]) throws -> String? {
+        guard !pcm.isEmpty, let languageModel else { return nil }
+        var result = [CChar](repeating: 0, count: 32)
+        let status = pcm.withUnsafeBufferPointer { audio in
+            Self.languages.joined(separator: ",").withCString { candidates in
+                library.detectLanguage(languageModel, audio.baseAddress, audio.count, candidates, &result, result.count, nil)
+            }
+        }
+        if status == 0 { return nil }
+        let language = String(cString: result)
+        guard status == 1, Self.languages.contains(language) else {
+            throw TinyASRError("Не удалось определить язык речи в TinyASR.")
+        }
+        return language
     }
 
     func start(language: String) throws {
         cancel()
         let code = try Self.languageCode(language)
+        guard Self.languages.contains(code) else { throw TinyASRError("Не выбран язык распознавания TinyASR.") }
         var error = [CChar](repeating: 0, count: 512)
         let clock: TinyASRLibrary.Clock = { Double(clock_gettime_nsec_np(CLOCK_UPTIME_RAW)) / 1e9 }
         session = code.withCString { library.newSession(model, $0, clock, 1, 0, &error, error.count) }
@@ -180,7 +250,7 @@ final class TinyASRRuntime {
         return TinyASRError(detail.isEmpty ? fallback : detail)
     }
 
-    private static func inflate(_ path: URL) throws -> Data {
+    static func inflate(_ path: URL) throws -> Data {
         guard let file = gzopen(path.path, "rb") else {
             throw TinyASRError("Не найден файл TinyASR \(path.lastPathComponent).")
         }

@@ -60,7 +60,7 @@ jobs:
         run: |
           export SDKROOT="$(xcrun --sdk macosx --show-sdk-path)"
           swift test -j "$JOBS" --disable-automatic-resolution \
-            --filter 'ChatConfigurationTests|ContextChangeTests|ContextGaugeTests|CompanionGazeTests|CompanionEmotionTests|KiwixCatalogTests|WebSearchTests/test(OfflineSearchAndReadNeverUseTheNetwork|StoppedRefreshSurvivesReopeningAndPreservesOfflineCopy|ReadingAShortSavedPage|CompactedSavedRead|SavedSearchCards|SavedPageReferencePagination)|PortableStorageTests/testSubscriptionsStayInTheirOwnRoot|VoiceRegressionTests/test(DefaultSpeech|SavedAidar)'
+            --filter 'ChatConfigurationTests|ContextChangeTests|ContextGaugeTests|CompanionGazeTests|CompanionEmotionTests|KiwixCatalogTests|WebSearchTests/test(OfflineSearchAndReadNeverUseTheNetwork|StoppedRefreshSurvivesReopeningAndPreservesOfflineCopy|ReadingAShortSavedPage|CompactedSavedRead|SavedSearchCards|SavedPageReferencePagination)|PortableStorageTests/testSubscriptionsStayInTheirOwnRoot|VoiceRegressionTests/test(DefaultSpeech|SavedAidar)|GigaAMTests/test(Installed|Orphan)|VoiceDialogueTests/test(Saved|Missing)GigaAM'
 
       - name: Check version and validate unpacked archive
         run: |

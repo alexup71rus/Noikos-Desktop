@@ -40,6 +40,7 @@ final class DesktopCompanion: ObservableObject {
     private(set) var level = 0.0
     @Published private(set) var character: LiveCharacter?
     @Published private(set) var sprite: CompanionSprite?
+    @Published private(set) var repeatingAction: CompanionPlayback?
     @Published private(set) var selection: String
     @Published private(set) var recent: [String]
     @Published private(set) var installedModels: Set<CompanionModelPack>
@@ -157,7 +158,10 @@ final class DesktopCompanion: ObservableObject {
             defaults.set(true, forKey: "companion.perModelHeight")
         }
         customHeight = Self.savedHeight(for: selected, defaults: defaults)
-        if selected == Self.cloud { configureReactions(.cloud, bindings: bindings(for: selected)) }
+        if selected == Self.cloud {
+            configureReactions(.cloud, bindings: bindings(for: selected))
+            restoreAction()
+        }
     }
 
     private static func heightKey(for selection: String) -> String {
@@ -194,9 +198,9 @@ final class DesktopCompanion: ObservableObject {
         if selection != Self.cloud, character == nil, sprite == nil {
             select(selection)
             if character == nil, sprite == nil {
-                selection = Self.cloud
-                defaults.set(selection, forKey: "companion.selection")
-                customHeight = Self.savedHeight(for: selection, defaults: defaults)
+                let problem = error
+                select(Self.cloud)
+                error = problem
             }
         }
     }
@@ -207,12 +211,54 @@ final class DesktopCompanion: ObservableObject {
         return url.deletingPathExtension().deletingPathExtension().lastPathComponent
     }
 
+    private var currentModel: CompanionModel? {
+        if let character { return .live(character) }
+        if let sprite { return .sprite(sprite) }
+        return selection == Self.cloud ? .cloud : nil
+    }
+
     func previewModel(_ id: String) throws -> CompanionModel {
-        if selection == id {
-            if let character { return .live(character) }
-            if let sprite { return .sprite(sprite) }
-        }
+        if selection == id, let currentModel { return currentModel }
         return try openModel(id).model
+    }
+
+    var actionSections: [CompanionAnimationSection] {
+        currentModel?.actionSections ?? []
+    }
+
+    private var savedActions: [String: String] {
+        get { defaults.dictionary(forKey: "companion.repeatingActions") as? [String: String] ?? [:] }
+        set { defaults.set(newValue, forKey: "companion.repeatingActions") }
+    }
+
+    // Resolve against the loaded model. Library indices and clip instances change on reload.
+    private func actionPlayback(_ id: String) throws -> CompanionPlayback {
+        guard let currentModel, let item = actionSections.lazy.flatMap(\.rows).first(where: { $0.bindingID == id })
+        else { throw LiveCharacterError("Для этого персонажа действие больше недоступно.") }
+        return try item.play(on: currentModel, loops: true)
+    }
+
+    func setRepeatingAction(_ id: String?) throws {
+        // A failed lazy load must leave the current action and its saved choice intact.
+        repeatingAction = try id.map(actionPlayback)
+        savedActions[selection] = id
+    }
+
+    private func restoreAction() {
+        let saved = savedActions[selection]
+        // Older versions allowed looping the cat's reactions on other characters.
+        if selection != Self.cloud, saved?.hasPrefix(CompanionAnimation.reactionPrefix) == true {
+            repeatingAction = nil
+            savedActions[selection] = nil
+            return
+        }
+        do {
+            repeatingAction = try saved.map(actionPlayback)
+        } catch {
+            repeatingAction = nil
+            savedActions[selection] = nil
+            self.error = "Повтор действия отключён. " + error.localizedDescription
+        }
     }
 
     private func openModel(_ id: String) throws -> (id: String, model: CompanionModel) {
@@ -255,7 +301,7 @@ final class DesktopCompanion: ObservableObject {
 
     private func configureReactions(_ model: CompanionModel, bindings: CompanionBindings) {
         variations.removeAll()
-        usesCustomReactions = bindings.changes.keys.contains { $0.hasPrefix("reaction-") }
+        usesCustomReactions = bindings.changes.keys.contains { $0.hasPrefix(CompanionAnimation.reactionPrefix) }
         reactionChoices.removeAll()
         for item in model.animationSections.flatMap(\.rows) {
             guard case .reaction(let phase) = item else { continue }
@@ -313,6 +359,7 @@ final class DesktopCompanion: ObservableObject {
             defaults.set(selection, forKey: "companion.selection")
             if previous != selection { customHeight = Self.savedHeight(for: selection, defaults: defaults) }
             error = warning
+            restoreAction()
             resize()
         } catch { self.error = error.localizedDescription }
     }
@@ -357,6 +404,7 @@ final class DesktopCompanion: ObservableObject {
         guard !downloadingModels.contains(pack) else { return }
         do {
             try modelStore.remove(pack)
+            savedActions[pack.id] = nil
             if selection == pack.id { select(Self.cloud) }
             let modelPath = modelStore.entryURL(pack).path
             if recent.contains(modelPath) { forget(modelPath) }
@@ -372,6 +420,7 @@ final class DesktopCompanion: ObservableObject {
         recent.removeAll { $0 == path }
         defaults.removeObject(forKey: Self.heightKey(for: path))
         physicsByModel.removeValue(forKey: path)
+        savedActions[path] = nil
         CompanionBindings().save(modelID: path, defaults: defaults)
         defaults.set(recent, forKey: "companion.recent")
     }
@@ -616,12 +665,17 @@ struct CompanionPortrait: View {
     weak var panel: CompanionPanel?
 
     var body: some View {
-        let phase: CompanionPhase = speechPreview == nil ? companion.visualPhase : .speaking
-        let event: CompanionEvent = speechPreview == nil ? companion.event : .speaking
-        let speechActive = companion.phase == .speaking && event.isReplyEmotion
+        // Keep the settings portrait and its speech test independent of the desktop loop.
+        let action = panel == nil ? nil : companion.repeatingAction
+        let phase = action?.phase ?? (speechPreview == nil ? companion.visualPhase : .speaking)
+        let event: CompanionEvent = action != nil ? .idle : (speechPreview == nil ? companion.event : .speaking)
+        let speechActive = companion.phase == .speaking && (action != nil || event.isReplyEmotion)
+        let revision = action == nil ? companion.eventRevision : 0
+        let animateIdle = companion.animateIdle || (action?.isReaction == true && phase == .idle)
         let region = companion.clickThrough ? nil : panel?.region
         let level = { [weak companion, speechPreview] in
             if let speechPreview { return speechPreview }
+            if let action, !speechActive, phase != companion?.phase { return action.level }
             if phase == .speaking && event != .speaking && !speechActive {
                 return 0.6 * abs(sin(ProcessInfo.processInfo.systemUptime * 11))
             }
@@ -630,20 +684,21 @@ struct CompanionPortrait: View {
         if let model = companion.character {
             LiveCharacterView(character: model, phase: phase, level: level,
                               frameRate: companion.frameRate, followsPointer: companion.followsPointer,
-                              animateIdle: companion.animateIdle, physicsStrength: companion.physicsStrength,
-                              eventRevision: companion.eventRevision, event: event, speechActive: speechActive,
+                              animateIdle: animateIdle, physicsStrength: companion.physicsStrength, playback: action,
+                              eventRevision: revision, event: event, speechActive: speechActive,
                               hitRegion: region)
         } else if let sprite = companion.sprite {
             CompanionSpriteView(sprite: sprite, phase: phase, level: level, dragging: companion.dragging,
-                                frameInterval: companion.frameRate.interval, animateIdle: companion.animateIdle,
-                                eventRevision: companion.eventRevision, event: event, speechActive: speechActive,
+                                frameInterval: companion.frameRate.interval, animateIdle: animateIdle, playback: action,
+                                eventRevision: revision, event: event, speechActive: speechActive,
                                 hitRegion: region)
                 .id(companion.selection)
         } else {
-            NoikosCat(phase: phase, level: level, pointer: companion.followsPointer || companion.animateIdle ? pointer : nil,
-                     frameRate: companion.frameRate, animateIdle: companion.animateIdle, speechActive: speechActive,
-                     clicked: event == .click && phase == .happy, dragging: companion.dragging && phase == .idle,
-                     revision: companion.eventRevision, hitRegion: region)
+            NoikosCat(phase: phase, level: level, pointer: companion.followsPointer || animateIdle ? pointer : nil,
+                     frameRate: companion.frameRate, animateIdle: animateIdle, previewing: action != nil,
+                     loopDuration: action?.duration, speechActive: speechActive,
+                     clicked: event == .click && phase == .happy, dragging: event == .dragging && phase == .idle,
+                     revision: revision, hitRegion: region)
         }
     }
 }

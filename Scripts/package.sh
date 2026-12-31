@@ -132,8 +132,11 @@ ditto Resources/TinyASR "$contents/Resources/TinyASR"
 ditto Resources/Defaults "$contents/Resources/Defaults"
 mkdir "$contents/Resources/VoiceSilero"
 cp Resources/VoiceSilero/worker.py Scripts/silero-bootstrap.sh "$contents/Resources/VoiceSilero/"
-cp -p Vendor/VoiceASR/libtinyasr.dylib "$contents/Frameworks/"
-codesign --force --sign "${SIGN_IDENTITY:--}" --timestamp=none "$contents/Frameworks/libtinyasr.dylib"
+for library in libtinyasr.dylib libnoikos-gigaam.dylib; do
+    cp -p "Vendor/VoiceASR/$library" "$contents/Frameworks/"
+    codesign --force --sign "${SIGN_IDENTITY:--}" --timestamp=none "$contents/Frameworks/$library"
+done
+ditto Vendor/VoiceASR/GigaAMLicenses "$contents/Resources/Licenses/GigaAM"
 ditto Vendor/VoicePiper "$contents/Resources/VoicePiper"
 ./Scripts/voices-sign.sh "$contents/Resources/VoicePiper"
 mv "$contents/Resources/VoicePiper/Licenses" "$contents/Resources/Licenses/Piper"

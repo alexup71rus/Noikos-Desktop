@@ -286,7 +286,7 @@ final class VoiceLibrary: ObservableObject {
     }
 }
 
-private final class VoiceDownload: NSObject, URLSessionDownloadDelegate, @unchecked Sendable {
+final class VoiceDownload: NSObject, URLSessionDownloadDelegate, @unchecked Sendable {
     private let destination: URL
     private let size: Int64
     private let progress: @Sendable (Double) -> Void

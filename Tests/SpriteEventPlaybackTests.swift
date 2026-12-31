@@ -21,17 +21,18 @@ final class SpriteEventPlaybackTests: XCTestCase {
         let motion = SpriteMotion()
 
         func frame(at time: TimeInterval, event: CompanionEvent = .click, revision: UInt64 = 0,
-                   preview: String? = nil) -> CGImage? {
+                   playback: CompanionPlayback? = nil) -> CGImage? {
             motion.advance(sprite: sprite, time: time, phase: .idle, level: 0,
-                           dragging: false, animateIdle: false, reduceMotion: true, previewTrack: preview,
-                           eventRevision: revision, event: event).first?.image
+                           dragging: false, animateIdle: false, reduceMotion: true,
+                           eventRevision: revision, event: event, playback: playback).first?.image
         }
 
         let first = try XCTUnwrap(frame(at: 0))
         XCTAssertTrue(first === failed || first === running)
         XCTAssertTrue(frame(at: 0.1) === first)
-        let preview = sprite.previewFrame(track: "running-left", elapsed: 0)
-        XCTAssertTrue(frame(at: 0.2, preview: "running-left") === preview)
+        let preview = try XCTUnwrap(sprite.motionLibrary.first { $0.id == "running-left" })
+        let playback = try CompanionAnimation.track(preview).play(on: .sprite(sprite))
+        XCTAssertTrue(frame(at: 0.2, playback: playback) === sprite.previewFrame(track: preview.id, elapsed: 0))
         XCTAssertTrue(frame(at: 0.3) === first)
         let second = try XCTUnwrap(frame(at: 0.4, revision: 1))
         XCTAssertTrue(second === (first === failed ? running : failed))
@@ -169,6 +170,26 @@ final class SpriteEventPlaybackTests: XCTestCase {
         _ = width(at: 1.3, event: .dragging, immediate: false)
         XCTAssertEqual(width(at: 1.6, event: .dragging, immediate: false), 12)
         XCTAssertEqual(width(at: 2, event: .happy), 12)
+    }
+
+    func testFrameManifestRepeatsAnExplicitTrackPastItsAutomaticFallback() async throws {
+        let sprite = try CompanionSprite(manifest: frameManifest(), name: "Fixture")
+        let track = try XCTUnwrap(sprite.motionLibrary.first { $0.id == "custom" })
+        let playback = try CompanionAnimation.track(track).play(on: .sprite(sprite), loops: true)
+        let sequence = try XCTUnwrap(sprite.sequence)
+        XCTAssertEqual(sequence.stillFrame(track: track.id).width, 24)
+        XCTAssertEqual(sequence.sample(track: track.id, elapsed: 0.55).0, "rest")
+        let motion = SpriteMotion()
+
+        func width(at time: TimeInterval, playback: CompanionPlayback?) -> Int? {
+            motion.advance(sprite: sprite, time: time, phase: .idle, level: 0,
+                           dragging: false, animateIdle: false, reduceMotion: true,
+                           playback: playback).first?.image.width
+        }
+
+        XCTAssertEqual(width(at: 5, playback: playback), 24)
+        XCTAssertEqual(width(at: 5.55, playback: playback), 24)
+        XCTAssertEqual(width(at: 5.7, playback: nil), 12)
     }
 
     private func frameManifest() throws -> URL {

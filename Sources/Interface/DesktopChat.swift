@@ -90,6 +90,7 @@ struct DesktopChat: View {
                 ToolbarItem { newChat }
             }
         }
+        .focusEffectDisabled()
     }
 
     private var newChat: some View {

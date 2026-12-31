@@ -3,7 +3,7 @@ import SwiftUI
 
 struct SpriteMotionEntry: Identifiable {
     let id: String
-    let name: String
+    var name: String { id }
     let duration: TimeInterval
     let phases: [CompanionPhase]
     let dragging: Bool
@@ -27,20 +27,6 @@ struct CompanionSprite {
             case .wait: "waiting"
             case .run: "running"
             case .review: "review"
-            }
-        }
-
-        var name: String {
-            switch self {
-            case .idle: "Покой"
-            case .runRight: "Бег вправо"
-            case .runLeft: "Бег влево"
-            case .wave: "Приветствие"
-            case .jump: "Прыжок"
-            case .failed: "Реакция на неудачу"
-            case .wait: "Ожидание"
-            case .run: "В работе"
-            case .review: "Проверка"
             }
         }
 
@@ -137,7 +123,7 @@ struct CompanionSprite {
                 if right.key == sequence.idle { return false }
                 return left.key < right.key
             }.map { name, clip in
-                SpriteMotionEntry(id: name, name: name, duration: Double(clip.duration) / 1000,
+                SpriteMotionEntry(id: name, duration: Double(clip.duration) / 1000,
                                   phases: phases.filter { phase in
                                       (name != sequence.idle || phase == .idle) &&
                                           sequence.track(for: phase, dragging: false) == name
@@ -146,7 +132,7 @@ struct CompanionSprite {
         }
         guard let atlasPack else { return [] }
         return Track.allCases.map { track in
-            SpriteMotionEntry(id: track.id, name: track.name,
+            SpriteMotionEntry(id: track.id,
                               duration: Double(track.previewFrameMilliseconds(for: atlasPack).reduce(0, +)) / 1000,
                               phases: phases.filter { $0 != .speaking && self.track(for: $0) == track },
                               dragging: false, fallback: nil, emotions: emotions(for: track.id))
@@ -349,14 +335,15 @@ final class SpriteMotion {
     private var visible: [Layer] = []
     private var current: CGImage?
     private var lastTime: Double?
-    private var previewTrack: String?
-    private var previewStarted: TimeInterval?
-    private var previewImage: CGImage?
+    private var explicitActivation: TimeInterval?
+    private var explicitStarted: TimeInterval?
+    private var explicitImage: CGImage?
     private(set) var emphasis = 0.0
 
     func advance(sprite: CompanionSprite, time: TimeInterval, phase: CompanionPhase, level: Double,
-                 dragging: Bool, animateIdle: Bool, reduceMotion: Bool, previewTrack: String? = nil,
-                 eventRevision: UInt64 = 0, event: CompanionEvent? = nil, speechActive: Bool = false) -> [Layer] {
+                 dragging: Bool, animateIdle: Bool, reduceMotion: Bool,
+                 eventRevision: UInt64 = 0, event: CompanionEvent? = nil, speechActive: Bool = false,
+                 playback: CompanionPlayback? = nil) -> [Layer] {
         if spriteIdentity != sprite.identity {
             spriteIdentity = sprite.identity
             request = nil
@@ -369,14 +356,14 @@ final class SpriteMotion {
             visible = []
             current = nil
             lastTime = nil
-            self.previewTrack = nil
+            explicitActivation = nil
             emphasis = 0
         }
-        if let previewTrack {
-            return preview(sprite: sprite, track: previewTrack, time: time)
+        if let playback, let track = playback.track {
+            return playExplicitTrack(sprite: sprite, track: track, playback: playback, time: time)
         }
-        self.previewTrack = nil
-        previewImage = nil
+        explicitActivation = nil
+        explicitImage = nil
         let dt = min(0.1, max(0, time - (lastTime ?? time)))
         lastTime = time
         let sound = !reduceMotion && (phase == .speaking || speechActive) && level.isFinite ? min(1, max(0, level)) : 0
@@ -429,19 +416,23 @@ final class SpriteMotion {
         return track
     }
 
-    private func preview(sprite: CompanionSprite, track: String, time: TimeInterval) -> [Layer] {
+    private func playExplicitTrack(sprite: CompanionSprite, track: String, playback: CompanionPlayback,
+                                   time: TimeInterval) -> [Layer] {
         emphasis = 0
-        if previewTrack != track {
-            previewTrack = track
-            previewStarted = nil
-            previewImage = nil
+        if explicitActivation != playback.start {
+            explicitActivation = playback.start
+            explicitStarted = nil
+            explicitImage = nil
         }
-        let elapsed = time - (previewStarted ?? time)
-        if let image = sprite.previewFrame(track: track, elapsed: elapsed) {
-            previewStarted = previewStarted ?? time
-            previewImage = image
+        let elapsed = max(0, time - (explicitStarted ?? time))
+        let position = playback.loops && playback.duration > 0
+            ? elapsed.truncatingRemainder(dividingBy: playback.duration)
+            : elapsed
+        if let image = sprite.previewFrame(track: track, elapsed: position) {
+            explicitStarted = explicitStarted ?? time
+            explicitImage = image
         }
-        let image = previewImage ?? sprite.frame(phase: .idle, elapsed: 0, animated: false)
+        let image = explicitImage ?? sprite.frame(phase: .idle, elapsed: 0, animated: false)
         return image.map { [Layer(image: $0, opacity: 1)] } ?? []
     }
 
@@ -475,8 +466,7 @@ struct CompanionSpriteView: View {
     let dragging: Bool
     let frameInterval: TimeInterval
     let animateIdle: Bool
-    var previewTrack: String? = nil
-    var previewing = false
+    var playback: CompanionPlayback? = nil
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var motion = SpriteMotion()
     @State private var settled: RestState?
@@ -486,16 +476,17 @@ struct CompanionSpriteView: View {
     var hitRegion: CompanionHitRegion? = nil
 
     var body: some View {
-        let reduceMotion = self.reduceMotion && !previewing
+        let reduceMotion = self.reduceMotion && playback == nil
         let event = event ?? (dragging ? .dragging : CompanionEvent(phase))
-        let resting = previewTrack == nil && !animateIdle && event == .idle
+        let resting = playback == nil && !animateIdle && event == .idle
         let rest = resting ? RestState(sprite: sprite.identity, animationRevision: sprite.animationRevision) : nil
-        let paused = previewTrack == nil && (reduceMotion || (rest != nil && settled == rest))
+        let paused = reduceMotion || (rest != nil && settled == rest)
         TimelineView(.animation(minimumInterval: frameInterval, paused: paused)) { _ in
             let layers = motion.advance(sprite: sprite, time: ProcessInfo.processInfo.systemUptime,
                                         phase: phase, level: level(), dragging: dragging,
                                         animateIdle: animateIdle, reduceMotion: reduceMotion,
-                                        previewTrack: previewTrack, eventRevision: eventRevision, event: event, speechActive: speechActive)
+                                        eventRevision: eventRevision, event: event, speechActive: speechActive,
+                                        playback: playback)
             let emphasis = motion.emphasis
             Canvas { context, size in
                 let rect = CGRect(origin: .zero, size: size)

@@ -65,7 +65,7 @@ struct DesktopPreferences: View {
                         LocalServerSettings(server: app.localServer, catalog: workspace.models)
                     case .generation:
                         GenerationPreferences(chat: workspace.chat, models: workspace.models, memory: workspace.modelMemory)
-                    case .voice: VoicePreferences(dialogue: app.dialogue, library: app.voices, models: workspace.models)
+                    case .voice: VoicePreferences(dialogue: app.dialogue, library: app.voices, recognition: app.recognition, models: workspace.models)
                     case .companion: CompanionPreferences(companion: app.companion)
                     case .skills: DesktopSkillsSettings(skills: workspace.skills)
                     case .mcp: DesktopMCPSettings(mcp: workspace.hub.mcp, hub: workspace.hub)

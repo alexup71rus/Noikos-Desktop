@@ -5,12 +5,26 @@ import Foundation
 @MainActor
 final class VoiceInput: ObservableObject {
     @Published private(set) var listening = false
-    private let input = SystemSpeechInput(dictating: true)
+    private var input: (any DialogueInput)?
+    private let makeInput: (VoiceRecognizer) -> any DialogueInput
     private var generation = UUID()
+    private var ready = false
 
-    func toggle(in workspace: DesktopWorkspace, language: String = "ru", microphoneUID: String = "") {
-        if listening { stop(); return }
+    init(makeInput: (@MainActor (VoiceRecognizer) -> any DialogueInput)? = nil) {
+        self.makeInput = makeInput ?? { engine in
+            switch engine {
+            case .system: return SystemSpeechInput(dictating: true)
+            case .tinyASR: return TinyASRInput()
+            case .gigaAM: return GigaAMFiles().makeInput()
+            }
+        }
+    }
+
+    func toggle(in workspace: DesktopWorkspace, recognizer: VoiceRecognizer, language: String, microphoneUID: String) {
+        if listening { finish(); return }
         guard !workspace.blocked else { return }
+        let input = makeInput(recognizer)
+        self.input = input
         let session = workspace.chat
         let prefix = session.draft.isEmpty || session.draft.last?.isWhitespace == true ? session.draft : session.draft + " "
         let id = UUID()
@@ -32,6 +46,7 @@ final class VoiceInput: ObservableObject {
                     self.stop()
                     workspace.focus += 1
                 }
+                if generation == id { ready = true }
             } catch {
                 guard generation == id else { return }
                 stop()
@@ -40,9 +55,17 @@ final class VoiceInput: ObservableObject {
         }
     }
 
+    // The button commits buffered speech. Switching chat or cancelling must discard it.
+    func finish() {
+        guard ready else { stop(); return }
+        input?.finish()
+    }
+
     func stop() {
         generation = UUID()
-        input.stop()
+        ready = false
+        input?.stop()
+        input = nil
         listening = false
     }
 }

@@ -23,6 +23,7 @@ struct NoikosCat: View {
     var frameRate: CompanionFrameRate = .normal
     var animateIdle = true
     var previewing = false
+    var loopDuration: TimeInterval? = nil
     var speechActive = false
     var clicked = false
     var dragging = false
@@ -55,7 +56,8 @@ struct NoikosCat: View {
         if paused { return CatPose(phase: phase, speechActive: speechActive) }
         return motion.advance(time: ProcessInfo.processInfo.systemUptime, phase: phase, level: level(),
                               pointer: pointer?() ?? .neutral, speechActive: speechActive,
-                              animateIdle: animateIdle, clicked: clicked, dragging: dragging, revision: revision)
+                              animateIdle: animateIdle, clicked: clicked, dragging: dragging, revision: revision,
+                              loopDuration: loopDuration)
     }
 
     private static let artworkSide = CatCoatMesh.artworkSide
