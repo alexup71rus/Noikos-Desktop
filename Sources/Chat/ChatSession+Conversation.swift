@@ -64,6 +64,11 @@ extension ChatSession {
         var previousCalls = Set<String>()
         let searchProvider = hub.webSearchProvider
         let links = ArticleLinks(items[index - 1].text, offline: searchProvider == .noikos)
+        let internetRestricted = links.forbidsInternet
+        plan.blockOnlineWeb = internetRestricted && searchProvider != .noikos
+        var allowedReadURLs = Set<URL>()
+        var pageReads = 0
+        var readingFinished = false
         var repairs = 0
         var toolNamesByStep: [[String]] = []
         var guidanceByStep = [ChatGuidance]()
@@ -75,17 +80,23 @@ extension ChatSession {
         for round in 0...ToolSpec.maximumRounds {
             try Task.checkCancellation()
             let atLimit = round == ToolSpec.maximumRounds || previousCalls.count >= ToolSpec.maximumCallsPerRequest
-            var tools = atLimit ? [] : try toolCatalog(plan)
-            plan.awaitsLink = !links.forbidsReading && links.urls.isEmpty && items[index].sources.isEmpty &&
+            var tools = atLimit || readingFinished ? [] : try toolCatalog(plan)
+            plan.awaitsLink = !links.forbidsReading && links.urls.isEmpty && allowedReadURLs.isEmpty &&
                 searchProvider == hub.webSearchProvider && tools.contains { $0.name == "web_read" }
             if searchProvider != hub.webSearchProvider {
                 tools.removeAll(where: ToolGroup.web.includes)
-            } else if links.forbidsReading || (links.urls.isEmpty && items[index].sources.isEmpty) {
+            } else if links.forbidsReading || (links.urls.isEmpty && allowedReadURLs.isEmpty) {
                 tools.removeAll { $0.name == "web_read" }
+            }
+            if pageReads > 0 { tools.removeAll { $0.name != "web_read" } }
+            if searchProvider == .noikos, let readerIndex = tools.firstIndex(where: { $0.name == "web_read" }) {
+                let allowFresh = hub.noikosAllowsFreshRead && !internetRestricted && voice == nil
+                tools[readerIndex] = CoreToolSpecs.savedWebRead(allowFresh: allowFresh)
             }
             if let screenControl, round == 0, allowTools, toolsEnabled {
                 tools += screenControl.tools
             }
+            plan.savedSearchReadAttempted = searchProvider == .noikos && !allowedReadURLs.isEmpty ? pageReads > 0 : nil
             let (system, guidance, initialGeneration) = responseInstructions(
                 plan: plan, tools: tools, role: role, screenContext: screenContext,
                 offersLook: screenControl?.inspect != nil, usesJoyCaption: usesJoyCaption,
@@ -151,11 +162,15 @@ extension ChatSession {
                     if ToolGroup.web.toolNames.contains(call.name), searchProvider != hub.webSearchProvider {
                         throw NoikosError("Поисковая система изменилась. Повторите запрос.")
                     }
+                    let includeKiwix = searchProvider == .noikos && call.name == "web_search" &&
+                        pinnedGroup == nil && pinnedSkill == nil && !active.values.contains(where: \.isAuthored) &&
+                        available.contains(where: ToolGroup.kiwix.includes)
                     result = try await execute(call, remote: request.remote != nil, limit: request.limit,
                                                preceding: messages + toolRound, voice: voice,
-                                               allowedReadURLs: Set(items[index].sources.map(\.url)))
-                    if deferTools, plan.awaitsLink, call.name == "web_search", !items[index].sources.isEmpty {
-                        introducedTools = ["web_read"]
+                                               allowedReadURLs: allowedReadURLs, includeKiwix: includeKiwix)
+                    if call.name == "web_search", let pages = items[index].activities.last?.search?.pages {
+                        allowedReadURLs.formUnion(pages.map(\.url))
+                        if deferTools, plan.awaitsLink, !allowedReadURLs.isEmpty { introducedTools = ["web_read"] }
                     }
                     if call.name == SkillLibrary.activationName {
                         plan.renderedInstantSkills.formUnion(active.values.filter(\.instant).map(\.id))
@@ -190,9 +205,21 @@ extension ChatSession {
                     var failure = ["error": error.localizedDescription]
                     if call.name == "web_read" {
                         failure["tool"] = call.name
-                        failure["next_step"] = "Сообщи причину сбоя этой попытки. Если нужен текст страницы, предложи прислать его или приложить файл."
+                        if call.arguments["fresh"] as? Bool == true {
+                            failure["next_step"] = "Ответь по уже полученным сохранённым источникам, если их достаточно. Укажи, что подтвердить не удалось."
+                        } else if searchProvider == .noikos && hub.noikosAllowsFreshRead && !internetRestricted && voice == nil {
+                            failure["next_step"] = "Если нужна именно эта страница, можно запросить её оригинал с fresh=true."
+                        } else {
+                            failure["next_step"] = "Сообщи причину сбоя. Если нужен текст страницы, предложи прислать его или приложить файл."
+                        }
                     }
                     result = Self.json(failure)
+                }
+                if call.name == "web_read" {
+                    // Page content can lead only to another bounded read, with the original allowlist.
+                    pageReads += 1
+                    readingFinished = pageReads >= WebArticle.maximumReads || searchProvider != .noikos ||
+                        call.arguments["fresh"] as? Bool == true
                 }
                 let outcome = Turn(role: "tool", text: result, callID: call.id, introducedTools: introducedTools)
                 toolRound.append(outcome)
@@ -311,6 +338,9 @@ extension ChatSession {
         }
         guard calls.count == 1 || !calls.contains(where: { ScreenRequestControl.reserved($0.name) }) else {
             throw LocalEngineError.invalidToolArguments("Действие с экраном должно быть единственным вызовом.")
+        }
+        guard calls.count == 1 || !calls.contains(where: { $0.name == "web_read" }) else {
+            throw LocalEngineError.invalidToolArguments("Чтение страницы должно быть единственным вызовом на шаге.")
         }
         var seen = completed
         var ids = usedIDs

@@ -141,7 +141,7 @@ struct Composer: View {
             ProgressView().controlSize(.small).frame(width: 23, height: 23)
                 .help("Сжимаю историю…").accessibilityLabel("Сжимаю историю")
         } else if let usage = chat.contextUsage {
-            ContextGauge(usage: usage, estimated: models.isRemote, compactions: chat.memory.compressions)
+            ContextGauge(usage: usage, compactions: chat.memory.compressions)
         }
     }
 
@@ -412,24 +412,23 @@ extension ContextUsage {
         return min(1, max(0, Double(tokens) / Double(limit)))
     }
 
-    func percentage(estimated: Bool) -> String {
+    var percentage: String {
         let value: String
         if fraction == 0 { value = "0" }
         else if fraction < 0.01 { value = "<1" }
         else if fraction < 1 { value = String(min(99, Int((fraction * 100).rounded()))) }
         else { value = "100" }
-        return (estimated ? "≈" : "") + value + "%"
+        return value + "%"
     }
 }
 
 private struct ContextGauge: View {
     let usage: ContextUsage
-    let estimated: Bool
     let compactions: Int
 
     var body: some View {
         let color = usage.reachedCompactionThreshold ? Color.warningText : .secondary
-        let detail = "\(estimated ? "Примерно " : "")\(usage.percentage(estimated: false)), \(usage.tokens) из \(usage.limit) токенов. Сжатий \(compactions)"
+        let detail = "\(usage.percentage), \(usage.tokens) из \(usage.limit) токенов. Сжатий \(compactions)"
         HStack(spacing: 4) {
             Circle()
                 .stroke(Color.secondary.opacity(0.22), lineWidth: 2)
@@ -440,7 +439,7 @@ private struct ContextGauge: View {
                         .rotationEffect(.degrees(-90))
                 }
                 .frame(width: 13, height: 13)
-            Text(usage.percentage(estimated: estimated))
+            Text(usage.percentage)
                 .font(.system(size: 11, weight: .medium, design: .monospaced))
                 .foregroundStyle(color)
                 .lineLimit(1)

@@ -1,4 +1,5 @@
 import Foundation
+import CryptoKit
 import Darwin
 
 struct WebArticle: Sendable {
@@ -9,6 +10,97 @@ struct WebArticle: Sendable {
     static let maxBytes = 4 * 1024 * 1024
 
     static func budget(_ limit: Int) -> Int { min(18_000, max(1_600, limit * 5 / 4)) }
+
+
+    // This identifier has meaning only within the set of URLs authorized for the current turn.
+    static func reference(_ url: URL) -> String {
+        ArticleLinks.reference(url)
+    }
+
+    static func resolve(_ argument: String, among urls: Set<URL>) -> URL? {
+        if let exact = urls.first(where: { $0.absoluteString == argument }) { return exact }
+        guard argument.hasPrefix("page-") else { return nil }
+        let matches = urls.filter { reference($0) == argument }
+        return matches.count == 1 ? matches.first : nil
+    }
+
+    static let maximumReads = 3
+
+    static func savedBudget(_ limit: Int) -> Int { min(6500, budget(limit) / 2) }
+
+    func focusedEvidence(bytes: Int, question: String, section: String?, offset: Int?, fresh: Bool = false) throws -> String {
+        let start: String.Index
+        if let offset {
+            guard offset >= 0, let index = text.index(text.startIndex, offsetBy: offset, limitedBy: text.endIndex),
+                  index < text.endIndex else { throw NoikosError("Смещение выходит за пределы сохранённой страницы.") }
+            start = index
+        } else if text.utf8.count <= bytes {
+            // A late match should not discard the introduction of a short page.
+            start = text.startIndex
+        } else {
+            start = focusedStart(question: question, section: section)
+        }
+        let budget = max(128, bytes)
+        var used = 0
+        var end = start
+        var boundary = start
+        while end < text.endIndex {
+            let next = text.index(after: end)
+            let cost = text[end..<next].utf8.count
+            guard used + cost <= budget else { break }
+            used += cost
+            if text[end].isWhitespace, used >= budget * 3 / 4 { boundary = next }
+            end = next
+        }
+        if end < text.endIndex, boundary > start { end = boundary }
+        guard end > start else { throw NoikosError("Не удалось выделить фрагмент страницы.") }
+        let snippet = String(text[start..<end])
+        let shortened = start > text.startIndex || end < text.endIndex
+        var row: [String: Any] = ["url": url.absoluteString, "title": title, "snippet": snippet]
+        row["savedDate"] = savedDate
+        if !fresh {
+            let origin = text.distance(from: text.startIndex, to: start)
+            row["startOffset"] = origin
+            row["revision"] = Data(SHA256.hash(data: Data(text.utf8))).base64EncodedString()
+            if end < text.endIndex { row["nextOffset"] = origin + snippet.count }
+        }
+        let source = fresh ? "Оригинал из интернета" : SearchProvider.noikos.rawValue
+        return try toolJSON(["provider": shortened ? source + " · выдержка" : source, "results": [row]])
+    }
+
+    private func focusedStart(question: String, section: String?) -> String.Index {
+        func words(_ input: String) -> [String] {
+            input.lowercased().split { !$0.isLetter && !$0.isNumber }.filter { $0.count >= 3 }.map(String.init)
+        }
+        func root(_ word: String) -> String { word.count >= 6 ? String(word.prefix(5)) : word }
+
+        let section = section?.prefix(180).trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? ""
+        let primary = Set(words(section).map(root))
+        let secondary = Set(words(String(question.prefix(480))).map(root))
+        guard !primary.isEmpty || !secondary.isEmpty else { return text.startIndex }
+
+        let paragraphs = text.split(whereSeparator: \.isNewline)
+        var best = text.startIndex
+        var bestScore = 0
+        for line in paragraphs {
+            // Search long paragraphs in smaller windows so a late match is readable.
+            var start = line.startIndex
+            while start < line.endIndex {
+                let end = line.index(start, offsetBy: 400, limitedBy: line.endIndex) ?? line.endIndex
+                let block = String(line[start..<end])
+                let roots = Set(words(block).map(root))
+                let phrase = !section.isEmpty && block.lowercased().contains(section)
+                let score = roots.intersection(primary).count * 8 + roots.intersection(secondary).count
+                    + (phrase ? 25 : 0)
+                if score > bestScore {
+                    bestScore = score
+                    best = start
+                }
+                start = end
+            }
+        }
+        return best
+    }
 
     /// Keep a lead and excerpts throughout a long article, including the conclusion.
     /// Pass whole paragraphs where possible so tables and short headings stay intact.

@@ -1,4 +1,7 @@
 import XCTest
+#if canImport(NoikosSearchKit)
+import NoikosSearchKit
+#endif
 @testable import NoikosDesktop
 
 final class PortableStorageTests: XCTestCase {
@@ -195,6 +198,37 @@ final class PortableStorageTests: XCTestCase {
         XCTAssertEqual(after.categories.first { $0.id == "models" }?.bytes, 2000)
         XCTAssertEqual(after.categories.first { $0.id == "kiwix" }?.bytes, 1000)
     }
+
+#if canImport(NoikosSearchKit)
+    func testSubscriptionsStayInTheirOwnRootAndRestoreWithoutAutomaticDownloadsOrDeletions() throws {
+        let suite = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        let root = FileManager.default.temporaryDirectory.appending(path: suite)
+        defer {
+            defaults.removePersistentDomain(forName: suite)
+            try? FileManager.default.removeItem(at: root)
+        }
+        let source = root.appending(path: "source")
+        let destination = root.appending(path: "destination")
+        let key = "noikosSearch.news"
+        func local(_ folder: URL) -> String {
+            NoikosSearchPreferences.key(key, database: folder.appending(path: "Search/noikos-search.sqlite3"))
+        }
+        let data = Data(#"{"feeds":[{"url":"https://example.org/rss","title":"News","enabled":true}],"interval":1,"retention":7}"#.utf8)
+        defaults.set(data, forKey: local(source))
+        let path = try PortableSettings.export(from: defaults, to: source)
+        XCTAssertNil(defaults.data(forKey: local(destination)))
+        try FileManager.default.copyItem(at: source, to: destination)
+        XCTAssertFalse(try String(contentsOf: path, encoding: .utf8).contains(root.path))
+        XCTAssertEqual(try PortableSettings.restore(into: defaults, from: destination), 1)
+        XCTAssertEqual(defaults.data(forKey: local(source)), data)
+        let copy = try XCTUnwrap(defaults.data(forKey: local(destination)))
+        let config = try XCTUnwrap(JSONSerialization.jsonObject(with: copy) as? [String: Any])
+        XCTAssertEqual(config["interval"] as? Int, 0)
+        XCTAssertEqual(config["retention"] as? Int, 0)
+        XCTAssertEqual((config["feeds"] as? [[String: Any]])?.first?["url"] as? String, "https://example.org/rss")
+    }
+#endif
 
     func testPortableSettingsRoundTripExcludesUnknownOrSecretKeys() throws {
         let files = FileManager.default

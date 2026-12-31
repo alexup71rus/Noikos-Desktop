@@ -38,6 +38,11 @@ enum ZIMReader {
         guard !query.isEmpty, limit > 0 else { return [] }
         let queryTerms = titleWords(query)
         guard !queryTerms.isEmpty else { return [] }
+        // Some full-text indexes discard punctuation and treat C#, C++ and C alike.
+        let identifiers = Set(queryTerms.filter { $0.contains("#") || $0.contains("+") })
+        func matchesIdentifiers(_ title: String, _ text: String) -> Bool {
+            identifiers.isEmpty || identifiers.isSubset(of: titleWords(title) + titleWords(text))
+        }
         let question = String((question ?? "").prefix(512))
         let context = titleWords(question)
 
@@ -48,7 +53,8 @@ enum ZIMReader {
             let focus = focusWords(section, question: context, query: titleQuery, title: first)
             let hits = try NoikosZIMBridge.read(url, titles: Array(titles.prefix(limit)), focus: focus)
             try Task.checkCancellation()
-            return hits.map { ZIMHit(title: $0.title, path: $0.path, text: $0.text, match: match) }
+            return hits.filter { matchesIdentifiers($0.title, $0.text) }
+                .map { ZIMHit(title: $0.title, path: $0.path, text: $0.text, match: match) }
         }
 
         let titles = candidateTitles(url, query: query, context: context)
@@ -110,12 +116,14 @@ enum ZIMReader {
         let focus = focusWords(section, question: context, query: queryTerms, title: "")
         let results = try NoikosZIMBridge.search(url, query: keywords, focus: focus, limit: limit)
         try Task.checkCancellation()
-        return results.map { ZIMHit(title: $0.title, path: $0.path, text: $0.text, match: .fullText) }
+        return results.filter { matchesIdentifiers($0.title, $0.text) }
+            .map { ZIMHit(title: $0.title, path: $0.path, text: $0.text, match: .fullText) }
     }
 
     private static func titleWords(_ text: String) -> [Substring] {
         text.lowercased().replacingOccurrences(of: "ё", with: "е")
-            .split { !$0.isLetter && !$0.isNumber }
+            .split { !$0.isLetter && !$0.isNumber && $0 != "+" && $0 != "#" }
+            .filter { $0.contains { $0.isLetter || $0.isNumber } }
     }
 
     static func matchesTitle(_ title: String, terms: [Substring]) -> Bool {
@@ -127,10 +135,26 @@ enum ZIMReader {
     private static func inflectedMatch(_ word: Substring, _ term: Substring) -> Bool {
         if word == term { return true }
         let common = word.commonPrefix(with: term).count
+        if common == 3, word.count == 4, term.count == 4 {
+            return ["а", "я"].contains(word.suffix(1)) && ["ы", "и"].contains(term.suffix(1))
+        }
         guard common >= 4 else { return false }
         let endings: Set<Substring> = ["", "а", "я", "у", "ю", "е", "ы", "и", "о", "ь", "ей", "ой",
                                          "ом", "ем", "ов", "ев", "ам", "ям", "ах", "ях", "ая", "ую", "ое", "ые", "ый", "ий"]
         return endings.contains(word.dropFirst(common)) && endings.contains(term.dropFirst(common))
+    }
+
+    private static func isGenitive(_ term: Substring, of noun: Substring) -> Bool {
+        guard term != noun, inflectedMatch(noun, term), let ending = term.last else { return false }
+        let stem = term.dropLast()
+        switch ending {
+        case "ы", "и":
+            return noun.dropLast() == stem && noun.last.map { "аяь".contains($0) } == true
+        case "а", "я":
+            return noun == stem || (noun.dropLast() == stem && noun.last.map { "оеьй".contains($0) } == true)
+        default:
+            return false
+        }
     }
 
     private enum Script {
@@ -165,17 +189,15 @@ enum ZIMReader {
     private static func candidateTitles(_ url: URL, query: String, context: [Substring],
                                         wholeTitle: Bool = false, uniqueContext: Bool = false) -> [String] {
         let terms = titleWords(query)
-        let meaningful = terms.filter { !stopWords.contains(String($0)) }
-        let lowercaseLatin = script(of: terms) == .latin && query.first?.isLowercase == true
-        let capitalizedNames = query.split { !$0.isLetter && !$0.isNumber }
-            .filter { $0.first?.isUppercase == true }
-            .flatMap { titleWords(String($0)) }
         let first = Array(terms.prefix(12))
         var prefixes = [query]
         for offset in first.indices where !stopWords.contains(String(first[offset])) {
             let word = first[offset]
             if word.count >= 4 {
                 prefixes.append(String(word))
+                if word.count == 4 && (word.hasSuffix("ы") || word.hasSuffix("и")) {
+                    prefixes.append(String(word.dropLast()))
+                }
                 if word.count >= 5 { prefixes.append(String(word.prefix(max(4, word.count - 2)))) }
             }
             if offset + 1 < first.count {
@@ -190,6 +212,18 @@ enum ZIMReader {
         let suggested = (try? NoikosZIMBridge.suggestTitles(url, prefixes: Array(unique.prefix(10)))) ?? []
         seen.removeAll()
         let candidates = (listed + suggested).filter { seen.insert($0).inserted }
+        return rankedTitles(candidates, query: query, context: context, wholeTitle: wholeTitle,
+                            uniqueContext: uniqueContext)
+    }
+
+    static func rankedTitles(_ candidates: [String], query: String, context: [Substring] = [],
+                             wholeTitle: Bool = false, uniqueContext: Bool = false) -> [String] {
+        let terms = titleWords(query)
+        let meaningful = terms.filter { !stopWords.contains(String($0)) }
+        let lowercaseLatin = script(of: terms) == .latin && query.first?.isLowercase == true
+        let capitalizedNames = query.split { !$0.isLetter && !$0.isNumber }
+            .filter { $0.first?.isUppercase == true }
+            .flatMap { titleWords(String($0)) }
         let ranked = candidates.compactMap { title -> (title: String, base: [Substring], score: Int)? in
             let words = titleWords(title)
             guard !words.isEmpty else { return nil }
@@ -197,7 +231,9 @@ enum ZIMReader {
             let basename = title.split(separator: "(", maxSplits: 1)
             let base = basename.count == 2 && title.hasSuffix(")") ? titleWords(String(basename[0])) : words
             guard !wholeTitle || base.count == terms.count else { return nil }
-            guard base.contains(where: { $0.count >= 3 && !stopWords.contains(String($0)) }),
+            guard base.contains(where: {
+                ($0.count >= 3 || $0.contains("#") || $0.contains("+")) && !stopWords.contains(String($0))
+            }),
                   !meaningful.isEmpty else { return nil }
             if uniqueContext, base.count == 1, !capitalizedNames.contains(where: { inflectedMatch(base[0], $0) }) {
                 return nil
@@ -220,7 +256,12 @@ enum ZIMReader {
             let qualifierScore = qualifiers.filter { word in
                 (terms + context).contains { inflectedMatch(word, $0) }
             }.count
-            return (title, base, base.count * 30 + (exact ? 10 : 0) + qualifierScore * 5 + (base == words ? 3 : 0))
+            // In a two-word Russian fact query the second, declined noun usually
+            // names the subject. Keep a complete title ahead of either noun.
+            let subject = base.count == 1 && meaningful.count == 2 && !exact && !uniqueContext
+                && isGenitive(meaningful[1], of: base[0])
+            let score = base.count * 30 + (exact ? 10 : 0) + qualifierScore * 5 + (base == words ? 3 : 0)
+            return (title, base, score + (subject ? 15 : 0))
         }.sorted { $0.score > $1.score }
         guard let best = ranked.first else { return [] }
         if uniqueContext, ranked.contains(where: { candidate in

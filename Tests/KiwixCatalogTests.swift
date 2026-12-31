@@ -2,6 +2,23 @@ import XCTest
 @testable import NoikosDesktop
 
 final class KiwixCatalogTests: XCTestCase {
+    func testPropertyQueryPrefersSubjectWithoutDisplacingWholeTitles() {
+        let titles = ["Длина", "Волга", "Масса", "Венера", "Массаи", "Плотность", "Вода"]
+        XCTAssertEqual(ZIMReader.rankedTitles(titles, query: "длина Волги"), ["Волга"])
+        XCTAssertEqual(ZIMReader.rankedTitles(titles, query: "масса венеры"), ["Венера"])
+        XCTAssertEqual(ZIMReader.rankedTitles(titles, query: "плотность воды"), ["Вода"])
+        XCTAssertEqual(ZIMReader.rankedTitles(titles + ["Длина Волги"], query: "длина Волги"), ["Длина Волги"])
+        XCTAssertFalse(ZIMReader.rankedTitles(titles, query: "Венера масса").contains("Массаи"))
+        XCTAssertTrue(ZIMReader.rankedTitles(titles, query: "длина Волги", wholeTitle: true).isEmpty)
+    }
+
+    func testTitleRankingKeepsProgrammingLanguageSymbols() {
+        for title in ["C", "C++", "C#"] {
+            XCTAssertEqual(ZIMReader.rankedTitles(["C++", "C#", "C"], query: title), [title])
+        }
+        XCTAssertEqual(ZIMReader.rankedTitles(["C", "C#", "C++"], query: "язык C#"), ["C#"])
+    }
+
     private let host = "https://lb.download.kiwix.org/zim/test/"
 
     private func parse(_ links: String, start: Int = 0, total: Int = 1) throws -> KiwixPage {

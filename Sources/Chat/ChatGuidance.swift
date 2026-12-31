@@ -25,6 +25,8 @@ struct ChatGuidance: Codable, Equatable, Sendable {
     var hasSkill = false
     var atLimit = false
     var awaitsLink: Bool?
+    // Absent until this turn has saved web results; true after a read attempt.
+    var savedSearchReadAttempted: Bool?
 
     // Keep system guidance minimal and non-redundant: tool schemas themselves
     // describe available functions. Only add non-obvious routing constraints.
@@ -38,8 +40,19 @@ struct ChatGuidance: Codable, Equatable, Sendable {
         if awaitsLink == true && names.contains("web_search") && !names.contains("web_read") {
             instructions.append(search == .noikos ? rules.savedReader : rules.linkReader)
         }
+        if let savedSearchReadAttempted {
+            if names.contains("web_read") {
+                if savedSearchReadAttempted {
+                    instructions.append("Для фактов с сайта используй текст из web_read. Если сведений мало, отдельно прочитай нужный раздел или следующий результат. Скажи, какие сведения подтвердить не удалось.")
+                } else {
+                    instructions.append("Карточки Noikos Search — ориентиры. Перед фактическим ответом по сайтам вызови web_read отдельно с ID лучшей страницы. Если нужны только ссылки, перечисли источники: кликабельные ссылки уже приложены. Если хватает текста Kiwix, чтение сайта не нужно.")
+                }
+            } else {
+                instructions.append("Карточки Noikos Search — ориентиры. Скажи, если нужные сведения со страниц остались непроверенными. Ссылки на найденные страницы уже приложены.")
+            }
+        }
         if let group {
-            if tools.count == 1, [.kiwix, .web].contains(group) {
+            if tools.count == 1, tools[0].name != "web_read", [.kiwix, .web].contains(group) {
                 instructions.append(DefaultResources.render(rules.forceLookup, ["group": group.rawValue, "tool": tools[0].name]))
             } else if !tools.isEmpty {
                 instructions.append(DefaultResources.render(rules.selectedSource, ["group": group.rawValue]))
@@ -49,7 +62,11 @@ struct ChatGuidance: Codable, Equatable, Sendable {
             let offline = tools.contains(where: ToolGroup.kiwix.includes)
             if web {
                 if search == .wikipedia { instructions.append(rules.wikipedia) }
-                if offline && search != .noikos { instructions.append(rules.offlineOnly) }
+                if offline && search == .noikos && !hasSkill {
+                    instructions.append("web_search проверяет сохранённые страницы и включённые архивы Kiwix. Учитывай дату источника.")
+                } else if offline && search != .noikos {
+                    instructions.append(rules.offlineOnly)
+                }
             } else if offline {
                 instructions.append(rules.noWeb)
             }

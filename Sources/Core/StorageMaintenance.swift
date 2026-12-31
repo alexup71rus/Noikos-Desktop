@@ -1,5 +1,8 @@
 import Foundation
 import CryptoKit
+#if canImport(NoikosSearchKit)
+import NoikosSearchKit
+#endif
 
 enum StorageMaintenance {
     struct CategoryUsage: Identifiable, Sendable {
@@ -313,6 +316,7 @@ enum PortableSettings {
         "tools.mcp.enabled",
         "tools.web",
         "tools.web.provider",
+        "tools.web.noikosAllowsFreshRead",
         "noikosSearch.capacityGB",
         "noikosSearch.batch",
         "tools.web.preferRussianDomains",
@@ -359,8 +363,27 @@ enum PortableSettings {
         dataRoot.appending(path: filename)
     }
 
-    private static func snapshot(from defaults: UserDefaults) -> [String: Entry] {
+    private static func searchPreferences(in root: URL) -> [String: String] {
+#if canImport(NoikosSearchKit)
+        let database = root.appending(path: "Search/noikos-search.sqlite3")
+        return Dictionary(uniqueKeysWithValues: NoikosSearchPreferences.portableKeys.map {
+            ($0, NoikosSearchPreferences.key($0, database: database))
+        })
+#else
+        return [:]
+#endif
+    }
+
+    private static func snapshot(from defaults: UserDefaults, in root: URL) -> [String: Entry] {
         var values: [String: Entry] = [:]
+#if canImport(NoikosSearchKit)
+        for (key, local) in searchPreferences(in: root) {
+            if let data = defaults.data(forKey: local),
+               let safe = NoikosSearchPreferences.portableValue(data, for: key) {
+                values[key] = .data(safe)
+            }
+        }
+#endif
         for key in portableKeys {
             guard let raw = defaults.object(forKey: key) else { continue }
             if let data = raw as? Data {
@@ -384,7 +407,7 @@ enum PortableSettings {
 
     @discardableResult
     static func export(from defaults: UserDefaults = .standard, to dataRoot: URL = DesktopPaths.root) throws -> URL {
-        let values = snapshot(from: defaults)
+        let values = snapshot(from: defaults, in: dataRoot)
         try FileManager.default.createDirectory(at: dataRoot, withIntermediateDirectories: true,
                                                 attributes: [.posixPermissions: 0o700])
         let encoder = JSONEncoder()
@@ -406,6 +429,15 @@ enum PortableSettings {
         guard envelope.version == 1 else { throw NoikosError("Неподдерживаемая версия файла настроек.") }
         let allowed = Set(portableKeys)
         var restored = 0
+#if canImport(NoikosSearchKit)
+        for (key, local) in searchPreferences(in: dataRoot) {
+            if case .data(let data) = envelope.values[key],
+               let safe = NoikosSearchPreferences.portableValue(data, for: key) {
+                defaults.set(safe, forKey: local)
+                restored += 1
+            }
+        }
+#endif
         for (key, entry) in envelope.values where allowed.contains(key) {
             switch entry {
             case .bool(let v): defaults.set(v, forKey: key)
@@ -428,13 +460,13 @@ enum PortableSettings {
     static func restoreIfFresh(into defaults: UserDefaults = .standard, from dataRoot: URL = DesktopPaths.root) -> Int {
         let url = fileURL(in: dataRoot)
         guard FileManager.default.fileExists(atPath: url.path) else { return 0 }
-        let hasExisting = portableKeys.contains { defaults.object(forKey: $0) != nil }
+        let hasExisting = (portableKeys + Array(searchPreferences(in: dataRoot).values)).contains { defaults.object(forKey: $0) != nil }
         if hasExisting {
             // Previous releases did not record ownership. Adopt a matching
             // file before controllers have a chance to change the defaults.
             if let data = try? Data(contentsOf: url),
                let saved = try? JSONDecoder().decode(Envelope.self, from: data), saved.version == 1,
-               saved.values == snapshot(from: defaults) {
+               saved.values == snapshot(from: defaults, in: dataRoot) {
                 track(data, at: url, in: defaults)
             }
             return 0

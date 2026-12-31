@@ -1,6 +1,9 @@
 import AppKit
 import Combine
 import SwiftUI
+#if canImport(NoikosSearchKit)
+import NoikosSearchKit
+#endif
 
 @main
 @MainActor
@@ -97,6 +100,9 @@ final class ApplicationController: NSObject, NSApplicationDelegate, ObservableOb
         Task.detached(priority: .background) {
             _ = StorageMaintenance.cleanOrphanedTemporaryFiles()
         }
+#if canImport(NoikosSearchKit)
+        NoikosNews.setActive(true, database: PublicTools.indexURL)
+#endif
         NSApp.mainMenu = makeMenu()
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
         if let button = statusItem.button {

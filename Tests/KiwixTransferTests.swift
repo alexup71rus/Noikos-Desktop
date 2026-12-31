@@ -201,6 +201,52 @@ final class KiwixTransferTests: XCTestCase {
         XCTAssertEqual(reopened.archives.first?.enabled, false)
     }
 
+#if canImport(NoikosSearchKit)
+    func testNoikosSearchCombinesEnabledKiwixWithSavedPagesInAutomaticChat() async throws {
+        let bytes = try Self.syntheticZIM()
+        let archive = KiwixArchive(id: UUID(), book: nil, title: "Test ZIM",
+                                   size: Int64(bytes.count), indexed: false, enabled: true)
+        let fixture = try ChatFixture(kiwixArchives: [archive])
+        defer { fixture.close() }
+        try bytes.write(to: fixture.root.appending(path: "Kiwix").appending(path: archive.id.uuidString + ".zim"))
+        try await fixture.withModel()
+        fixture.hub.webEnabled = true
+        fixture.hub.webSearchProvider = .noikos
+        var pages: [String] = []
+        for number in 1...5 {
+            let url = "https://fixture.example/page-\(number)"
+            _ = try await PublicTools.localSearch(fixture.hub.searchDatabase, request: [
+                "op": "add", "url": url, "title": "ZSIG note \(number)", "text": "ZSIG entry \(number)."
+            ])
+            pages.append(url)
+        }
+
+        for (number, pinned, enabled) in [(0, false, true), (1, true, true), (2, false, false)] {
+            let combined = enabled && !pinned
+            fixture.hub.kiwix.setEnabled(enabled, for: archive.id)
+            let engine = ScriptedEngine([
+                { _, _ in Reply(text: "", calls: [.init(name: "web_search", arguments: ["query": "zsig"])]) },
+                { turns, _ in
+                    let evidence = try XCTUnwrap(turns.last { $0.role == "tool" }?.text)
+                    XCTAssertTrue(evidence.contains("ZSIG note"))
+                    XCTAssertEqual(evidence.contains("Статья: ZSIG"), combined)
+                    XCTAssertEqual(evidence.contains("Zircon Signal is a fictional experiment"), combined)
+                    return Reply(text: "Готово.")
+                }
+            ])
+            let chat = fixture.session(engine, history: "chat-\(number)")
+            chat.selectedGroup = pinned ? .web : nil
+            chat.draft = "Найди сведения о ZSIG"
+            chat.send()
+            try await fixture.wait { !chat.busy }
+            let answer = try XCTUnwrap(chat.items.last)
+            XCTAssertEqual(Set(answer.sources.map { $0.url.absoluteString }), Set(pages))
+            XCTAssertEqual(answer.references.map(\.archive), combined ? ["Test ZIM"] : [])
+            XCTAssertEqual(answer.activities.first?.search?.articles.map(\.title), combined ? ["ZSIG"] : [])
+        }
+    }
+#endif
+
     func testAddingArchiveToAnOpenChatEnablesOfflineVoiceSearchAndRemovingItClearsSelection() async throws {
         let fixture = try ChatFixture()
         defer { fixture.close() }

@@ -46,6 +46,34 @@ struct SearchPage: Codable, Identifiable {
     var snippet: String?
     var published: String?
     var savedDate: String?
+    var nextOffset: Int?
+    var startOffset: Int?
+    var revision: String?
+    var match: String?
+    var matchLabel: String {
+        switch match {
+        case "title": " · заголовок"
+        case "subject": " · по теме"
+        case "phrase": " · фраза"
+        case "near": " · слова рядом"
+        case "all": " · все слова"
+        case "partial": " · часть слов"
+        default: ""
+        }
+    }
+
+    func checkContinuation(after previous: [ToolActivity]) throws {
+        guard let revision, let startOffset, startOffset > 0 else { return }
+        for item in previous.reversed() {
+            if let prior = item.search?.pages.first(where: { $0.url == url })?.revision {
+                guard prior == revision else {
+                    throw NoikosError("Копия страницы обновилась. Начни чтение заново с offset=0.")
+                }
+                return
+            }
+        }
+    }
+
     var savedDateLabel: String? { savedDate.map { "Копия от \($0)" } }
     var id: URL { url }
 }

@@ -73,6 +73,11 @@ struct ToolsPreferences: View {
                             Text("В этой сборке нет Noikos Search. Выберите другую поисковую систему.").foregroundStyle(.secondary)
                         }
 #endif
+#if canImport(NoikosSearchKit)
+                        if hub.webSearchProvider == .noikos {
+                            Toggle("Дополнять из интернета", isOn: $hub.noikosAllowsFreshRead)
+                        }
+#endif
                         if hub.webSearchProvider == .duckDuckGo || hub.webSearchProvider == .langSearch {
                             Toggle("Предпочитать русскоязычные сайты", isOn: $hub.preferRussianSearchDomains)
                         }
@@ -91,11 +96,11 @@ struct ToolsPreferences: View {
                 Text("Интернет")
             } footer: {
                 if hub.webSearchProvider == .noikos {
-                    Text("Поиск и чтение ссылок используют только сохранённые страницы. Сначала запустите индексацию или перенесите базу с другого устройства.")
+                    Text(hub.noikosAllowsFreshRead
+                         ? "Поиск работает по сохранённым страницам. Для загрузки оригинала Noikos спросит разрешение."
+                         : "Noikos ищет и читает сохранённые страницы.")
                 } else if hub.needsSearchKey(hub.webSearchProvider) {
-                    Text("Добавьте ключ \(hub.webSearchProvider.rawValue), чтобы начать поиск.")
-                } else {
-                    Text("DuckDuckGo и Википедия работают без ключа. Ключи LangSearch и Brave Search хранятся в Связке ключей macOS.")
+                    Text("Нужен ключ \(hub.webSearchProvider.rawValue).")
                 }
             }
         }.formStyle(.grouped)

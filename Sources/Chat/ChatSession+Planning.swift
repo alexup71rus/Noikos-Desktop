@@ -9,7 +9,9 @@ struct ChatToolPlan {
     let voice: VoiceSources?
     var renderedInstantSkills = Set<String>()
     var webUnavailable = false
+    var blockOnlineWeb = false
     var awaitsLink = false
+    var savedSearchReadAttempted: Bool?
     var unavailableMCP: String?
 }
 
@@ -79,7 +81,8 @@ extension ChatSession {
         }
         let guidance = ChatGuidance(group: plan.pinnedGroup ?? active.values.first(where: \.isAuthored)?.source,
                                     automaticSearch: plan.pinnedSkill == nil, hasSkill: !active.isEmpty, atLimit: atLimit,
-                                    awaitsLink: plan.awaitsLink ? true : nil)
+                                    awaitsLink: plan.awaitsLink ? true : nil,
+                                    savedSearchReadAttempted: plan.savedSearchReadAttempted)
         let system = usesJoyCaption ? instructions.joined(separator: "\n")
             : guidance.instruction(tools: tools, prefix: instructions, search: hub.webSearchProvider)
         return (system, guidance, generation)
@@ -137,6 +140,6 @@ extension ChatSession {
             if !needsGenericCall { tools.removeAll { $0.name == "mcp_call" } }
             tools += typed
         }
-        return tools.filter { !ScreenRequestControl.reserved($0.name) }
+        return tools.filter { !ScreenRequestControl.reserved($0.name) && !(plan.blockOnlineWeb && ToolGroup.web.includes($0)) }
     }
 }

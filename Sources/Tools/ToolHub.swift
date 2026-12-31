@@ -10,6 +10,14 @@ enum ChatToolCatalog {
 }
 
 enum CoreToolSpecs {
+    static func savedWebRead(allowFresh: Bool) -> ToolSpec {
+        let options = ["section", "offset"] + (allowFresh ? ["fresh"] : [])
+        let summary = "Читать сохранённую страницу. В url передай ссылку текущего запроса или page-ID из поиска. section — нужный раздел, offset — значение next_offset для продолжения."
+        let fresh = " Если копии недостаточно, fresh=true запросит разрешение на загрузку оригинала."
+        return .object("web_read", summary + (allowFresh ? fresh : ""), ["url"],
+                       optional: options, typed: ["offset": "integer", "fresh": "boolean"])
+    }
+
     static let webRead = ToolSpec.object("web_read",
         "Прочитать текст страницы по HTTPS-ссылке из сообщения или результатов web_search.", ["url"])
 
@@ -94,6 +102,10 @@ final class ToolHub: ObservableObject {
     @Published var preferRussianSearchDomains: Bool {
         didSet { defaults.set(preferRussianSearchDomains, forKey: "tools.web.preferRussianDomains") }
     }
+    @Published var noikosAllowsFreshRead: Bool {
+        didSet { defaults.set(noikosAllowsFreshRead, forKey: "tools.web.noikosAllowsFreshRead") }
+    }
+
     @Published var webEnabled: Bool { didSet { defaults.set(webEnabled, forKey: "tools.web") } }
     @Published var factsEnabled: Bool { didSet { defaults.set(factsEnabled, forKey: "tools.facts.enabled") } }
     @Published var libraryEnabled: Bool { didSet { defaults.set(libraryEnabled, forKey: "tools.library.enabled") } }
@@ -169,6 +181,7 @@ final class ToolHub: ObservableObject {
         hasBraveKey = hasSecret("brave")
         searchPreference = defaults.string(forKey: "tools.web.provider").flatMap(SearchProvider.init(rawValue:))
         preferRussianSearchDomains = defaults.object(forKey: "tools.web.preferRussianDomains") as? Bool ?? true
+        noikosAllowsFreshRead = defaults.bool(forKey: "tools.web.noikosAllowsFreshRead")
         webEnabled = defaults.object(forKey: "tools.web") as? Bool ?? false
         factsEnabled = defaults.object(forKey: "tools.facts.enabled") as? Bool ?? true
         libraryEnabled = defaults.object(forKey: "tools.library.enabled") as? Bool ?? true
@@ -210,8 +223,35 @@ final class ToolHub: ObservableObject {
         return tools
     }
 
+    func resolveWebRead(_ call: ToolCall, question: String, allowedURLs: Set<URL>) throws -> URL {
+        let local = webSearchProvider == .noikos
+        let links = ArticleLinks(question, offline: local)
+        guard !links.forbidsReading else { throw NoikosError("Чтение ссылок запрещено в этом сообщении.") }
+        let raw = try Self.requiredText(call.arguments["url"], field: "url")
+        let permitted = Set(links.urls).union(allowedURLs)
+        guard let url = WebArticle.resolve(raw, among: permitted) else {
+            throw NoikosError("Можно прочитать только ссылку из текущего сообщения или разрешённых результатов поиска.")
+        }
+        _ = try WebArticle.publicHost(url)
+        return url
+    }
+
+    func freshWebReadURL(_ call: ToolCall, question: String, allowedURLs: Set<URL>) throws -> URL? {
+        guard call.name == "web_read", call.arguments["fresh"] as? Bool == true else { return nil }
+        guard webEnabled, webSearchProvider == .noikos, noikosAllowsFreshRead else {
+            throw NoikosError("Дополнение из интернета выключено.")
+        }
+        guard !ArticleLinks(question).forbidsInternet else {
+            throw NoikosError("Дополнение из интернета запрещено в этом сообщении.")
+        }
+        guard call.arguments["offset"] == nil else {
+            throw NoikosError("Смещение относится к сохранённой копии. Для оригинала укажи только ссылку или раздел.")
+        }
+        return try resolveWebRead(call, question: question, allowedURLs: allowedURLs)
+    }
+
     func execute(_ call: ToolCall, question: String? = nil, allowedReadURLs: Set<URL> = [],
-                 contextLimit: Int = ContextWindow.fallback,
+                 contextLimit: Int = ContextWindow.fallback, freshReadApproved: Bool = false,
                  onRead: () -> Void = {}) async throws -> String {
         guard specs().contains(where: { $0.name == call.name }) else {
             throw NoikosError("Инструмент недоступен.")
@@ -222,33 +262,35 @@ final class ToolHub: ObservableObject {
         }
         switch call.name {
         case "web_read":
-            let raw = try required("url")
-            let links = ArticleLinks(question ?? "", offline: webSearchProvider == .noikos)
-            guard !links.forbidsReading else {
-                throw NoikosError("Чтение ссылок запрещено в этом сообщении.")
-            }
-            let url: URL
-            if let fromQuestion = try? links.resolve(raw) {
-                url = fromQuestion
-            } else if let parsed = URL(string: raw), allowedReadURLs.contains(parsed) {
-                url = parsed
-            } else {
-                throw NoikosError("Можно прочитать только ссылку из сообщения или результатов поиска.")
-            }
-            _ = try WebArticle.publicHost(url)
-            onRead()
             let provider = webSearchProvider
-            let page = try await provider == .noikos
-                ? PublicTools.savedPage(url, database: searchDatabase) : webRead(url)
+            let question = question ?? ""
+            let freshURL = try freshWebReadURL(call, question: question, allowedURLs: allowedReadURLs)
+            guard freshURL == nil || freshReadApproved else {
+                throw NoikosError("Для загрузки оригинала нужно подтверждение.")
+            }
+            let url = try freshURL ?? resolveWebRead(call, question: question, allowedURLs: allowedReadURLs)
+            onRead()
+            let local = provider == .noikos && freshURL == nil
+            let page = try await local ? PublicTools.savedPage(url, database: searchDatabase) : webRead(url)
             try Task.checkCancellation()
-            guard webEnabled, webSearchProvider == provider else { throw NoikosError("Настройки поиска изменились.") }
-            return try page.evidence(bytes: WebArticle.budget(contextLimit) - 480, offline: provider == .noikos)
+            guard webEnabled, webSearchProvider == provider, freshURL == nil || noikosAllowsFreshRead else {
+                throw NoikosError("Настройки поиска изменились.")
+            }
+            if provider == .noikos {
+                return try page.focusedEvidence(bytes: WebArticle.savedBudget(contextLimit),
+                                                question: ArticleLinks(question).request, section: args["section"] as? String,
+                                                offset: args["offset"] as? Int, fresh: freshURL != nil)
+            }
+            return try page.evidence(bytes: WebArticle.budget(contextLimit) - 480)
         case "web_search":
             let query = try required("query")
             guard ArticleLinks(query).urls.isEmpty else {
                 throw NoikosError("Для страницы по ссылке используй web_read. В поиск передавай только ключевые слова.")
             }
             let provider = webSearchProvider
+            guard provider == .noikos || !ArticleLinks(question ?? "").forbidsInternet else {
+                throw NoikosError("Поиск в интернете запрещён в этом сообщении.")
+            }
             guard !needsSearchKey(provider) else {
                 throw NoikosError("Сохраните ключ \(provider.rawValue) в настройках инструментов.")
             }

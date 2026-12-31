@@ -2,13 +2,13 @@ import XCTest
 @testable import NoikosDesktop
 
 final class ContextGaugeTests: XCTestCase {
-    func testPercentageRoundingAndEstimate() {
-        func label(_ tokens: Int, estimated: Bool = false) -> String {
-            ContextUsage(tokens: tokens, limit: 8192).percentage(estimated: estimated)
+    func testPercentageRounding() {
+        func label(_ tokens: Int) -> String {
+            ContextUsage(tokens: tokens, limit: 8192).percentage
         }
 
         XCTAssertEqual(label(4670), "57%")
-        XCTAssertEqual(label(2700, estimated: true), "≈33%")
+        XCTAssertEqual(label(2700), "33%")
         XCTAssertEqual(label(0), "0%")
         XCTAssertEqual(label(1), "<1%")
         XCTAssertEqual(label(8191), "99%")

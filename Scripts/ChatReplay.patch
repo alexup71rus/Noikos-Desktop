@@ -1,6 +1,20 @@
 --- ChatReplay.swift
 +++ ChatReplay.swift
-@@ -8,7 +8,10 @@
+@@ -1,15 +1,23 @@
+ import Foundation
+ import CryptoKit
+
+-/// Only addresses typed in this turn are candidates. Never follow a URL supplied
+-/// by the model, a retrieved page, an attachment, or an earlier conversation.
++/// Extracts links the user typed in this turn. The tool hub can also allow
++/// addresses from search results returned in the same turn.
+ struct ArticleLinks {
+     private static let detector = try? NSDataDetector(types: NSTextCheckingResult.CheckingType.link.rawValue)
++    private static let internetRestriction =
++        #"\b(?:без (?:интернета|сети|доступа к (?:сети|интернету))|(?:только|работай) (?:в )?офлайн|офф?лайн|"# +
++        #"(?:без выхода|не (?:надо |нужно |стоит )?(?:использу\w*|выход\w*|переход\w*|подключа\w*|заход\w*|ходи\w*|лезь\w*|ищи\w*|искать))"# +
++        #"\s+(?:(?:в|к) )?(?:интернет\w*|сет[ьи])|"# +
++        #"offline|without (?:the )?internet|no (?:internet|network)|do not (?:use|access) (?:the )?(?:internet|web)|don['’]t (?:use|access) (?:the )?(?:internet|web))\b"#
      let urls: [URL]
      let request: String
 
@@ -12,14 +26,36 @@
          let input = text.replacingOccurrences(of: #"\:"#, with: ":").replacingOccurrences(of: #"\/"#, with: "/")
          var found: [URL] = []
          var prompt = input
-@@ -44,7 +47,9 @@
+         let matches = Self.detector?.matches(in: input, range: NSRange(input.startIndex..., in: input)) ?? []
+@@ -42,17 +50,30 @@
+         else { return nil }
+         return urls.first
      }
 
++    var forbidsInternet: Bool {
++        request.range(of: Self.internetRestriction, options: .regularExpression) != nil
++    }
++
      var forbidsReading: Bool {
 -        request.range(of: #"\b(?:не (?:надо |нужно |стоит )?(?:открыва|открыт|чита|прочита|переход|заход|загружа|ходи|используй интернет|лезь)|без (?:перехода|интернета|открытия)|do not (?:open|read|visit|fetch)|don['’]t (?:open|read|visit|fetch))"#, options: .regularExpression) != nil
-+        if !offline, request.range(of: #"\b(?:не (?:надо |нужно |стоит )?используй интернет|без интернета)"#,
-+                                   options: .regularExpression) != nil { return true }
-+        return request.range(of: #"\b(?:не (?:надо |нужно |стоит )?(?:открыва|открыт|чита|прочита|переход|заход|загружа|ходи|лезь)|без (?:перехода|открытия)|do not (?:open|read|visit|fetch)|don['’]t (?:open|read|visit|fetch))"#, options: .regularExpression) != nil
++        if !offline && forbidsInternet { return true }
++        // A restriction on internet access still allows reading a saved copy.
++        let readingRequest = request.replacingOccurrences(of: Self.internetRestriction, with: " ", options: .regularExpression)
++        return readingRequest.range(of: #"\b(?:не (?:надо |нужно |стоит )?(?:открыва|открыт|чита|прочита|переход|заход|загружа|ходи|лезь)|без (?:перехода|открытия)|do not (?:open|read|visit|fetch)|don['’]t (?:open|read|visit|fetch))"#, options: .regularExpression) != nil
      }
 
      func resolve(_ argument: String) throws -> URL {
+         guard !forbidsReading, let url = urls.first(where: { $0.absoluteString == argument }) else {
+             throw NoikosError("Можно прочитать только ссылку из текущего сообщения пользователя.")
+         }
+         return url
++    }
++
++    /// Valid only among addresses allowed for the current turn.
++    static func reference(_ url: URL) -> String {
++        let hash = SHA256.hash(data: Data(url.absoluteString.utf8)).prefix(8).map { String(format: "%02x", $0) }.joined()
++        return "page-" + hash
+     }
+ }
+
+ /// Rules shared by the device and Studio. A loader belongs to the current

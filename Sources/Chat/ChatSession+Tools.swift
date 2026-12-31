@@ -71,7 +71,7 @@ extension ChatSession {
     }
 
     func execute(_ call: ToolCall, remote: Bool, limit: Int, preceding: [Turn], voice: VoiceSources?,
-                 allowedReadURLs: Set<URL> = []) async throws -> String {
+                 allowedReadURLs: Set<URL> = [], includeKiwix: Bool = false) async throws -> String {
         let row = items.count - 1
         let idx = items[row].activities.count
         let binding = runtime.binding(call.name)
@@ -81,7 +81,8 @@ extension ChatSession {
         let detail = Self.json(mcpCall?.arguments ?? call.arguments)
         let mcpTitle = mcpCall.map { $0.command.route.server + " · " + $0.command.name }
         let localSearch = hub.webSearchProvider == .noikos && ToolGroup.web.toolNames.contains(call.name)
-        let title = localSearch ? "Noikos Search" : mcpTitle ?? binding?.title ?? availableSkills.first { $0.artifactTool == call.name }?.title ?? ToolActivity.label(call.name)
+        let searchTitle = includeKiwix ? "Noikos Search + Kiwix" : "Noikos Search"
+        let title = localSearch ? searchTitle : mcpTitle ?? binding?.title ?? availableSkills.first { $0.artifactTool == call.name }?.title ?? ToolActivity.label(call.name)
         self[response: row].status = nil
         let readsPersonalData = localSearch || mcpCall != nil || binding?.destination != nil ||
             (binding?.privateRead ?? (call.name.hasPrefix("library_") || ["fact_search", "kiwix_search"].contains(call.name)))
@@ -101,15 +102,16 @@ extension ChatSession {
             }
         }
         do {
+            let freshURL = try hub.freshWebReadURL(call, question: items[row - 1].text, allowedURLs: allowedReadURLs)
             let privateRead = remote && readsPersonalData
-            let outbound = !localSearch && (binding?.network ?? ToolGroup.web.toolNames.contains(call.name))
+            let outbound = freshURL != nil || !localSearch && (binding?.network ?? ToolGroup.web.toolNames.contains(call.name))
             let searchProvider = hub.webSearchProvider
             let trusted = active.values.allSatisfy { skills.isBundled($0.id) }
             let weather = trusted && binding.map { hub.isBuiltInWeather($0, skills: skills) } == true
             let voiceRead = voice.map { sources in
                 binding.map { sources.permits($0, runtime: runtime) } ?? sources.permitsRead(call.name)
             } ?? false
-            if mutates || ((privateRead || outbound) && !weather && !voiceRead) {
+            if mutates || freshURL != nil || ((privateRead || outbound) && !weather && !voiceRead) {
                 // No invisible approval prompt while the user is talking. Refuse any
                 // newly introduced action outside the spoken read-only menu.
                 guard voice == nil else { throw NoikosError("Это действие доступно только в чате.") }
@@ -120,6 +122,8 @@ extension ChatSession {
                     explanation += "MCP · \(server.displayEndpoint) → \(tool)\n\n"
                 } else if call.name == "web_search", !localSearch {
                     explanation += "Запрос получит \(searchProvider.rawValue).\n\n"
+                } else if let freshURL {
+                    explanation += "Загрузить оригинал страницы из интернета:\n\(freshURL.absoluteString)\n\n"
                 } else if outbound { explanation += "Этот запрос будет отправлен в интернет.\n\n" }
                 if call.name == "fact_add", hub.facts.count == ToolHub.factLimit, let oldest = hub.facts.last {
                     explanation += "Память заполнена. Новый факт заменит «\(oldest.text)».\n\n"
@@ -131,8 +135,11 @@ extension ChatSession {
                 let keepLookups = items[row].completedWriteIDs.isEmpty && items[row].toolTurns.contains { turn in
                     turn.calls.contains { ChatReplay.retains($0.name, live: false) }
                 }
-                if approved || keepLookups { self[response: row].interruption = nil }
-                guard approved else { throw ToolApprovalDenied() }
+                if approved || keepLookups || freshURL != nil { self[response: row].interruption = nil }
+                guard approved else {
+                    if freshURL != nil { throw NoikosError("Загрузка оригинала отменена.") }
+                    throw ToolApprovalDenied()
+                }
                 if ToolGroup.web.toolNames.contains(call.name), searchProvider != hub.webSearchProvider {
                     throw NoikosError("Поисковая система изменилась. Подтвердите новый запрос.")
                 }
@@ -217,7 +224,7 @@ extension ChatSession {
                     throw NoikosError("Инструмент больше недоступен.")
                 }
                 let response = try await hub.execute(call, question: items[row - 1].text, allowedReadURLs: allowedReadURLs,
-                                                     contextLimit: limit, onRead: beganReading)
+                                                     contextLimit: limit, freshReadApproved: freshURL != nil, onRead: beganReading)
                 if !mutates { try Task.checkCancellation() }
                 if call.name == "kiwix_search" {
                     let match = try JSONDecoder().decode(KiwixResults.self, from: Data(response.utf8))
@@ -227,10 +234,29 @@ extension ChatSession {
                     let seen = Set(items[row].references.map(\.id))
                     self[response: row].references += match.results.filter { !seen.contains($0.id) }
                 } else if ToolGroup.web.toolNames.contains(call.name) {
-                    let evidence = try SearchEvidence.web(response)
+                    var evidence = try SearchEvidence.web(response)
+                    if call.name == "web_read", call.arguments["offset"] != nil {
+                        try evidence.pages.first?.checkContinuation(after: items[row].activities)
+                    }
+                    if includeKiwix, toolsEnabled, hub.kiwixEnabled, hub.kiwix.enabledCount > 0,
+                       let query = call.arguments["query"] as? String {
+                        let match = try? await hub.kiwix.search(query.trimmingCharacters(in: .whitespacesAndNewlines),
+                                                                question: items[row - 1].text)
+                        try Task.checkCancellation()
+                        guard toolsEnabled, hub.webEnabled, hub.webSearchProvider == .noikos else {
+                            throw NoikosError("Настройки поиска изменились.")
+                        }
+                        if hub.kiwixEnabled, hub.kiwix.enabledCount > 0 {
+                            evidence = SearchEvidence(provider: evidence.provider + " + Kiwix", pages: evidence.pages,
+                                                      articles: match?.results ?? [], unavailable: match?.unavailable ?? ["Kiwix"])
+                            let seen = Set(items[row].references.map(\.id))
+                            self[response: row].references += evidence.articles.filter { !seen.contains($0.id) }
+                        }
+                    }
                     self[response: row].activities[idx].search = evidence
                     result = ContextMemory.searchResult(evidence, limit: limit, preceding: preceding,
-                                                        readingPage: call.name == "web_read")
+                                                        readingPage: call.name == "web_read",
+                                                        query: call.arguments["query"] as? String)
                     let seen = Set(items[row].sources.map(\.url))
                     self[response: row].sources += evidence.pages.filter { !seen.contains($0.url) }
                 } else {

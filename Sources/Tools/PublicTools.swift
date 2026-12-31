@@ -57,6 +57,7 @@ enum PublicTools {
                       (try? WebArticle.publicHost(url)) != nil,
                       var result = searchResult(url: address, title: item["title"], snippet: item["snippet"]) else { return nil }
                 result["savedDate"] = savedDate(item["updated_at"])
+                result["match"] = item["match"] as? String
                 return result
             }
         case .duckDuckGo:

@@ -1,4 +1,3 @@
-import CryptoKit
 import Foundation
 
 extension ContextMemory {
@@ -7,8 +6,23 @@ extension ContextMemory {
     }
 
     static func searchResult(_ evidence: SearchEvidence, limit: Int, preceding: [Turn] = [],
-                             readingPage: Bool = false) -> String {
-        var result = SearchExcerpt(evidence)
+                             readingPage: Bool = false, query: String? = nil) -> String {
+        let savedCards = !readingPage && (evidence.provider == SearchProvider.noikos.rawValue ||
+                                          evidence.provider == SearchProvider.noikos.rawValue + " + Kiwix")
+        var result = SearchExcerpt(evidence, savedCards: savedCards, query: query)
+        if readingPage {
+            if let page = evidence.pages.first, let start = page.startOffset, let body = page.snippet,
+               let source = result.sources.first {
+                let next = page.nextOffset.map { "\nnext_offset: \($0)" } ?? ""
+                return "\(result.provider)\n\noffset: \(start)\(next)\n\n\(source.heading)\n\(body)"
+            }
+            // The reader already bounded this contiguous passage. Preserve headings and table rows.
+            if result.sources.count == 1, let body = evidence.pages.first?.snippet,
+               body.utf8.count <= WebArticle.savedBudget(limit) {
+                result.sources[0].facts = [body]
+            }
+            return result.render(bytes: WebArticle.budget(limit))
+        }
         let searchIDs = searchCallIDs(preceding)
         var seen: [String: Set<String>] = [:]
         for turn in preceding where turn.role == "tool" && searchIDs.contains(turn.callID ?? "") {
@@ -27,20 +41,55 @@ extension ContextMemory {
             seen[source.id, default: []].formUnion(source.facts.map(SearchExcerpt.normalized))
             return prior == nil || !source.facts.isEmpty ? source : nil
         }
-        result.sources = Array(sources.prefix(evidence.pages.isEmpty ? 3 : 5))
+        let pages = sources.filter { !$0.id.hasPrefix("kiwix:") }.prefix(5)
+        let articles = sources.filter { $0.id.hasPrefix("kiwix:") }.prefix(3)
+        // Give each source type space before adding further matches.
+        result.sources = Array(pages.prefix(1)) + articles.prefix(1) + pages.dropFirst() + articles.dropFirst()
+        if savedCards, !pages.isEmpty, !articles.isEmpty {
+            result.sources[1].minimumPassageBytes = 360
+            // An exact archive article is stronger evidence than an incidental mention on the web.
+            if result.sources[1].titleFit > result.sources[0].titleFit {
+                result.sources.swapAt(0, 1)
+            }
+        }
         if hasSources && result.sources.isEmpty { result.notes.append("Эти источники уже приведены выше.") }
-        return result.render(bytes: readingPage ? WebArticle.budget(limit) : max(1200, limit * 3 / 4))
+        return result.render(bytes: max(1200, limit * 3 / 4),
+                             minimumSources: pages.isEmpty || articles.isEmpty ? 0 : 2)
     }
 
     static func searchResultForHistory(_ text: String, limit: Int) -> String {
         compactSearchResult(text, bytes: max(720, limit / 4))
     }
 
+    // Keep an exact prefix, including whitespace. The reader counts Swift
+    // characters, whereas the context budget is measured in UTF-8 bytes.
+    private static func compactSavedPage(_ text: String, bytes: Int) -> String? {
+        let blocks = text.split(separator: "\n\n", maxSplits: 2, omittingEmptySubsequences: false)
+        guard blocks.count == 3, blocks[1].hasPrefix("offset: "),
+              let start = Int(blocks[1].prefix(while: { $0 != "\n" }).dropFirst(8)),
+              (0...262144).contains(start) else { return nil }
+        let lines = blocks[2].split(separator: "\n", maxSplits: 2, omittingEmptySubsequences: false)
+        guard lines.count == 3 else { return nil }
+        let header = "\(blocks[0])\n\noffset: \(start)\nnext_offset: "
+        let citation = "\n\n\(lines[0])\n\(lines[1])\n"
+        let budget = max(64, bytes - header.utf8.count - citation.utf8.count - 6)
+        var used = 0
+        let prefix = lines[2].prefix { character in
+            used += character.utf8.count
+            return used <= budget
+        }
+        guard !prefix.isEmpty, prefix.endIndex != lines[2].endIndex else { return text }
+        return header + String(start + prefix.count) + citation + prefix
+    }
+
     static func compactSearchResult(_ text: String, bytes: Int) -> String {
         guard text.utf8.count > bytes else { return text }
         // Search failures are JSON. Legacy successful searches used plain text.
         guard text.first(where: { !$0.isWhitespace }) != "{" else { return text }
-        if let result = SearchExcerpt(text: text) {
+        if let page = compactSavedPage(text, bytes: bytes) { return page }
+        if var result = SearchExcerpt(text: text) {
+            // Older transcripts recorded only the end of the original passage.
+            result.notes.removeAll { $0.hasPrefix("next_offset: ") }
             return result.render(bytes: bytes, keepingCitations: true)
         }
         guard !text.contains("\n\n") else { return text }
@@ -54,32 +103,56 @@ extension ContextMemory {
             var facts: [String]
             var host: String? = nil
             var separator: String { heading.hasPrefix("[") ? " | " : "\n" }
-            var minimumBytes: Int { facts.first.map { min(90, $0.utf8.count + 1) } ?? 0 }
+            var minimumPassageBytes: Int? = nil
+            var titleFit = 0
+            var minimumBytes: Int {
+                if let minimumPassageBytes {
+                    return min(minimumPassageBytes, facts.joined(separator: separator).utf8.count + 1)
+                }
+                return facts.first.map { min(90, $0.utf8.count + 1) } ?? 0
+            }
         }
 
         let provider: String
         var notes: [String] = []
         var sources: [Source] = []
 
-        init(_ evidence: SearchEvidence) {
+        init(_ evidence: SearchEvidence, savedCards: Bool, query: String?) {
+            func titleFit(_ title: String) -> Int {
+                guard savedCards, let query, !query.isEmpty else { return 0 }
+                func key(_ value: String) -> String {
+                    value.lowercased().replacingOccurrences(of: "ё", with: "е")
+                        .replacingOccurrences(of: "\u{301}", with: "")
+                        .split(whereSeparator: \.isWhitespace).joined(separator: " ")
+                }
+                let target = key(query)
+                if key(title) == target { return 2 }
+                if let end = title.firstIndex(of: "("), key(String(title[..<end])) == target { return 1 }
+                return 0
+            }
+
             provider = Self.label(evidence.provider, bytes: 100)
             // Keep the UI's page numbers even when a previous call already
             // supplied a particular page. Adjacent rows share one passage.
             for (index, page) in evidence.pages.enumerated() {
                 let title = Self.label(page.title, bytes: 144)
-                let address = Self.address(page.url)
+                let address = savedCards ? WebArticle.reference(page.url) + " · " + Self.label(page.url.host ?? "", bytes: 72) : Self.address(page.url)
+                if let offset = page.nextOffset {
+                    notes.append("next_offset: \(offset)")
+                }
                 let date = (page.savedDateLabel ?? page.published).map { " · " + Self.label($0, bytes: 40) } ?? ""
                 // Providers sometimes prepend the same title to the extract.
                 let facts = Self.facts(page.snippet ?? "").filter { Self.normalized($0) != Self.normalized(title) }
-                sources.append(Source(id: Self.webID(address),
-                                      heading: "[\(index + 1)] \(title)\n\(address)\(date)",
-                                      facts: facts, host: page.url.host?.lowercased()))
+                let passages = savedCards ? Self.cardHint(facts, query: query) : facts
+                sources.append(Source(id: Self.webID(address.components(separatedBy: " · ")[0]),
+                                      heading: "[\(index + 1)] \(title)\n\(address)\(date)\(savedCards ? page.matchLabel : "")",
+                                      facts: passages, host: page.url.host?.lowercased(), titleFit: titleFit(page.title)))
             }
             for article in evidence.articles {
-                let name = Self.label(article.title, bytes: 144)
+                let name = Self.label(article.title, bytes: 640)
                 let archive = Self.label(article.archive, bytes: 100)
                 sources.append(Source(id: "kiwix:\(archive)\n\(name)", heading: "Статья: \(name)\nАрхив: \(archive)",
-                                      facts: Self.facts(article.text)))
+                                      facts: Self.facts(article.text), titleFit: titleFit(article.title)))
             }
             if sources.isEmpty { notes.append("Совпадений нет.") }
             if !evidence.unavailable.isEmpty {
@@ -127,15 +200,15 @@ extension ContextMemory {
             guard !sources.isEmpty else { return nil }
         }
 
-        func render(bytes: Int, keepingCitations: Bool = false) -> String {
+        func render(bytes: Int, keepingCitations: Bool = false, minimumSources: Int = 0) -> String {
             let header = [provider] + notes
             let headerSize = header.joined(separator: "\n\n").utf8.count
             var required = headerSize
-            let sources = self.sources.filter { source in
+            let sources = self.sources.enumerated().compactMap { index, source -> Source? in
                 let cost = source.heading.utf8.count + 2 + source.minimumBytes
-                guard keepingCitations || required + cost <= bytes else { return false }
+                guard keepingCitations || index < minimumSources || required + cost <= bytes else { return nil }
                 required += cost
-                return true
+                return source
             }
             let passages = sources.map { $0.facts.joined(separator: $0.separator) }
             // The small retry budget is soft when provenance is expensive.
@@ -164,10 +237,55 @@ extension ContextMemory {
             var complete = ""
             for fact in source.facts {
                 let next = complete.isEmpty ? fact : complete + source.separator + fact
-                guard next.utf8.count <= bytes else { break }
+                guard next.utf8.count <= bytes else {
+                    if source.minimumPassageBytes != nil {
+                        let separator = complete.isEmpty ? "" : source.separator
+                        let remaining = bytes - complete.utf8.count - separator.utf8.count
+                        if remaining >= 100 {
+                            complete += separator + ChatReplay.excerpt(fact, bytes: remaining - 3)
+                        }
+                    }
+                    break
+                }
                 complete = next
             }
             return complete.isEmpty ? ChatReplay.excerpt(text, bytes: bytes - 3) : complete
+        }
+
+        static func cardHint(_ facts: [String], query: String?) -> [String] {
+            func words(_ text: String) -> [Substring] {
+                text.split { !$0.isLetter && !$0.isNumber }.filter { $0.count >= 3 }
+            }
+            func key(_ word: Substring) -> String { String(word.lowercased().prefix(5)) }
+
+            let terms = Set(words(query ?? "").map(key))
+            var best: (fact: String, anchor: String.Index, score: Int)?
+            for fact in facts where !terms.isEmpty {
+                let matches = words(fact).filter { terms.contains(key($0)) }
+                let score = Set(matches.map(key)).count
+                if let match = matches.first, score > (best?.score ?? 0) {
+                    best = (fact, match.startIndex, score)
+                }
+            }
+
+            guard let fact = best?.fact ?? facts.first(where: { $0.count >= 55 }) ?? facts.first else { return [] }
+            let limit = 130
+            guard fact.count > limit else { return [fact] }
+            var start = fact.startIndex
+            if let anchor = best?.anchor, fact.distance(from: start, to: anchor) > limit - 30 {
+                start = fact.index(anchor, offsetBy: -30)
+                if let boundary = fact[start..<anchor].firstIndex(where: \.isWhitespace) {
+                    start = fact.index(after: boundary)
+                }
+            }
+            let left = start == fact.startIndex ? "" : "…"
+            let tail = fact[start...]
+            guard tail.count > limit - left.count else { return [left + tail] }
+            let prefix = tail.prefix(limit - left.count - 1)
+            if let end = prefix.lastIndex(where: \.isWhitespace), prefix.distance(from: prefix.startIndex, to: end) >= 100 {
+                return [left + prefix[..<end] + "…"]
+            }
+            return [left + prefix + "…"]
         }
 
         private static func line(_ value: String) -> String {
@@ -189,9 +307,10 @@ extension ContextMemory {
                 if retained.count != query.count { parts?.percentEncodedQueryItems = retained.isEmpty ? nil : retained }
             }
             let address = parts?.string ?? url.absoluteString
-            if address.utf8.count <= 240 { return address }
-            let hash = SHA256.hash(data: Data(address.utf8)).prefix(6).map { String(format: "%02x", $0) }.joined()
-            return label(url.host ?? "", bytes: 120) + "#" + hash
+            if address.utf8.count <= 240 {
+                return address == url.absoluteString ? address : address + " · " + WebArticle.reference(url)
+            }
+            return WebArticle.reference(url) + " · " + label(url.host ?? "", bytes: 72)
         }
 
         private static func facts(_ text: String) -> [String] {
