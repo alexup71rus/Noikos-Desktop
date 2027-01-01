@@ -18,6 +18,7 @@ final class SystemSpeechInput: DialogueInput {
     private var automatic = false
     private var finalReceived = false
     private var latest = ""
+    private var activity = Activity()
     private var timeout: Task<Void, Never>?
 
     init(dictating: Bool = false) { self.dictating = dictating }
@@ -51,11 +52,13 @@ final class SystemSpeechInput: DialogueInput {
         let format = input.outputFormat(forBus: 0)
         guard format.sampleRate > 0, format.channelCount > 0 else { throw NoikosError("Микрофон недоступен.") }
         self.engine = engine
-        Self.tap(input, format: format, request: request) { [weak self] value in
+        Self.tap(input, format: format, request: request) { [weak self] rms, duration in
             Task { @MainActor in
                 guard let self, self.id == current, !self.finishing else { return }
-                self.onEvent?(.level(value))
-                if self.automatic && value > 0.095 && !self.latest.isEmpty { self.schedulePause() }
+                self.onEvent?(.level(min(1, rms * 6)))
+                guard self.id == current, !self.finishing else { return }
+                self.activity.append(rms: rms, duration: duration)
+                if self.automatic && !self.latest.isEmpty && self.activity.paused { self.finish() }
             }
         }
         configurationObserver = VoiceMicrophone.observeInterruption(of: engine) { [weak self] message in
@@ -74,8 +77,9 @@ final class SystemSpeechInput: DialogueInput {
                 if let text, !text.isEmpty, text != self.latest {
                     self.latest = text
                     self.onEvent?(.partial(text))
-                    if self.automatic && !self.finishing { self.schedulePause() }
+                    if self.id == current, !self.finishing { self.activity.resetPause() }
                 }
+                guard self.id == current else { return }
                 if final || (message != nil && self.finishing) {
                     self.finalReceived = true
                     self.stopCapture()
@@ -89,13 +93,14 @@ final class SystemSpeechInput: DialogueInput {
 
     private nonisolated static func tap(_ input: AVAudioInputNode, format: AVAudioFormat,
                                         request: SFSpeechAudioBufferRecognitionRequest,
-                                        level: @escaping @Sendable (Double) -> Void) {
+                                        level: @escaping @Sendable (Double, Double) -> Void) {
         input.installTap(onBus: 0, bufferSize: 2048, format: format) { buffer, _ in
             request.append(buffer)
             guard let samples = buffer.floatChannelData?[0], buffer.frameLength > 0 else { return }
             let energy = UnsafeBufferPointer(start: samples, count: Int(buffer.frameLength))
                 .reduce(0.0) { $0 + Double($1 * $1) }
-            level(min(1, sqrt(energy / Double(buffer.frameLength)) * 6))
+            let frames = Double(buffer.frameLength)
+            level(sqrt(energy / frames), frames / buffer.format.sampleRate)
         }
     }
 
@@ -103,15 +108,7 @@ final class SystemSpeechInput: DialogueInput {
         guard !finishing else { return }
         automatic = true
         if finalReceived { deliver(.final(latest)) }
-        else if !latest.isEmpty { schedulePause() }
-    }
-
-    private func schedulePause() {
-        timeout?.cancel()
-        timeout = Task { [weak self] in
-            try? await Task.sleep(for: .milliseconds(880))
-            if !Task.isCancelled { self?.finish() }
-        }
+        else if !latest.isEmpty && activity.paused { finish() }
     }
 
     func finish() {
@@ -152,7 +149,41 @@ final class SystemSpeechInput: DialogueInput {
         recognizer = nil
         onEvent = nil
         latest = ""
+        activity = Activity()
         finishing = false
         finalReceived = false
+    }
+
+    struct Activity {
+        private var noiseFloor = 0.003
+        private var speech = 0.0
+        private var quiet = 0.0
+        private var lowLevelRun: (rms: Double, duration: Double)?
+
+        var paused: Bool { quiet >= (speech >= 2.5 ? 1.55 : 0.88) || (lowLevelRun?.duration ?? 0) >= 1.55 }
+
+        mutating func append(rms: Double, duration: Double) {
+            if rms > max(0.007, noiseFloor * 2.5) {
+                speech += duration
+                quiet = 0
+                // A steady low background can sit above the quiet gate. Track
+                // it separately so it does not raise the threshold for speech.
+                if rms > 0.012 { lowLevelRun = nil }
+                else if let run = lowLevelRun, abs(rms - run.rms) <= 0.0008 {
+                    lowLevelRun?.duration += duration
+                } else {
+                    lowLevelRun = (rms, duration)
+                }
+            } else {
+                lowLevelRun = nil
+                quiet += duration
+                noiseFloor += (rms - noiseFloor) * min(1, duration / 0.5)
+            }
+        }
+
+        mutating func resetPause() {
+            quiet = 0
+            lowLevelRun = nil
+        }
     }
 }

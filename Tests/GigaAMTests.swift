@@ -66,6 +66,43 @@ final class GigaAMTests: XCTestCase {
         XCTAssertTrue(try FileManager.default.contentsOfDirectory(atPath: root.path).isEmpty)
     }
 
+    func testLiveDecodesLongSpeechInSegmentsBeforeSubmittingTheFullTurn() throws {
+        let runtime = TestGigaAMDecoder()
+        let live = GigaAMUtterance(runtime: runtime, automatic: true)
+        let pcm = [Float](repeating: 0.05, count: 512)
+        var events = [TinyASREvent]()
+
+        // Speak continuously for 25.6 seconds, past the 24-second decoder window.
+        for _ in 0..<800 { events += try live.append(pcm) }
+        XCTAssertEqual(runtime.decoded, [24 * 16_000])
+        XCTAssertTrue(events.contains(.partial("Часть 1")))
+        XCTAssertFalse(events.contains { if case .final = $0 { return true }; return false })
+
+        runtime.state = .ended
+        XCTAssertFalse(try live.append(pcm).contains(.final("Часть 1 Часть 2")))
+        runtime.state = .quiet
+        for _ in 0..<12 {
+            XCTAssertEqual(try live.append(pcm), [.level(Double(Float(0.05)) * 3.5)])
+        }
+
+        // Speech after a pause cancels the tentative endpoint. A later pause sends both segments.
+        runtime.state = .speaking
+        XCTAssertEqual(try live.append(pcm), [.level(Double(Float(0.05)) * 3.5)])
+        runtime.state = .ended
+        _ = try live.append(pcm)
+        runtime.state = .quiet
+        var final: String?
+        for _ in 0..<25 {
+            for event in try live.append(pcm) {
+                if case .final(let text) = event { final = text }
+            }
+            if final != nil { break }
+        }
+        XCTAssertEqual(final, "Часть 1 Часть 2")
+        XCTAssertEqual(runtime.decoded.count, 2)
+        XCTAssertLessThan(runtime.decoded[1], 24 * 16_000)
+    }
+
     func testOfficialRussianRecordingWhenSupplied() throws {
         let environment = ProcessInfo.processInfo.environment
         guard let root = environment["NOIKOS_TEST_GIGAAM_ROOT"], let wav = environment["NOIKOS_TEST_GIGAAM_WAV"] else {
@@ -102,4 +139,18 @@ final class GigaAMTests: XCTestCase {
         let liveText = try XCTUnwrap(final)
         XCTAssertTrue(liveText.contains("У лукоморья дуб зелёный"), liveText)
     }
+}
+
+
+private final class TestGigaAMDecoder: GigaAMDecoding {
+    var state = GigaAMRuntime.SpeechActivity.speaking
+    var decoded: [Int] = []
+
+    func transcribe(_ audio: [Float]) throws -> String {
+        decoded.append(audio.count)
+        return "Часть \(decoded.count)"
+    }
+
+    func activity(in audio: ArraySlice<Float>) throws -> GigaAMRuntime.SpeechActivity { state }
+    func resetActivity() {}
 }

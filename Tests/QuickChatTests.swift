@@ -50,7 +50,7 @@ final class QuickChatTests: XCTestCase {
         try await checkSingleChunkReply(quick: true, pairs: 21)
     }
 
-    func testCompactTranscriptSwitchesToLazyLayoutWhileSending() async throws {
+    func testCompactTranscriptKeepsReplyAnchorWhenGrowingPastPanelHeight() async throws {
         try await checkSingleChunkReply(quick: true, pairs: 20)
     }
 

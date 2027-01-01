@@ -167,7 +167,7 @@ final class SpriteEventPlaybackTests: XCTestCase {
         XCTAssertEqual(width(at: 0, event: .click), 24)
         XCTAssertEqual(width(at: 1, event: .dragging), 24)
         XCTAssertEqual(width(at: 1, event: .dragging, immediate: false), 24)
-        _ = width(at: 1.3, event: .dragging, immediate: false)
+        XCTAssertEqual(width(at: 1.3, event: .dragging, immediate: false), 24)
         XCTAssertEqual(width(at: 1.6, event: .dragging, immediate: false), 12)
         XCTAssertEqual(width(at: 2, event: .happy), 12)
     }
@@ -177,8 +177,9 @@ final class SpriteEventPlaybackTests: XCTestCase {
         let track = try XCTUnwrap(sprite.motionLibrary.first { $0.id == "custom" })
         let playback = try CompanionAnimation.track(track).play(on: .sprite(sprite), loops: true)
         let sequence = try XCTUnwrap(sprite.sequence)
-        XCTAssertEqual(sequence.stillFrame(track: track.id).width, 24)
-        XCTAssertEqual(sequence.sample(track: track.id, elapsed: 0.55).0, "rest")
+        let (fallback, fallbackFrame) = sequence.sample(track: track.id, elapsed: 0.55)
+        XCTAssertEqual(fallback, "rest")
+        XCTAssertTrue(fallbackFrame === sequence.first)
         let motion = SpriteMotion()
 
         func width(at time: TimeInterval, playback: CompanionPlayback?) -> Int? {

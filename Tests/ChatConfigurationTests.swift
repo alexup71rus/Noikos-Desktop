@@ -456,8 +456,7 @@ final class ChatConfigurationTests: XCTestCase {
         chat.draft = "Найди гайд"
         chat.send()
         try await data.wait { chat.approval != nil || !chat.busy }
-        chat.answer(true)
-        try await data.wait { !chat.busy }
+        XCTAssertNil(chat.approval)
         XCTAssertEqual(chat.items.last?.text, "Готово")
         // Verify ToolHub allows reading a search-result URL while still rejecting unrelated URLs.
         XCTAssertThrowsError(try {

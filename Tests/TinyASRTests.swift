@@ -123,6 +123,45 @@ final class TinyASRTests: XCTestCase {
         XCTAssertEqual(failures, 1)
     }
 
+    func testSystemSpeechEndpointKeepsShortRepliesFastAndLetsLongSpeechResume() {
+        var short = SystemSpeechInput.Activity()
+        short.append(rms: 0.02, duration: 0.5)
+        short.append(rms: 0.002, duration: 0.8)
+        XCTAssertFalse(short.paused)
+        short.append(rms: 0.002, duration: 0.1)
+        XCTAssertTrue(short.paused)
+
+        var long = SystemSpeechInput.Activity()
+        long.append(rms: 0.02, duration: 40)
+        long.append(rms: 0.002, duration: 1.1)
+        XCTAssertFalse(long.paused)
+        long.append(rms: 0.012, duration: 0.06)
+        long.append(rms: 0.002, duration: 1.5)
+        XCTAssertFalse(long.paused)
+        long.append(rms: 0.002, duration: 0.1)
+        XCTAssertTrue(long.paused)
+    }
+
+    func testSystemSpeechEndpointDetectsSteadyLowBackgroundAfterQuietSpeech() {
+        var activity = SystemSpeechInput.Activity()
+        for chunk in 0..<900 {
+            let rms = chunk.isMultiple(of: 3) ? 0.0105 : 0.0085
+            activity.append(rms: rms, duration: 0.05)
+            XCTAssertFalse(activity.paused)
+        }
+
+        for chunk in 0..<30 {
+            let rms = chunk.isMultiple(of: 2) ? 0.009 : 0.0094
+            activity.append(rms: rms, duration: 0.05)
+            XCTAssertFalse(activity.paused)
+        }
+        activity.resetPause()
+        activity.append(rms: 0.009, duration: 0.1)
+        XCTAssertFalse(activity.paused)
+        activity.append(rms: 0.009, duration: 1.5)
+        XCTAssertTrue(activity.paused)
+    }
+
     func testNativeModelStreamsAndEndsATurnThenRestartsForManualSubmission() throws {
         let runtime = try makeRuntime()
         let samples = try russianSpeech()
@@ -196,8 +235,8 @@ final class TinyASRTests: XCTestCase {
         let last = try XCTUnwrap(audibleWindows.last)
         let speech = samples[max(0, first - 2 * frame)..<min(samples.count, last + 3 * frame)]
         let leading = [Float](repeating: 0, count: 20 * frame)
-        let pause = [Float](repeating: 0, count: 70 * frame)
-        let trailing = [Float](repeating: 0, count: 125 * frame)
+        let pause = [Float](repeating: 0, count: 100 * frame)
+        let trailing = [Float](repeating: 0, count: 200 * frame)
         let audio = leading + speech + pause + speech + trailing
 
         let utterance = try TinyASRUtterance(runtime: runtime, language: "ru", automatic: true)

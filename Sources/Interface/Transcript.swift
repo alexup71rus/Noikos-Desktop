@@ -106,8 +106,11 @@ struct Transcript: View {
             let scrollToAnswer: (UUID) -> Void = { reader.scrollTo(AnswerStart(id: $0), anchor: .top) }
             let items = chat.messages
             let spacing: CGFloat = 13
-            let lazy = CGFloat(items.count - 1) * spacing >= ApplicationController.maximumTranscriptHeight
-            let rows = ForEach(Array(items.enumerated()), id: \.element.id) { index, item in
+            // Keep the stack and scroll anchors alive as a short conversation grows.
+            // SwiftUI needs stable IDs, not a second copy of every message on each token.
+            let positions = items.indices.lazy.map { (index: $0, id: items[$0].id) }
+            let rows = ForEach(positions, id: \.id) { index, _ in
+                let item = items[index]
                 VStack(spacing: spacing) {
                     if index == 0 || item.createdAt.timeIntervalSince(items[index - 1].createdAt) > 1800 {
                         Text(verbatim: item.createdAt.formatted(.dateTime.day().month().hour().minute()
@@ -119,15 +122,7 @@ struct Transcript: View {
                 }
             }
             let history = ScrollView {
-                // Measure short conversations exactly. Once spacing alone fills the
-                // panel, offscreen rows cannot affect its size.
-                Group {
-                    if lazy {
-                        LazyVStack(alignment: .leading, spacing: spacing) { rows }
-                    } else {
-                        VStack(alignment: .leading, spacing: spacing) { rows }
-                    }
-                }
+                LazyVStack(alignment: .leading, spacing: spacing) { rows }
                 .padding(.horizontal, 2)
                 .padding(.vertical, 8)
                 .id(end)

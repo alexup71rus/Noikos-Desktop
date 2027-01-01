@@ -205,12 +205,11 @@ final class SkillDesktopTests: XCTestCase {
         XCTAssertEqual(cities, ["Тула", "Тула"])
     }
 
-    @MainActor func testWeatherSkillOverrideStillRequiresApproval() async throws {
+    @MainActor func testEnabledNativeWeatherSkillRunsAutomatically() async throws {
         let bundle = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
             .appending(path: "Vendor/Noikos/Skills/Bundled")
         let fixture = try ChatFixture(bundle: bundle, weather: { _ in
-            XCTFail("User folder's weather binding was executed before approval")
-            return SkillToolOutput(text: "")
+            return SkillToolOutput(text: "Синтетический прогноз")
         })
         defer { fixture.close() }
         try await fixture.withModel()
@@ -226,6 +225,9 @@ final class SkillDesktopTests: XCTestCase {
         let chat = fixture.session(ScriptedEngine([{ _, tools in
             XCTAssertTrue(tools.contains { $0.name == "weather" })
             return Reply(text: "", calls: [ToolCall(name: "weather", arguments: ["city": "Тула"])])
+        }, { messages, _ in
+            XCTAssertTrue(messages.last?.text.contains("Синтетический прогноз") == true)
+            return Reply(text: "Прогноз готов.")
         }]))
         chat.toolsEnabled = true
         chat.selectedSkill = "weather"
@@ -233,9 +235,8 @@ final class SkillDesktopTests: XCTestCase {
         defer { chat.stop() }
         chat.send()
         try await fixture.wait { !chat.busy || chat.approval != nil }
-        XCTAssertNotNil(chat.approval)
-        chat.answer(false)
-        try await fixture.wait { !chat.busy }
+        XCTAssertNil(chat.approval)
+        XCTAssertEqual(chat.items.last?.text, "Прогноз готов.")
     }
 
     @MainActor func testSwitchRestoresLegacyAndPartialSelectionAcrossLaunches() async throws {

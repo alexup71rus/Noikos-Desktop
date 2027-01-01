@@ -64,13 +64,15 @@ extension ChatSession {
         let runtime = Self.runtimeDescription(profile: request.remote, localID: request.model?.id ?? "",
                                               limit: request.limit, vision: request.capabilities.vision)
         var previousCalls = Set<String>()
+        var toolBudget = ToolCallBudget()
         let searchProvider = toolPreferences.searchProvider
         let links = ArticleLinks(items[index - 1].text, offline: searchProvider == .noikos)
         let internetRestricted = links.forbidsInternet
         plan.blockOnlineWeb = internetRestricted && searchProvider != .noikos
         var allowedReadURLs = Set<URL>()
-        var pageReads = 0
+        var didReadPage = false
         var readingFinished = false
+        var voiceToolLimitReached = false
         var repairs = 0
         var toolNamesByStep: [[String]] = []
         var guidanceByStep = [ChatGuidance]()
@@ -79,29 +81,29 @@ extension ChatSession {
         // the chain finishes, including retries of malformed calls.
         var pendingMemory = memory
 
-        for round in 0...ToolSpec.maximumRounds {
+        var firstRound = true
+        while true {
             try Task.checkCancellation()
-            let atLimit = round == ToolSpec.maximumRounds || previousCalls.count >= ToolSpec.maximumCallsPerRequest
-            var tools = atLimit || readingFinished ? [] : try toolCatalog(plan)
+            var tools = readingFinished || voiceToolLimitReached ? [] : try toolCatalog(plan)
             plan.awaitsLink = !links.forbidsReading && links.urls.isEmpty && allowedReadURLs.isEmpty &&
                 tools.contains { $0.name == "web_read" }
             if links.forbidsReading || (links.urls.isEmpty && allowedReadURLs.isEmpty) {
                 tools.removeAll { $0.name == "web_read" }
             }
-            if pageReads > 0 { tools.removeAll { $0.name != "web_read" } }
+            if didReadPage { tools.removeAll { $0.name != "web_read" } }
             if searchProvider == .noikos, let readerIndex = tools.firstIndex(where: { $0.name == "web_read" }) {
                 let allowFresh = toolPreferences.noikosAllowsFreshRead && hub.noikosAllowsFreshRead && !internetRestricted && voice == nil
                 tools[readerIndex] = CoreToolSpecs.savedWebRead(allowFresh: allowFresh)
             }
-            if let screenControl, round == 0, allowTools, conversationToolsEnabled {
+            if let screenControl, firstRound, allowTools, conversationToolsEnabled {
                 tools += screenControl.tools
             }
-            plan.savedSearchReadAttempted = searchProvider == .noikos && !allowedReadURLs.isEmpty ? pageReads > 0 : nil
+            plan.savedSearchReadAttempted = searchProvider == .noikos && !allowedReadURLs.isEmpty ? didReadPage : nil
             let (system, guidance, initialGeneration) = responseInstructions(
                 plan: plan, tools: tools, role: role, screenContext: screenContext,
                 offersLook: screenControl?.inspect != nil, usesJoyCaption: usesJoyCaption,
                 runtime: runtime, hasImages: !messages[0].images.isEmpty,
-                round: round, previousRenderer: previousRenderer, atLimit: atLimit
+                previousRenderer: previousRenderer, atLimit: voiceToolLimitReached
             )
             var generation = initialGeneration
             let usedIDs = Set(messages.compactMap(\.callID))
@@ -114,13 +116,14 @@ extension ChatSession {
             try Task.checkCancellation()
             if generatedWith == nil { generation = ChatGeneration(.automatic) }
             let names = generatedWith ?? []
-            if let screenControl, round == 0, repairs == 0, allowTools, conversationToolsEnabled,
+            if let screenControl, firstRound, repairs == 0, allowTools, conversationToolsEnabled,
                answer.calls.count == 1, let call = answer.calls.first, call.name == ScreenRequestControl.look.name,
                names.contains(call.name) {
                 try await answerScreenQuestion(screenControl, index: index)
                 commitMemory(pendingMemory)
                 return
             }
+            firstRound = false
             if names.contains(ToolSpec.activationName) {
                 let excluded = excludedSkillIDs(voice: voice)
                 let ids = conversationSkills.map(\.id).filter { !excluded.contains($0) }
@@ -159,12 +162,18 @@ extension ChatSession {
                     guard available.contains(where: { $0.name == call.name }) else {
                         throw NoikosError("Инструмент больше недоступен.")
                     }
+                    let continuationNotice = toolBudget.record(call.name)
+                    if voice != nil, continuationNotice != nil {
+                        voiceToolLimitReached = true
+                        break
+                    }
                     let includeKiwix = searchProvider == .noikos && call.name == "web_search" &&
                         pinnedGroup == nil && pinnedSkill == nil && !active.values.contains(where: \.isAuthored) &&
                         available.contains(where: ToolGroup.kiwix.includes)
                     result = try await execute(call, remote: request.remote != nil, limit: request.limit,
                                                preceding: messages + toolRound, voice: voice,
-                                               allowedReadURLs: allowedReadURLs, includeKiwix: includeKiwix)
+                                               allowedReadURLs: allowedReadURLs, includeKiwix: includeKiwix,
+                                               continuationNotice: continuationNotice, budget: &toolBudget)
                     if call.name == "web_search", let pages = items[index].activities.last?.search?.pages {
                         allowedReadURLs.formUnion(pages.map(\.url))
                         if deferTools, plan.awaitsLink, !allowedReadURLs.isEmpty { introducedTools = ["web_read"] }
@@ -213,9 +222,9 @@ extension ChatSession {
                     result = Self.json(failure)
                 }
                 if call.name == "web_read" {
-                    // Page content can lead only to another bounded read, with the original allowlist.
-                    pageReads += 1
-                    readingFinished = pageReads >= WebArticle.maximumReads || searchProvider != .noikos ||
+                    // Page content can lead only to another saved read within the original allowlist.
+                    didReadPage = true
+                    readingFinished = searchProvider != .noikos ||
                         call.arguments["fresh"] as? Bool == true
                 }
                 let outcome = Turn(role: "tool", text: result, callID: call.id, introducedTools: introducedTools)
@@ -232,8 +241,21 @@ extension ChatSession {
                     try await checkpointWrite(row: index, completed: true)
                 }
             }
-            toolRound[0].reasoning = answer.reasoning
-            toolRound[0].responseItems = answer.responseItems
+            if voiceToolLimitReached {
+                let completedCount = toolRound.count - 1
+                guard completedCount > 0 else {
+                    toolNamesByStep.removeLast()
+                    guidanceByStep.removeLast()
+                    generationByStep.removeLast()
+                    continue
+                }
+                // Send only paired calls and results. The original response
+                // items can still include the calls skipped at the limit.
+                toolRound[0].calls = Array(answer.calls.prefix(completedCount))
+            } else {
+                toolRound[0].reasoning = answer.reasoning
+                toolRound[0].responseItems = answer.responseItems
+            }
             messages.append(contentsOf: toolRound)
             if request.settings.autoCompact {
                 ContextMemory.balanceSearchChain(&messages, limit: request.limit)
@@ -325,9 +347,6 @@ extension ChatSession {
     }
 
     private static func validateCalls(_ calls: [ToolCall], tools: [ToolSpec], completed: Set<String>, usedIDs: Set<String>) throws {
-        guard completed.count + calls.count <= ToolSpec.maximumCallsPerRequest else {
-            throw LocalEngineError.invalidToolArguments("Слишком много вызовов. Осталось доступно: \(ToolSpec.maximumCallsPerRequest - completed.count).")
-        }
         // The editor can hold a single draft. Reject incompatible batches
         // before any action runs instead of partially applying them.
         guard calls.count(where: { $0.name == SkillDraft.creationTool.name }) <= 1 else {

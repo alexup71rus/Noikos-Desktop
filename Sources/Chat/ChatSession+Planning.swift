@@ -44,8 +44,7 @@ extension ChatSession {
     /// No discovery, skill activation or capture can happen in the prefill path.
     func responseInstructions(plan: ChatToolPlan, tools: [ToolSpec], role: String, screenContext: String?,
                               offersLook: Bool, usesJoyCaption: Bool, runtime: String, hasImages: Bool = false,
-                              round: Int = 0, previousRenderer: String? = nil,
-                              atLimit: Bool = false) -> (String, ChatGuidance, ChatGeneration) {
+                              previousRenderer: String? = nil, atLimit: Bool = false) -> (String, ChatGuidance, ChatGeneration) {
         // A user-authored skill defines its own output language and format.
         // Avoid giving it a competing language instruction or an unrelated tool catalog.
         var instructions: [String]

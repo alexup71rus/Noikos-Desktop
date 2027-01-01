@@ -3,7 +3,7 @@ import XCTest
 
 @MainActor
 final class VoiceSourcesTests: XCTestCase {
-    func testFastVoiceSearchRunsAndTheNextTypedSearchRequiresApproval() async throws {
+    func testEnabledSearchRunsAutomaticallyForVoiceAndTypedMessages() async throws {
         let voiceQuery = "local trail markers"
         let typedQuery = "opening hours"
         var searches: [String] = []
@@ -47,12 +47,43 @@ final class VoiceSourcesTests: XCTestCase {
 
         chat.send()
         try await fixture.wait { chat.approval != nil || !chat.busy }
-        XCTAssertTrue(try XCTUnwrap(chat.approval).detail.contains(typedQuery))
-        XCTAssertEqual(searches, [voiceQuery])
-        chat.answer(true)
-        try await fixture.wait { !chat.busy }
+        XCTAssertNil(chat.approval)
         XCTAssertEqual(searches, [voiceQuery, typedQuery])
         XCTAssertEqual(chat.items.last?.text, "The search is complete.")
+    }
+
+    func testEnabledVoiceWeatherRunsAfterPrivateLookup() async throws {
+        let bundle = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+            .appending(path: "Vendor/Noikos/Skills/Bundled")
+        let fixture = try ChatFixture(bundle: bundle, weather: { arguments in
+            XCTAssertEqual(arguments["city"] as? String, "Тула")
+            return SkillToolOutput(text: "Синтетический прогноз")
+        })
+        defer { fixture.close() }
+        try await fixture.withModel()
+        try fixture.hub.saveFact(id: nil, text: "Номер билета 716")
+        let chat = fixture.session(ScriptedEngine([
+            { _, tools in
+                XCTAssertTrue(tools.contains { $0.name == "fact_search" })
+                XCTAssertTrue(tools.contains { $0.name == "weather" })
+                return Reply(text: "", calls: [
+                    ToolCall(name: "fact_search", arguments: ["query": "билет"]),
+                    ToolCall(name: "weather", arguments: ["city": "Тула"])
+                ])
+            },
+            { messages, _ in
+                XCTAssertTrue(messages.contains { $0.role == "tool" && $0.text.contains("716") })
+                XCTAssertTrue(messages.last?.text.contains("Синтетический прогноз") == true)
+                return Reply(text: "Готово.")
+            }
+        ]))
+        defer { chat.stop() }
+        var sources = VoiceSources()
+        sources.memory = true
+        chat.send(spokenText: "Какой номер билета и какая погода в Туле?", fastVoice: true, voiceSources: sources)
+        try await fixture.wait { chat.approval != nil || !chat.busy }
+        XCTAssertNil(chat.approval)
+        XCTAssertEqual(chat.items.last?.text, "Готово.")
     }
 
     func testVoiceRejectsUnlistedWritesWithoutWaitingForApproval() async throws {
@@ -75,6 +106,42 @@ final class VoiceSourcesTests: XCTestCase {
         XCTAssertNil(chat.approval)
         XCTAssertFalse(chat.busy)
         XCTAssertTrue(fixture.hub.facts.isEmpty)
+    }
+
+    func testVoiceAnswersFromCompletedLookupsWhenFurtherCallsNeedApproval() async throws {
+        for firstBatchSize in [2, 4] {
+            let fixture = try ChatFixture()
+            defer { fixture.close() }
+            try await fixture.withModel()
+            try fixture.hub.saveFact(id: nil, text: "Синтетический билет 716")
+            let calls = (1...6).map { ToolCall(name: "fact_search", arguments: ["query": "билет \($0)"]) }
+            let completedIDs = calls.prefix(4).map(\.id)
+            let chat = fixture.session(ScriptedEngine([
+                { _, _ in Reply(text: "", calls: Array(calls.prefix(firstBatchSize))) },
+                { _, _ in Reply(text: "", calls: Array(calls.dropFirst(firstBatchSize))) },
+                { messages, tools in
+                    XCTAssertTrue(tools.isEmpty)
+                    XCTAssertEqual(messages.flatMap(\.calls).map(\.id), completedIDs)
+                    XCTAssertEqual(messages.compactMap(\.callID), completedIDs)
+                    return Reply(text: "Ответ по найденным данным.")
+                }
+            ]))
+            defer { chat.stop() }
+            var sources = VoiceSources()
+            sources.memory = true
+            chat.send(spokenText: "Что известно о билетах?", fastVoice: true, voiceSources: sources)
+            try await fixture.wait { chat.approval != nil || !chat.busy }
+
+            XCTAssertNil(chat.approval)
+            let answer = try XCTUnwrap(chat.items.last)
+            XCTAssertEqual(answer.text, "Ответ по найденным данным.")
+            XCTAssertNil(answer.interruption)
+            XCTAssertEqual(answer.activities.compactMap(\.callID), completedIDs)
+            XCTAssertEqual(answer.toolTurns.flatMap(\.calls).map(\.id), completedIDs)
+            XCTAssertEqual(answer.toolTurns.compactMap(\.callID), completedIDs)
+            XCTAssertEqual(answer.guidanceByStep?.count, firstBatchSize == 4 ? 2 : 3)
+            XCTAssertEqual(answer.guidanceByStep?.last?.atLimit, true)
+        }
     }
 
     func testVoiceToolMenuRespectsSourceOptionsAndMasterSwitch() async throws {

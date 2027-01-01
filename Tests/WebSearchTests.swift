@@ -105,9 +105,7 @@ final class WebSearchTests: XCTestCase {
         chat.draft = "Изучи \(address)"
         chat.send()
         try await data.wait { chat.approval != nil || !chat.busy }
-        XCTAssertNotNil(chat.approval)
-        chat.answer(true)
-        try await data.wait { !chat.busy }
+        XCTAssertNil(chat.approval)
         let answer = try XCTUnwrap(chat.items.last)
         XCTAssertEqual(answer.activities.last?.result, WebArticle.AddressError.synthetic.localizedDescription)
         XCTAssertEqual(answer.activities.last?.failed, true)
@@ -441,9 +439,7 @@ final class WebSearchTests: XCTestCase {
         chat.draft = "Найди расписание музея"
         chat.send()
         try await data.wait { chat.approval != nil || !chat.busy }
-        XCTAssertNotNil(chat.approval)
-        chat.answer(true)
-        try await data.wait { !chat.busy }
+        XCTAssertNil(chat.approval)
         await chat.saveForBackground()
         let reopened = data.session(engine)
         XCTAssertEqual(reopened.items.last?.interruption, .outputLimit)
@@ -543,7 +539,33 @@ final class WebSearchTests: XCTestCase {
         }
     }
 
-    @MainActor func testChangingDefaultProviderKeepsTheApprovedDestination() async throws {
+    @MainActor func testSendingPrivateLookupEvidenceToSearchRequiresApproval() async throws {
+        let data = try ChatFixture(webSearch: { _, _, _ in
+            XCTFail("Unapproved private data reached the network search")
+            return ""
+        })
+        defer { data.close() }
+        try await data.withModel()
+        data.hub.webEnabled = true
+        try data.hub.saveFact(id: nil, text: "Номер билета 716")
+        let chat = data.session(ScriptedEngine([
+            { _, _ in Reply(text: "", calls: [ToolCall(name: "fact_search", arguments: ["query": "билет"])]) },
+            { messages, _ in
+                XCTAssertTrue(messages.last?.text.contains("716") == true)
+                return Reply(text: "", calls: [ToolCall(name: "web_search", arguments: ["query": "Номер билета 716"])])
+            }
+        ]))
+        defer { chat.stop() }
+        chat.draft = "Проверь данные билета."
+        chat.send()
+        try await data.wait { chat.approval != nil || !chat.busy }
+        XCTAssertTrue(try XCTUnwrap(chat.approval).detail.contains("Номер билета 716"))
+        chat.answer(false)
+        try await data.wait { !chat.busy }
+        XCTAssertEqual(chat.items.last?.toolTurns.flatMap(\.calls).map(\.name), ["fact_search"])
+    }
+
+    @MainActor func testChangingDefaultProviderKeepsTheConversationDestination() async throws {
         let data = try ChatFixture(webSearch: { query, provider, _ in
             XCTAssertEqual(query, "Swift")
             XCTAssertEqual(provider, .duckDuckGo)
@@ -563,15 +585,13 @@ final class WebSearchTests: XCTestCase {
         chat.selectedGroup = .web
         chat.draft = "Swift"
         chat.send()
-        try await data.wait { chat.approval != nil || !chat.busy }
-        XCTAssertNotNil(chat.approval)
         data.hub.webSearchProvider = .wikipedia
-        chat.answer(true)
-        try await data.wait { !chat.busy }
+        try await data.wait { chat.approval != nil || !chat.busy }
+        XCTAssertNil(chat.approval)
         XCTAssertEqual(chat.items.last?.activities.first?.search?.provider, "DuckDuckGo")
     }
 
-    @MainActor func testApprovedSearchProvidesEvidenceAndClickableSources() async throws {
+    @MainActor func testEnabledSearchProvidesEvidenceAndClickableSources() async throws {
         let live = ProcessInfo.processInfo.environment["NOIKOS_TEST_SEARCH"] == "1"
         let query = "как включить режим энергосбережения на макбуке"
         let data = try ChatFixture(webSearch: { input, provider, russian in
@@ -602,10 +622,8 @@ final class WebSearchTests: XCTestCase {
         chat.selectedGroup = .web
         chat.draft = query
         chat.send()
-        try await data.wait { chat.approval != nil || !chat.busy }
-        XCTAssertTrue(try XCTUnwrap(chat.approval).detail.contains("DuckDuckGo"))
-        chat.answer(true)
-        try await data.wait(seconds: 30) { !chat.busy }
+        try await data.wait(seconds: 30) { chat.approval != nil || !chat.busy }
+        XCTAssertNil(chat.approval)
         let answer = try XCTUnwrap(chat.items.last)
         XCTAssertEqual(answer.text, "Готово")
         XCTAssertFalse(answer.sources.isEmpty)

@@ -129,7 +129,6 @@ struct CompanionFrames {
         missingTrackCount = spec.tracks.count - clips.count
         self.phases = spec.phases
         self.first = first
-        buffer.remember(first, at: url)
     }
 
     var dragTrack: String? { ["drag", "move"].first { clips[$0] != nil } }
@@ -173,10 +172,15 @@ struct CompanionFrames {
     }
 
     func stillFrame(track: String) -> CGImage {
-        guard let url = clips[track]?.files.first else { return first }
+        firstFrame(track: track) ?? first
+    }
+
+    func firstFrame(track: String) -> CGImage? {
+        if track == idle { return first }
+        guard let url = clips[track]?.files.first else { return nil }
         if let image = buffer.image(at: url) { return image }
         // A paused timeline must be able to display a newly selected still immediately.
-        guard let image = FrameBuffer.decode(url) else { return first }
+        guard let image = FrameBuffer.decode(url) else { return nil }
         buffer.remember(image, at: url)
         return image
     }
@@ -195,11 +199,14 @@ struct CompanionFrames {
         }
         let index = clip.index(at: ms)
         let url = clip.files[index]
-        let image = buffer.image(at: url)
+        // The idle pose stays available even if the frame cache is empty.
+        let image = name == idle && index == 0 ? first : buffer.image(at: url)
         for step in (image == nil ? 0 : 1)...3 {
             let next = index + step
             if !clip.loop && next >= clip.files.count { break }
-            buffer.prefetch(clip.files[next % clip.files.count])
+            let nextIndex = next % clip.files.count
+            if name == idle && nextIndex == 0 { continue }
+            buffer.prefetch(clip.files[nextIndex])
         }
         return (name, image)
     }

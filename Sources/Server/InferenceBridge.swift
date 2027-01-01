@@ -6,6 +6,7 @@ import os
 /// to the model as prompt data, and generated calls go back to the client.
 struct InferenceBridge {
     fileprivate typealias Object = [String: Any]
+    private static let maximumToolCallsPerMessage = 12
 
     let engine: any ChatInference
     let model: ModelFile
@@ -245,7 +246,7 @@ struct InferenceBridge {
         if role == "assistant" {
             turn.reasoning = try Self.string(json["reasoning_content"] ?? json["reasoning"], field: "reasoning_content") ?? ""
             if let value = json["tool_calls"], !(value is NSNull) {
-                guard let records = value as? [Object], records.count <= ToolSpec.maximumCallsPerRequest else {
+                guard let records = value as? [Object], records.count <= Self.maximumToolCallsPerMessage else {
                     throw Failure.invalid("Invalid assistant tool_calls.")
                 }
                 turn.calls = try records.map(Self.parseCall)

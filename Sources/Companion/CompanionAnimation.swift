@@ -1,3 +1,4 @@
+import CoreGraphics
 import Foundation
 
 enum CompanionModel {
@@ -123,8 +124,10 @@ enum CompanionAnimation: Identifiable {
         case (.expression(let entry), .live(let character)):
             let clip = try character.loadExpression(entry)
             return CompanionPlayback(item: self, duration: 3, content: .expression(clip), loops: loops)
-        case (.track(let track), .sprite):
-            return CompanionPlayback(item: self, duration: track.duration, content: .track(track.id), loops: loops)
+        case (.track(let track), .sprite(let sprite)):
+            let firstFrame = sprite.sequence?.firstFrame(track: track.id)
+            return CompanionPlayback(item: self, duration: track.duration,
+                                     content: .track(id: track.id, firstFrame: firstFrame), loops: loops)
         case (.reaction(let phase), _):
             return CompanionPlayback(item: self, duration: phase == .idle ? 4 : 3, content: .reaction(phase), loops: loops)
         default: throw LiveCharacterError("Выберите анимацию этой модели.")
@@ -136,7 +139,7 @@ struct CompanionPlayback {
     enum Content {
         case motion(MotionClip)
         case expression(ExpressionClip)
-        case track(String)
+        case track(id: String, firstFrame: CGImage?)
         case reaction(CompanionPhase)
     }
 
@@ -155,11 +158,6 @@ struct CompanionPlayback {
     var phase: CompanionPhase {
         if case .reaction(let phase) = content { return phase }
         return .idle
-    }
-
-    var track: String? {
-        if case .track(let id) = content { return id }
-        return nil
     }
 
     var level: Double {

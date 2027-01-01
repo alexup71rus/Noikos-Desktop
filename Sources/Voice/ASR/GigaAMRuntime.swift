@@ -2,7 +2,7 @@ import Darwin
 import Foundation
 
 /// The two model handles are confined to the same serial queue as the audio decoder.
-final class GigaAMRuntime {
+final class GigaAMRuntime: GigaAMDecoding {
     enum SpeechActivity: Int32 { case quiet, speaking, ended }
 
     private typealias LoadModel = @convention(c) (UnsafePointer<CChar>, UnsafePointer<CChar>, Int32) -> OpaquePointer?
@@ -115,17 +115,25 @@ final class GigaAMRuntime {
     func resetActivity() { resetVAD(vad) }
 }
 
-/// The offline CTC model decodes completed phrases. The local VAD finds the endpoint in Live.
+protocol GigaAMDecoding {
+    func transcribe(_ audio: [Float]) throws -> String
+    func activity(in audio: ArraySlice<Float>) throws -> GigaAMRuntime.SpeechActivity
+    func resetActivity()
+}
+
+/// The offline CTC model decodes bounded segments. The local VAD finds the endpoint in Live.
 final class GigaAMUtterance: TinyASRDecoding {
     private static let maximumSegmentSamples = 24 * 16_000
     private static let leadingSamples = 8_000
-    private let runtime: GigaAMRuntime
+    private let runtime: any GigaAMDecoding
     private var automatic: Bool
     private var audio = [Float]()
     private var segments = [String]()
     private var heardSpeech = false
+    private var speakingSamples = 0
+    private var followingPause: Int?
 
-    init(runtime: GigaAMRuntime, automatic: Bool) {
+    init(runtime: any GigaAMDecoding, automatic: Bool) {
         self.runtime = runtime
         self.automatic = automatic
         runtime.resetActivity()
@@ -143,18 +151,28 @@ final class GigaAMUtterance: TinyASRDecoding {
             let activity = try runtime.activity(in: chunk)
             heardSpeech = heardSpeech || activity != .quiet
             audio.append(contentsOf: chunk)
-            if automatic, activity == .ended {
-                events.append(.final(try finish()))
-                return events
+            if automatic {
+                switch activity {
+                case .speaking:
+                    speakingSamples += chunk.count
+                    followingPause = nil
+                case .ended:
+                    followingPause = 0
+                case .quiet:
+                    followingPause = followingPause.map { $0 + chunk.count }
+                }
+                // VAD has already observed 0.9 s of silence. Leave extra time for longer turns.
+                let extraPause = speakingSamples >= 40_000 ? 9_600 : 0
+                if let followingPause, followingPause >= extraPause {
+                    events.append(.final(try finish()))
+                    return events
+                }
             }
             if automatic, !heardSpeech, audio.count > Self.leadingSamples {
                 audio.removeFirst(audio.count - Self.leadingSamples)
             }
             if audio.count >= Self.maximumSegmentSamples {
-                if automatic {
-                    events.append(.final(try finish()))
-                    return events
-                }
+                // Limit each inference window without sending the turn at the window boundary.
                 let text = try decodeSegment()
                 if !text.isEmpty { events.append(.partial(segments.joined(separator: " "))) }
             }

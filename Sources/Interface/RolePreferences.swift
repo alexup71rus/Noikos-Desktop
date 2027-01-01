@@ -69,30 +69,41 @@ struct SavedRolePrompt: View {
 struct RolePreferences: View {
     @ObservedObject var roles: AssistantRoles
     @State private var filePanel = FilePanelHost()
+    @State private var managedID: String?
     @State private var editing: AssistantRole?
     @State private var removal: AssistantRole?
     @State private var error: String?
 
-    private var defaultRole: AssistantRole {
-        roles.entries.first { $0.id == roles.defaultID } ?? .standard
+    private var managedRole: AssistantRole {
+        roles.entries.first { $0.id == managedID }
+            ?? roles.entries.first { $0.id == roles.defaultID }
+            ?? .standard
     }
 
     var body: some View {
         Section {
-            Picker("По умолчанию", selection: Binding(get: { roles.defaultID }, set: roles.setDefault)) {
-                ForEach(roles.entries) { role in Text(role.name).tag(role.id) }
-            }.accessibilityIdentifier("DefaultRole")
+            HStack {
+                Picker("Роль", selection: Binding(get: { managedRole.id }, set: { managedID = $0 })) {
+                    ForEach(roles.entries) { role in
+                        Text(role.id == roles.defaultID ? role.name + " · по умолчанию" : role.name).tag(role.id)
+                    }
+                }.accessibilityIdentifier("ManageRole")
+                if managedRole.id != roles.defaultID {
+                    Button("Сделать основной") { roles.setDefault(managedRole.id) }
+                        .accessibilityIdentifier("DefaultRole")
+                }
+            }
             LabeledContent("Промпт") {
                 HStack(spacing: 8) {
-                    Button("Изменить…") { editing = defaultRole }
+                    Button("Изменить…") { editing = managedRole }
                     Button("Новая роль…") { editing = .init(id: UUID().uuidString, name: "", instructions: "") }
                     Menu {
                         Button("Создать копию…") {
-                            editing = .init(id: UUID().uuidString, name: "", instructions: defaultRole.instructions)
+                            editing = .init(id: UUID().uuidString, name: "", instructions: managedRole.instructions)
                         }
                         Button("Сохранить как AGENTS.md…", action: export)
-                        if defaultRole.original == nil {
-                            Button("Удалить роль…", role: .destructive) { removal = defaultRole }
+                        if managedRole.original == nil {
+                            Button("Удалить роль…", role: .destructive) { removal = managedRole }
                         }
                     } label: { Image(systemName: "ellipsis.circle") }
                     .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
@@ -100,7 +111,7 @@ struct RolePreferences: View {
                     .background(filePanel)
                 }
             }
-            Text(defaultRole.instructions)
+            Text(managedRole.instructions)
                 .foregroundStyle(.secondary).lineLimit(4).textSelection(.enabled)
                 .frame(maxWidth: .infinity, alignment: .leading)
             if let error { Text(error).foregroundStyle(Color.errorText) }
@@ -125,7 +136,7 @@ struct RolePreferences: View {
     private func export() {
         let panel = NSSavePanel()
         panel.nameFieldStringValue = "AGENTS.md"
-        let instructions = defaultRole.instructions
+        let instructions = managedRole.instructions
         filePanel.present(panel) { url in
             do { try instructions.write(to: url, atomically: true, encoding: .utf8); error = nil }
             catch { self.error = error.localizedDescription }

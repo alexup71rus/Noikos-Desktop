@@ -38,6 +38,8 @@ struct LocalServerSettings: View {
             Section {
                 if catalog.installed.isEmpty {
                     Button("Добавить локальную модель…") { app.openSettings(.models) }
+                } else if !catalog.installed.contains(where: catalog.canUse) {
+                    Button("Проверить локальные модели…") { app.openSettings(.models) }
                 } else {
                     Picker("Модель", selection: $server.modelID) {
                         if server.model == nil { Text("Выберите модель").tag(server.modelID) }
@@ -67,7 +69,7 @@ struct LocalServerSettings: View {
                 }
             } footer: {
                 if server.address?.isLoopback == true {
-                    Text("Подключиться могут только приложения на этом Mac.")
+                    Text("Чтобы подключить iPhone, выберите «Локальная сеть».")
                 } else {
                     Text("iPhone и Mac должны быть в одной сети. HTTP передаёт запросы и ключ без шифрования. Включайте сервер только в доверенной сети.")
                 }
@@ -77,7 +79,7 @@ struct LocalServerSettings: View {
             if let base = server.base {
                 Section(server.address?.isLoopback == true ? "Подключение на Mac" : "Подключить iPhone") {
                     if server.address?.isLoopback == false {
-                        Text("На iPhone откройте «Модели» → «Облако» → «Добавить провайдера». Отсканируйте код или вставьте подключение.")
+                        Text("На iPhone откройте «Модели» → «Облако» → «Подключить Mac». Отсканируйте код или вставьте подключение.")
                             .fixedSize(horizontal: false, vertical: true)
                         HStack(spacing: 10) {
                             Button { showCode = true } label: { Label("Показать QR-код", systemImage: "qrcode") }

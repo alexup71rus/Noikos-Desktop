@@ -2,10 +2,17 @@ import SwiftUI
 import UniformTypeIdentifiers
 
 struct SourcesPreferences: View {
+    private struct Picker {
+        let kind: DocumentSource.Kind
+        var replacing: String?
+
+        var types: [UTType] { kind == .folder ? [.folder] : [.data] }
+    }
+
     @ObservedObject var hub: ToolHub
     @ObservedObject var sources: DocumentSources
     @State private var choosing = false
-    @State private var kind = DocumentSource.Kind.file
+    @State private var picker: Picker?
     @State private var problem: String?
     @State private var adding = false
 
@@ -32,7 +39,10 @@ struct SourcesPreferences: View {
                             }
                         }.toggleStyle(.checkbox)
                         if sources.unavailable.contains(source.id) {
-                            Image(systemName: "exclamationmark.triangle").foregroundStyle(Color.warningText).help("Источник недоступен")
+                            Image(systemName: "exclamationmark.triangle")
+                                .foregroundStyle(Color.warningText)
+                                .help("Источник недоступен")
+                                .accessibilityLabel("Источник недоступен")
                         }
                         Spacer()
                         if source.isLocal {
@@ -43,15 +53,20 @@ struct SourcesPreferences: View {
                                 } catch { problem = error.localizedDescription }
                             }
                         } else {
-                            RoundButton("minus.circle", "Отключить источник") {
+                            if sources.unavailable.contains(source.id) {
+                                Button("Выбрать заново…") { choose(source.kind, replacing: source.id) }
+                                    .disabled(adding)
+                            }
+                            RoundButton("minus.circle", "Убрать из списка") {
                                 do { try sources.remove(source.id) } catch { problem = error.localizedDescription }
                             }
+                            .disabled(adding)
                         }
                     }
                 }
                 HStack {
-                    Button("Добавить папку…") { kind = .folder; choosing = true }
-                    Button("Добавить файлы…") { kind = .file; choosing = true }
+                    Button("Добавить папку…") { choose(.folder) }
+                    Button("Добавить файлы…") { choose(.file) }
                     if adding { ProgressView().controlSize(.small) }
                 }.disabled(adding)
                 if let problem { Text(problem).foregroundStyle(Color.errorText) }
@@ -59,17 +74,24 @@ struct SourcesPreferences: View {
         }
         .formStyle(.grouped)
         .task { await sources.refresh() }
-        .fileImporter(isPresented: $choosing, allowedContentTypes: kind == .folder ? [.folder] : [.data],
-                      allowsMultipleSelection: true) { response in
+        .fileImporter(isPresented: $choosing, allowedContentTypes: picker?.types ?? [.data],
+                      allowsMultipleSelection: picker?.replacing == nil) { response in
+            guard let picker else { return }
+            self.picker = nil
             adding = true
-            problem = nil
             Task {
                 defer { adding = false }
-                do { try await sources.add(response.get(), kind: kind) }
+                do { try await sources.add(response.get(), kind: picker.kind, replacing: picker.replacing) }
                 catch let error as CocoaError where error.code == .userCancelled { return }
                 catch { problem = error.localizedDescription }
             }
         }
+    }
+
+    private func choose(_ kind: DocumentSource.Kind, replacing: String? = nil) {
+        picker = Picker(kind: kind, replacing: replacing)
+        problem = nil
+        choosing = true
     }
 }
 

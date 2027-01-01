@@ -36,7 +36,7 @@ struct ChatDefaults: Decodable {
                      rules.forceLookup.contains("{{group}}") && rules.forceLookup.contains("{{tool}}") &&
                      rules.selectedSource.contains("{{group}}") &&
                      patterns.allSatisfy { !$0.isEmpty && (try? NSRegularExpression(pattern: $0)) != nil } &&
-                     (0...ToolSpec.maximumRounds).contains(value.repair.attempts),
+                     (0...8).contains(value.repair.attempts),
                      "Invalid prompt rules in Chat.json")
         return value
     }()

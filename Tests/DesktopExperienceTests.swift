@@ -77,6 +77,41 @@ final class DesktopExperienceTests: XCTestCase {
         XCTAssertEqual(ws.chat.items.last?.text, "Нашла билет 716.")
     }
 
+    @MainActor func testFifthMemoryLookupWaitsAndApprovalResumesTheBatch() async throws {
+        for accept in [true, false] {
+            let fixture = try ChatFixture()
+            defer { fixture.close() }
+            try await fixture.withModel()
+            let calls = (1...5).map { ToolCall(name: "fact_search", arguments: ["query": "Раздел \($0)"]) }
+            let chat = fixture.session(ScriptedEngine([
+                { _, _ in Reply(text: "", calls: Array(calls.prefix(2))) },
+                { _, _ in Reply(text: "", calls: Array(calls.dropFirst(2))) },
+                { messages, _ in
+                    XCTAssertEqual(messages.compactMap(\.callID), calls.map(\.id))
+                    return Reply(text: "Поиск завершён.")
+                }
+            ]))
+            defer { chat.stop() }
+            chat.selectedGroup = .facts
+            chat.draft = "Найди разделы."
+            chat.send()
+            try await fixture.wait { chat.approval != nil || !chat.busy }
+            XCTAssertTrue(try XCTUnwrap(chat.approval).detail.contains("Раздел 5"))
+            XCTAssertEqual(chat.items.last?.toolTurns.flatMap(\.calls).map(\.id), Array(calls.prefix(4)).map(\.id))
+
+            if accept { chat.answer(true) } else { chat.stop() }
+            try await fixture.wait { chat.approval != nil || !chat.busy }
+            XCTAssertNil(chat.approval)
+            XCTAssertEqual(chat.items.last?.toolTurns.flatMap(\.calls).count, accept ? 5 : 4)
+            if accept {
+                XCTAssertEqual(chat.items.last?.text, "Поиск завершён.")
+            } else {
+                XCTAssertEqual(chat.items.last?.interruption, .approvalNotGranted)
+                XCTAssertEqual(chat.items.last?.problem, ChatItem.Interruption.stopped.continuationNotice)
+            }
+        }
+    }
+
     func testPrimaryActionNeverHidesSendOrStopForSelectedModel() {
         for direct in [false, true] {
             for selected in [false, true] {

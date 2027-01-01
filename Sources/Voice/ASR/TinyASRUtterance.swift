@@ -18,6 +18,7 @@ final class TinyASRUtterance: TinyASRDecoding {
     private var samples = [Float]()
     private var lastPartial = ""
     private var quietSamples = 0
+    private var voicedSamples = 0
     private var noiseFloor = 0.008
     private var endHintAge: Int?
     private var confirmedPause: (rms: Double, samples: Int)?
@@ -56,7 +57,7 @@ final class TinyASRUtterance: TinyASRDecoding {
                 events.append(.partial(partial))
                 lastPartial = partial
             }
-            if automatic, isEndOfTurn(audio: audio, updates: updates) {
+            if isEndOfTurn(audio: audio, updates: updates), automatic {
                 // The rest of this hardware buffer is already past the endpoint.
                 samples.removeAll()
                 events.append(.final(try finish()))
@@ -121,6 +122,7 @@ final class TinyASRUtterance: TinyASRDecoding {
             noiseFloor = min(0.05, noiseFloor + (rms - noiseFloor) * rate)
         } else {
             quietSamples = 0
+            voicedSamples += audio.count
         }
         endHintAge = endHintAge.map { $0 + audio.count }
         if let pause = confirmedPause {
@@ -142,7 +144,9 @@ final class TinyASRUtterance: TinyASRDecoding {
             }
         }
         guard !lastPartial.isEmpty else { return false }
-        let silence = Double(quietSamples) / TinyASRRuntime.sampleRate
-        return silence >= 1.5 || (confirmedPause?.samples ?? 0) >= 3_840
+        // The ASR head detects sentence boundaries, including inside the same turn.
+        // Leave more room to breathe after a sustained stretch of speech.
+        let confirmation = voicedSamples >= 32_000 ? 19_200 : 6_400
+        return quietSamples >= 24_000 || (confirmedPause?.samples ?? 0) >= confirmation
     }
 }

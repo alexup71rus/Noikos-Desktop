@@ -62,7 +62,8 @@ extension ChatSession {
     }
 
     func execute(_ call: ToolCall, remote: Bool, limit: Int, preceding: [Turn], voice: VoiceSources?,
-                 allowedReadURLs: Set<URL> = [], includeKiwix: Bool = false) async throws -> String {
+                 allowedReadURLs: Set<URL>, includeKiwix: Bool,
+                 continuationNotice: String?, budget: inout ToolCallBudget) async throws -> String {
         let row = items.count - 1
         let idx = items[row].activities.count
         let binding = withConversationSkills { runtime.binding(call.name) }
@@ -78,6 +79,8 @@ extension ChatSession {
         self[response: row].status = nil
         let readsPersonalData = localSearch || mcpCall != nil || binding?.destination != nil ||
             (binding?.privateRead ?? (call.name.hasPrefix("library_") || ["fact_search", "kiwix_search"].contains(call.name)))
+        let hasPrivateContext = !items[row - 1].attachments.isEmpty ||
+            items[row].activities.contains { $0.privateRead && !$0.failed }
         let mutates = mcpCall != nil || binding?.destination != nil ||
             (binding?.mutates ?? ["fact_add", "fact_delete", "fact_update", "mcp_call"].contains(call.name))
         self[response: row].activities.append(.init(name: title, detail: detail, privateRead: readsPersonalData,
@@ -96,18 +99,15 @@ extension ChatSession {
         do {
             let freshURL = try hub.freshWebReadURL(call, question: items[row - 1].text, allowedURLs: allowedReadURLs, preferences: toolPreferences)
             let privateRead = remote && readsPersonalData
-            let outbound = freshURL != nil || !localSearch && (binding?.network ?? ToolGroup.web.toolNames.contains(call.name))
+            let outbound = !localSearch && (binding?.network ?? ToolGroup.web.toolNames.contains(call.name))
             let searchProvider = toolPreferences.searchProvider
-            let trusted = active.values.allSatisfy { skills.isBundled($0.id) }
-            let weather = trusted && binding.map { hub.isBuiltInWeather($0, skills: skills) } == true
-            let voiceRead = voice.map { sources in
-                binding.map { sources.permits($0, runtime: runtime) } ?? sources.permitsRead(call.name)
-            } ?? false
-            if mutates || freshURL != nil || ((privateRead || outbound) && !weather && !voiceRead) {
-                // No invisible approval prompt while the user is talking. Refuse any
-                // newly introduced action outside the spoken read-only menu.
-                guard voice == nil else { throw NoikosError("Это действие доступно только в чате.") }
-                var explanation = privateRead ? "Результат получит внешний сервер модели.\n\n" : ""
+            let voiceWeather = voice?.weather == true && active.values.allSatisfy { skills.isBundled($0.id) } &&
+                binding.map { hub.isBuiltInWeather($0, skills: skills) } == true
+            if mutates || freshURL != nil || (outbound && hasPrivateContext && !voiceWeather) || continuationNotice != nil {
+                // The voice workflow has no approval surface.
+                guard voice == nil else { throw ToolApprovalDenied() }
+                var explanation = continuationNotice.map { $0 + "\n\n" } ?? ""
+                if privateRead { explanation += "Результат получит внешний сервер модели.\n\n" }
                 if let destination = mcpCall?.destination {
                     explanation += "MCP · \(destination)\n\n"
                 } else if let server = binding?.declaration.server, let tool = binding?.declaration.remoteName {
@@ -132,6 +132,7 @@ extension ChatSession {
                     if freshURL != nil { throw NoikosError("Загрузка оригинала отменена.") }
                     throw ToolApprovalDenied()
                 }
+                budget.recordApproval()
             }
             if mutates {
                 self[response: row].activities[idx].writeState = .executing

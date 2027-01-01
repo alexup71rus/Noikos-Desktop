@@ -68,20 +68,18 @@ struct ToolsPreferences: View {
                                 Text(provider.rawValue).tag(provider)
                             }
                         }
-#if !canImport(NoikosSearchKit)
-                        if hub.webSearchProvider == .noikos {
-                            Text("В этой сборке нет Noikos Search. Выберите другую поисковую систему.").foregroundStyle(.secondary)
-                        }
-#endif
 #if canImport(NoikosSearchKit)
                         if hub.webSearchProvider == .noikos {
                             Toggle("Дополнять из интернета", isOn: $hub.noikosAllowsFreshRead)
                         }
 #endif
-                        if hub.webSearchProvider == .duckDuckGo || hub.webSearchProvider == .langSearch {
+                        if hub.webSearchProvider == .duckDuckGo {
                             Toggle("Предпочитать русскоязычные сайты", isOn: $hub.preferRussianSearchDomains)
                         }
                         if hub.webSearchProvider == .langSearch {
+                            Toggle("Сначала поиск по сайтам .ru", isOn: $hub.preferRussianSearchDomains)
+                            Text("Для кириллицы без фильтра «site:». Если в .ru нет результатов, поиск продолжится по всему интернету.")
+                                .font(.caption).foregroundStyle(.secondary)
                             SearchKeyEditor(provider: .langSearch, hub: hub, draft: $langSearchKey, save: hub.setLangSearchKey)
                         }
                         if hub.webSearchProvider == .brave {
@@ -91,17 +89,25 @@ struct ToolsPreferences: View {
                 }.disabled(!chat.toolsEnabled)
 #if canImport(NoikosSearchKit)
                 NoikosSearchButton(database: hub.searchDatabase)
+#else
+                Text(hub.webEnabled && hub.webSearchProvider == .noikos
+                     ? "Для работы поиска выберите другой провайдер. Индекс и подписки требуют сборки с Noikos Search."
+                     : "Для индекса и подписок RSS и Atom нужна сборка с Noikos Search.")
+                    .foregroundStyle(.secondary)
 #endif
             } header: {
                 Text("Интернет")
             } footer: {
-                if hub.webSearchProvider == .noikos {
+                if hub.webEnabled && hub.needsSearchKey(hub.webSearchProvider) {
+                    Text("Нужен ключ \(hub.webSearchProvider.rawValue).")
+                }
+#if canImport(NoikosSearchKit)
+                if hub.webEnabled && hub.webSearchProvider == .noikos {
                     Text(hub.noikosAllowsFreshRead
                          ? "Поиск работает по сохранённым страницам. Для загрузки оригинала Noikos спросит разрешение."
                          : "Noikos ищет и читает сохранённые страницы.")
-                } else if hub.needsSearchKey(hub.webSearchProvider) {
-                    Text("Нужен ключ \(hub.webSearchProvider.rawValue).")
                 }
+#endif
             }
         }.formStyle(.grouped)
     }

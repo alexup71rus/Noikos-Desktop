@@ -24,7 +24,6 @@ struct WebArticle: Sendable {
         return matches.count == 1 ? matches.first : nil
     }
 
-    static let maximumReads = 3
 
     static func savedBudget(_ limit: Int) -> Int { min(6500, budget(limit) / 2) }
 

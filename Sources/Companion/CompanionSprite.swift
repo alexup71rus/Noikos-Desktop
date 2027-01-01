@@ -359,8 +359,8 @@ final class SpriteMotion {
             explicitActivation = nil
             emphasis = 0
         }
-        if let playback, let track = playback.track {
-            return playExplicitTrack(sprite: sprite, track: track, playback: playback, time: time)
+        if let playback, case .track(let track, let firstFrame) = playback.content {
+            return playExplicitTrack(sprite: sprite, track: track, firstFrame: firstFrame, playback: playback, time: time)
         }
         explicitActivation = nil
         explicitImage = nil
@@ -416,8 +416,8 @@ final class SpriteMotion {
         return track
     }
 
-    private func playExplicitTrack(sprite: CompanionSprite, track: String, playback: CompanionPlayback,
-                                   time: TimeInterval) -> [Layer] {
+    private func playExplicitTrack(sprite: CompanionSprite, track: String, firstFrame: CGImage?,
+                                   playback: CompanionPlayback, time: TimeInterval) -> [Layer] {
         emphasis = 0
         if explicitActivation != playback.start {
             explicitActivation = playback.start
@@ -428,7 +428,8 @@ final class SpriteMotion {
         let position = playback.loops && playback.duration > 0
             ? elapsed.truncatingRemainder(dividingBy: playback.duration)
             : elapsed
-        if let image = sprite.previewFrame(track: track, elapsed: position) {
+        let startingFrame = explicitStarted == nil ? firstFrame : nil
+        if let image = sprite.previewFrame(track: track, elapsed: position) ?? startingFrame {
             explicitStarted = explicitStarted ?? time
             explicitImage = image
         }
