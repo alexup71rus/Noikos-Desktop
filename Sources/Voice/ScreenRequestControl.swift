@@ -2,6 +2,7 @@ import Foundation
 
 @MainActor
 struct ScreenRequestControl {
+    var alongside = false
     var inspect: (@MainActor () async throws -> ScreenViewing.Frame)?
     var trackInspection: (Task<Void, Never>?) -> Void = { _ in }
     var isCurrent: @MainActor () -> Bool = { true }
@@ -18,7 +19,7 @@ struct ScreenRequestControl {
 
     // Keep the retired name reserved so an external tool cannot impersonate the control.
     static func reserved(_ name: String) -> Bool { name == "control_screen_comments" || name == look.name }
-    var tools: [ToolSpec] { inspect == nil ? [] : [Self.look] }
+    var tools: [ToolSpec] { inspect == nil || alongside ? [] : [Self.look] }
     static let unavailableInstruction = ScreenRequestDefaults.current.look.unavailableInstruction
     static var instruction: String {
         DefaultResources.render(ScreenRequestDefaults.current.look.toolInstruction, ["tool": Self.look.name])

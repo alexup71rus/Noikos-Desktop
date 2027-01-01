@@ -33,7 +33,7 @@ struct ChatConfiguration: Codable {
     let approvedSkillEndpoints: Set<String>
     let pinnedSkill: String?
     let pinnedGroup: ToolGroup?
-    let voiceSources: VoiceSources
+    var voiceSources: VoiceSources
     let fastVoice: Bool
 
     var compute: DesktopCompute { DesktopCompute(mode: computeMode, threads: threads) }
@@ -171,6 +171,8 @@ extension ChatSession {
         case .local(let id, _): compute = DesktopCompute.load(for: id, defaults: defaults)
         case .remote: compute = DesktopCompute()
         }
+        var voiceSkills = voiceSources ?? VoiceSources.load(from: defaults)
+        voiceSkills.screen = ScreenViewing.savedEnabled(in: defaults)
         return ChatConfiguration(model: target, modelName: name,
             requiresProviderKey: remote?.providerID.map { catalog.hasKey(for: $0) },
             capabilities: features, generation: tuning,
@@ -180,7 +182,7 @@ extension ChatSession {
             toolPreferences: hub.chatPreferences, skills: toolsEnabled || pinnedSkill != nil ? skills.chatSkills() : [:],
             approvedSkillEndpoints: Set(hub.approvedSkillURLs.map(Self.endpointFingerprint)),
             pinnedSkill: pinnedSkill, pinnedGroup: pinnedGroup,
-            voiceSources: voiceSources ?? VoiceSources.load(from: defaults), fastVoice: fastVoice)
+            voiceSources: voiceSkills, fastVoice: fastVoice)
     }
 
     // Older indexes stored the provider scope and the local reply's weight ID,

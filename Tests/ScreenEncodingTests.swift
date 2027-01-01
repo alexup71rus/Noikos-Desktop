@@ -32,6 +32,33 @@ final class ScreenEncodingTests: XCTestCase {
         }
     }
 
+    func testCommentUsesCompactJPEG() async throws {
+        let image = try makeImage(width: 1600, height: 1000)
+        let comment = try await ScreenSnapshot.encode(image, purpose: .comment)
+        try assertJPEG(comment, width: 960, height: 600)
+        XCTAssertLessThan(ScreenSnapshot.Purpose.comment.profile.jpegQuality,
+                          ScreenSnapshot.Purpose.localRequest.profile.jpegQuality)
+    }
+
+    func testCommentSignatureIgnoresSmallChangesAndDetectsContentAndTargetChanges() throws {
+        let original = try makeSignatureImage()
+        let tinyChange = try makeSignatureImage(change: CGRect(x: 0, y: 0, width: 2, height: 2))
+        let largeChange = try makeSignatureImage(change: CGRect(x: 0, y: 0, width: 20, height: 12))
+        let target = ScreenFrameSignature.Target.display(1, frontWindow: 10)
+        let baseline = try XCTUnwrap(ScreenFrameSignature(image: original, target: target))
+
+        XCTAssertTrue(baseline.differs(from: nil))
+        XCTAssertFalse(baseline.differs(from: baseline))
+        XCTAssertFalse(try XCTUnwrap(ScreenFrameSignature(image: tinyChange, target: target)).differs(from: baseline))
+        XCTAssertTrue(try XCTUnwrap(ScreenFrameSignature(image: largeChange, target: target)).differs(from: baseline))
+
+        for changedTarget in [ScreenFrameSignature.Target.display(2, frontWindow: 10),
+                              .display(1, frontWindow: 11), .window(2, 10)] {
+            let signature = try XCTUnwrap(ScreenFrameSignature(image: original, target: changedTarget))
+            XCTAssertTrue(signature.differs(from: baseline))
+        }
+    }
+
     func testDetailedLiveFrameFitsSocketAndKeepsQuality() async throws {
         // A non-compressible frame can exceed the Live envelope at full resolution.
         let width = 1920, height = 1080
@@ -65,6 +92,17 @@ final class ScreenEncodingTests: XCTestCase {
         let image = try XCTUnwrap(CGImageSourceCreateImageAtIndex(source, 0, nil), file: file, line: line)
         XCTAssertEqual(image.width, width, file: file, line: line)
         XCTAssertEqual(image.height, height, file: file, line: line)
+    }
+
+    private func makeSignatureImage(change: CGRect = .zero) throws -> CGImage {
+        let context = try XCTUnwrap(CGContext(data: nil, width: 64, height: 36, bitsPerComponent: 8,
+                                             bytesPerRow: 64, space: CGColorSpaceCreateDeviceGray(),
+                                             bitmapInfo: CGImageAlphaInfo.none.rawValue))
+        context.setFillColor(gray: 0.2, alpha: 1)
+        context.fill(CGRect(x: 0, y: 0, width: 64, height: 36))
+        context.setFillColor(gray: 0.8, alpha: 1)
+        context.fill(change)
+        return try XCTUnwrap(context.makeImage())
     }
 
     private func makeImage(width: Int, height: Int) throws -> CGImage {

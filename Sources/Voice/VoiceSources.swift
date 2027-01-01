@@ -1,6 +1,6 @@
 import Foundation
 
-/// A snapshot for one spoken turn. Dictation and typed messages keep their normal permissions.
+/// A chat's voice skills. Dictation and typed messages keep their normal permissions.
 struct VoiceSources: Codable, Equatable {
     var web = true
     var knowledge = true
@@ -8,6 +8,9 @@ struct VoiceSources: Codable, Equatable {
     var documents = false
     var skills = false
     var weather = true
+    // Frozen at chat creation. nil identifies older chats without a saved choice.
+    // Revoking live access always wins over a saved permission.
+    var screen: Bool?
 
     private static let key = "dialogue.sources"
 

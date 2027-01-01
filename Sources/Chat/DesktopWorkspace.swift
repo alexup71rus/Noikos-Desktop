@@ -60,7 +60,6 @@ final class DesktopWorkspace: ObservableObject {
         self.skills = skills
         self.hub = hub
         self.engine = engine
-        modelMemory = ModelMemory(models: models, engine: engine, defaults: defaults)
         self.directory = directory
         self.adapters = adapters
         self.defaults = defaults
@@ -76,9 +75,11 @@ final class DesktopWorkspace: ObservableObject {
         let id = current?.id ?? UUID()
         roles.select(current?.roleID)
         let store = ChatStore(directory: directory.appending(path: id.uuidString))
-        tab = Tab(id: id, chat: ChatSession(catalog: models, skills: skills, hub: hub, engine: engine,
-                                            defaults: defaults, store: store, studioAdapterDirectory: adapters, roles: roles,
-                                            loadInBackground: current != nil))
+        let chat = ChatSession(catalog: models, skills: skills, hub: hub, engine: engine,
+                               defaults: defaults, store: store, studioAdapterDirectory: adapters, roles: roles,
+                               loadInBackground: current != nil)
+        tab = Tab(id: id, chat: chat)
+        modelMemory = ModelMemory(models: models, engine: engine, defaults: defaults, chat: chat)
         observeChat()
     }
 
@@ -180,6 +181,7 @@ final class DesktopWorkspace: ObservableObject {
         let oldTitle = automaticTitle
         try await chat.changeMessage(item, to: text)
         if chat.items.isEmpty {
+            screenViewing?.endSharing()
             conversations.removeAll { $0.id == tab.id }
         } else if var row = conversations.first(where: { $0.id == tab.id }) {
             // Legacy titles had no flag. Only replace them if they still match the original text.
@@ -193,6 +195,8 @@ final class DesktopWorkspace: ObservableObject {
     func newChat() async {
         guard !navigationBlocked else { return }
         if !chat.loadingHistory && chat.items.isEmpty && !chat.hasUnavailableHistory && chat.draft.isEmpty && chat.attachments.isEmpty {
+            screenViewing?.endSharing()
+            chat.clearDraftScreenContext()
             conversations.removeAll { $0.id == tab.id }
             roles.select(nil)
             chat.selectedSkill = nil
@@ -254,6 +258,7 @@ final class DesktopWorkspace: ObservableObject {
             }
         }
         tab = Tab(id: id, chat: session)
+        modelMemory.observe(session)
         observeChat()
         focus += 1
     }

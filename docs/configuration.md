@@ -19,7 +19,7 @@
 | [History.json](../Resources/Defaults/History.json) | Порог автосжатия (80%), резерв токенов на ответ и промпт сводки |
 | [Voice.json](../Resources/Defaults/Voice.json) и `Voice/*.json` | Настройки речи, тайминги, параметры GPT Live и языковые пакеты |
 | [CompanionGaze.json](../Resources/Defaults/CompanionGaze.json) | Параметры взгляда и пауз персонажа |
-| [ScreenViewing.json](../Resources/Defaults/ScreenViewing.json), [ScreenCapture.json](../Resources/Defaults/ScreenCapture.json), [GPTLiveScreen.json](../Resources/Defaults/GPTLiveScreen.json) | Просмотр экрана по просьбе, профили JPEG (`1440 / 1920 px`), инструмент GPT Live |
+| [ScreenViewing.json](../Resources/Defaults/ScreenViewing.json), [ScreenCapture.json](../Resources/Defaults/ScreenCapture.json), [GPTLiveScreen.json](../Resources/Defaults/GPTLiveScreen.json) | Просмотр по просьбе, «Побыть рядом», промпт и интервалы комментариев, профили JPEG (`960 / 1440 / 1920 px`), инструмент GPT Live |
 
 ## Тестирование
 

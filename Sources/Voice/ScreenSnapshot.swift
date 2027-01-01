@@ -2,6 +2,45 @@ import AppKit
 import Combine
 import ScreenCaptureKit
 
+// Compare the target and a tiny grayscale thumbnail before invoking a model.
+struct ScreenFrameSignature: Sendable {
+    enum Target: Equatable, Sendable {
+        case window(pid_t, CGWindowID)
+        case display(CGDirectDisplayID, frontWindow: CGWindowID?)
+    }
+
+    private let target: Target
+    private let luma: [UInt8]
+
+    init?(image: CGImage, target: Target) {
+        let width = 64
+        let height = 36
+        guard let context = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8,
+                                      bytesPerRow: width, space: CGColorSpaceCreateDeviceGray(),
+                                      bitmapInfo: CGImageAlphaInfo.none.rawValue),
+              let data = context.data else { return nil }
+        context.interpolationQuality = .medium
+        context.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
+        let bytes = UnsafeBufferPointer(start: data.assumingMemoryBound(to: UInt8.self), count: width * height)
+        self.target = target
+        self.luma = Array(bytes)
+    }
+
+    func differs(from previous: Self?) -> Bool {
+        guard let previous, target == previous.target else { return true }
+        var changed = 0
+        var totalDifference = 0
+        for index in luma.indices {
+            let difference = abs(Int(luma[index]) - Int(previous.luma[index]))
+            totalDifference += difference
+            if difference > 12 { changed += 1 }
+        }
+        // Detect both a localized change and a diffuse shift across the frame.
+        return Double(changed) / Double(luma.count) >= 0.015 ||
+            Double(totalDifference) / Double(luma.count * 255) >= 0.01
+    }
+}
+
 enum ScreenScope: String, Codable, Sendable {
     case display, window
 
@@ -13,6 +52,7 @@ enum ScreenScope: String, Codable, Sendable {
 struct ScreenCaptureInfo: Codable, Equatable, Sendable {
     let scope: ScreenScope
     let capturedAt: Date
+    var alongside: Bool?
 }
 
 struct ScreenCaptureDefaults: Decodable, Sendable {
@@ -26,17 +66,19 @@ struct ScreenCaptureDefaults: Decodable, Sendable {
     let liveMaximumJPEGBytes: Int
     let localRequest: Profile
     let request: Profile
+    let comment: Profile
 }
 
 @MainActor
 enum ScreenSnapshot {
     enum Purpose: Sendable {
-        case localRequest, request, live
+        case localRequest, request, live, comment
 
         var profile: ScreenCaptureDefaults.Profile {
             switch self {
             case .localRequest: ScreenCaptureDefaults.current.localRequest
             case .request, .live: ScreenCaptureDefaults.current.request
+            case .comment: ScreenCaptureDefaults.current.comment
             }
         }
     }
@@ -54,6 +96,7 @@ enum ScreenSnapshot {
         let accessValid: @MainActor () -> Bool
         var capturedAt = Date()
         var windowContext: String? = nil
+        var signature: ScreenFrameSignature? = nil
     }
 
     nonisolated static func formatWindowContext(app: String?, title: String?) -> String? {
@@ -72,9 +115,14 @@ enum ScreenSnapshot {
         return String(collapsed.prefix(160))
     }
 
-    private enum Target {
+    private enum Target: Equatable {
         case window(pid_t, CGWindowID, UInt64)
         case display(CGDirectDisplayID, UInt64)
+    }
+
+    private struct CommentFocus: Equatable {
+        let target: ScreenFrameSignature.Target
+        let activationGeneration: UInt64
     }
 
     typealias Capture = @MainActor (Purpose) async throws -> Result
@@ -100,6 +148,12 @@ enum ScreenSnapshot {
 
     private static func capture(_ target: Target, purpose: Purpose) async throws -> Result {
         try requireAccess(target)
+        let focus = purpose == .comment ? try commentFocus(for: target) : nil
+        let accessValid: @MainActor () -> Bool = {
+            guard (try? requireAccess(target)) != nil else { return false }
+            guard let focus else { return true }
+            return (try? commentFocus(for: target)) == focus
+        }
         do {
             let content = try await SCShareableContent.excludingDesktopWindows(true, onScreenWindowsOnly: true)
             try requireAccess(target)
@@ -119,10 +173,10 @@ enum ScreenSnapshot {
                 guard let display = content.displays.first(where: { $0.displayID == id }) else { throw Skip.noDisplay }
                 // Omit our floating character, captions and input panel. Keep ordinary windows,
                 // including the chat, where the user sees them.
-                let panels = NSApp.windows.filter { $0.styleMask.contains(.nonactivatingPanel) && $0.isVisible }
+                let panelIDs = visiblePanelIDs()
                 let overlays = content.windows.filter { window in
                     window.owningApplication?.processID == ProcessInfo.processInfo.processIdentifier &&
-                        panels.contains { $0.windowNumber == Int(window.windowID) }
+                        panelIDs.contains(window.windowID)
                 }
                 filter = SCContentFilter(display: display, excludingWindows: overlays)
                 filter.includeMenuBar = true
@@ -140,18 +194,53 @@ enum ScreenSnapshot {
             configuration.height = size.height
             configuration.showsCursor = false
             try requireAccess(target)
+            if let focus, try commentFocus(for: target) != focus { throw Skip.interrupted }
             let image = try await SCScreenshotManager.captureImage(contentFilter: filter, configuration: configuration)
             let capturedAt = Date()
             try requireAccess(target)
+            let signature: ScreenFrameSignature?
+            if let focus {
+                guard let thumbnail = ScreenFrameSignature(image: image, target: focus.target) else {
+                    throw Failure.encodingFailed
+                }
+                signature = thumbnail
+            } else {
+                signature = nil
+            }
             let jpeg = try await encode(image, purpose: purpose)
             try requireAccess(target)
-            return Result(jpeg: jpeg, accessValid: { (try? requireAccess(target)) != nil },
-                          capturedAt: capturedAt, windowContext: windowContext)
+            if let focus, try commentFocus(for: target) != focus { throw Skip.interrupted }
+            return Result(jpeg: jpeg, accessValid: accessValid, capturedAt: capturedAt,
+                          windowContext: windowContext, signature: signature)
         } catch {
             try requireAccess(target)
             if (error as? SCStreamError)?.code == .userDeclined { throw Skip.unauthorized }
             throw error
         }
+    }
+
+    private static func visiblePanelIDs() -> Set<CGWindowID> {
+        Set(NSApp.windows.compactMap { window in
+            guard window.styleMask.contains(.nonactivatingPanel), window.isVisible else { return nil }
+            return CGWindowID(exactly: window.windowNumber)
+        })
+    }
+
+    private static func commentFocus(for target: Target) throws -> CommentFocus {
+        let identity: ScreenFrameSignature.Target
+        switch target {
+        case let .window(owner, id, _):
+            guard currentTarget(.window) == target else { throw Skip.interrupted }
+            identity = .window(owner, id)
+        case let .display(id, _):
+            guard currentTarget(.display) == target else { throw Skip.interrupted }
+            let windows = onScreenWindows()
+            let candidates = Set(windows.compactMap { $0[kCGWindowNumber as String] as? CGWindowID })
+                .subtracting(visiblePanelIDs())
+            let frontWindow = displayWindowID(windows, display: CGDisplayBounds(id), captureWindowIDs: candidates)
+            identity = .display(id, frontWindow: frontWindow)
+        }
+        return CommentFocus(target: identity, activationGeneration: workspaceState.activationGeneration)
     }
 
     nonisolated static func encode(_ image: CGImage, purpose: Purpose) async throws -> Data {
@@ -319,6 +408,7 @@ enum ScreenSnapshot {
     @MainActor
     private final class WorkspaceState {
         private(set) var generation: UInt64 = 0
+        private(set) var activationGeneration: UInt64 = 0
         private var sessionActive = true
         private var sleeping = false
         private var screensSleeping = false
@@ -341,6 +431,11 @@ enum ScreenSnapshot {
                     MainActor.assumeIsolated { self?.workspaceChanged(name) }
                 }
             }
+            observers.append(NSWorkspace.shared.notificationCenter.addObserver(
+                forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main
+            ) { [weak self] _ in
+                MainActor.assumeIsolated { self?.activationGeneration &+= 1 }
+            })
             for name in [Self.screenDidLock, Self.screenDidUnlock] {
                 observers.append(DistributedNotificationCenter.default().addObserver(forName: name, object: nil,
                                                                                     queue: .main) { [weak self] _ in

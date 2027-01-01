@@ -12,6 +12,22 @@ private final class ScreenCaptureFixture {
     var windowContext: String?
     var captures: [(ScreenScope, ScreenSnapshot.Purpose)] = []
     var payload = Data("Synthetic window contents".utf8)
+    var idle: TimeInterval = 0
+    var retries = [Int]()
+    var holdRetry = false
+    var delays: [Int] = []
+    var automaticChecks = 0
+    var expireRequest = false
+    var signature: ScreenFrameSignature?
+
+    func changeFrame(_ gray: CGFloat) throws {
+        let context = try XCTUnwrap(CGContext(data: nil, width: 64, height: 36, bitsPerComponent: 8,
+                                             bytesPerRow: 64, space: CGColorSpaceCreateDeviceGray(),
+                                             bitmapInfo: CGImageAlphaInfo.none.rawValue))
+        context.setFillColor(gray: gray, alpha: 1)
+        context.fill(CGRect(x: 0, y: 0, width: 64, height: 36))
+        signature = ScreenFrameSignature(image: try XCTUnwrap(context.makeImage()), target: .window(2, 1))
+    }
 
     var environment: ScreenViewing.Environment {
         .init(authorized: { self.access }, prepare: { scope in
@@ -21,8 +37,17 @@ private final class ScreenCaptureFixture {
                 let jpeg = self.payload
                 self.captures.append((scope, purpose))
                 return .init(jpeg: jpeg, accessValid: { self.sessionActive && self.access },
-                             windowContext: self.windowContext)
+                             windowContext: self.windowContext, signature: self.signature)
             }
+        }, idleSeconds: { self.idle }, waitForCheck: { delay in
+            self.delays.append(delay)
+            if self.automaticChecks > 0 { self.automaticChecks -= 1; return }
+            try await Task.sleep(for: .seconds(3600))
+        }, waitForTimeout: { _ in
+            while !self.expireRequest { try await Task.sleep(for: .milliseconds(10)) }
+        }, waitForRetry: { seconds in
+            self.retries.append(seconds)
+            while self.holdRetry { try await Task.sleep(for: .milliseconds(10)) }
         })
     }
 }
@@ -66,7 +91,7 @@ private final class ScreenFixture {
         try await data.wait { !self.voice.active }
     }
 
-    func close() { voice.end(); data.close() }
+    func close() { viewing.endSharing(); voice.end(); data.close() }
 
     func controller(dialogue: VoiceDialogue? = nil) -> ApplicationController {
         _ = NSApplication.shared
@@ -122,14 +147,17 @@ final class ScreenViewingTests: XCTestCase {
                                      screenEnvironment: f.capture.environment)
         defer { restored.end() }
         let app = f.controller(dialogue: restored)
-        XCTAssertEqual(app.statusMenu().item(withTitle: screenTitle)?.state, .on)
-        XCTAssertEqual(app.statusMenu().item(withTitle: screenTitle)?.subtitle, "Только по просьбе")
+        XCTAssertNil(app.statusMenu().item(withTitle: screenTitle))
+        XCTAssertTrue(restored.screenViewing.enabled)
+        XCTAssertNil(restored.screenViewing.comments)
+        XCTAssertNil(restored.screenViewing.alongside)
         XCTAssertEqual(restored.screenViewing.settings.requestScope, .window)
         XCTAssertEqual(restored.screenViewing.settings.highDetailOnMac, true)
         XCTAssertNil(f.data.defaults.object(forKey: pauseKey))
         let saved = try XCTUnwrap(f.data.defaults.data(forKey: key))
         let fields = try XCTUnwrap(JSONSerialization.jsonObject(with: saved) as? [String: Any])
-        XCTAssertEqual(Set(fields.keys), ["enabled", "onDemand", "highDetailOnMac"])
+        XCTAssertEqual(Set(fields.keys), ["enabled", "onDemand", "highDetailOnMac", "minimum", "maximum"])
+        XCTAssertEqual(restored.screenViewing.commentInterval, 15...15)
 
         f.workspace.chat.draft = "Привет"
         f.workspace.submit()
@@ -265,39 +293,54 @@ final class ScreenViewingTests: XCTestCase {
         XCTAssertTrue(f.mic.events.isEmpty && f.capture.preparedScopes.isEmpty)
     }
 
-    func testMenuSettingsAndRestoredPreferencesShareOneSwitch() async throws {
-        let f = try await ScreenFixture([])
+    func testScreenSkillChoiceIsFrozenAtFirstTurnAndRevocationIsImmediate() async throws {
+        let f = try await ScreenFixture([
+            { _, _ in Reply(text: "Первый ответ") },
+            { messages, tools in
+                XCTAssertFalse(tools.contains { ScreenRequestControl.reserved($0.name) })
+                XCTAssertTrue(messages.allSatisfy { $0.images.isEmpty })
+                return Reply(text: "Без просмотра")
+            },
+            { _, _ in Reply(text: "Новый чат") }
+        ])
         defer { f.close() }
         let app = f.controller()
-        f.viewing.update {
-            $0.requestScope = .window
-            $0.highDetailOnMac = true
-        }
-        let disabled = app.statusMenu()
-        XCTAssertEqual(disabled.item(withTitle: screenTitle)?.state, .off)
-        try select(screenTitle, in: disabled)
-        XCTAssertTrue(f.viewing.enabled)
-        XCTAssertTrue(f.viewing.settings.enabled)
+        XCTAssertNil(app.statusMenu().item(withTitle: screenTitle))
+        XCTAssertNil(app.companionMenu().item(withTitle: screenTitle))
+        f.workspace.chat.draft = "Сначала текст"
+        f.workspace.submit()
+        try await f.data.wait { !f.workspace.blocked }
+        XCTAssertEqual(f.workspace.chat.configuration?.voiceSources.screen, false)
+        let old = f.workspace.tab.id
+        f.viewing.update { $0.enabled = true; $0.requestScope = .window; $0.highDetailOnMac = true }
         let restored = ScreenViewing(defaults: f.data.defaults, environment: f.capture.environment)
-        XCTAssertTrue(restored.enabled)
         XCTAssertEqual(restored.settings, f.viewing.settings)
-        let petMenu = app.companionMenu()
-        XCTAssertEqual(petMenu.item(withTitle: screenTitle)?.state, .on)
-        XCTAssertEqual(petMenu.item(withTitle: screenTitle)?.subtitle, "Только по просьбе")
-        try select(screenTitle, in: petMenu)
-        XCTAssertFalse(f.viewing.enabled)
-        XCTAssertFalse(ScreenViewing(defaults: f.data.defaults, environment: f.capture.environment).enabled)
+        XCTAssertTrue(restored.enabled)
+        XCTAssertFalse(f.viewing.offersInspection(in: f.workspace.chat))
+        XCTAssertNil(app.statusMenu().item(withTitle: "Побыть рядом"))
+        XCTAssertNil(app.statusMenu().item(withTitle: "Комментарии к экрану"))
+        try await f.ask("Посмотри на экран")
+        XCTAssertTrue(f.capture.preparedScopes.isEmpty)
+        await f.workspace.newChat()
+        XCTAssertTrue(f.viewing.offersInspection(in: f.workspace.chat))
+        try await f.ask("Привет")
+        let current = f.workspace.tab.id
+        XCTAssertEqual(f.workspace.chat.configuration?.voiceSources.screen, true)
+        try select("Побыть рядом", in: app.statusMenu())
+        try select("Комментарии к экрану", in: app.companionMenu())
+        f.viewing.enabled = false
+        XCTAssertNil(f.viewing.comments)
+        XCTAssertNil(f.viewing.alongside)
+        XCTAssertFalse(f.viewing.offersInspection(in: f.workspace.chat))
         f.viewing.enabled = true
-        XCTAssertEqual(app.statusMenu().item(withTitle: screenTitle)?.state, .on)
-        try select(screenTitle, in: disabled)
-        XCTAssertTrue(f.viewing.enabled, "An old unchecked menu item must still request enable")
-        try select(screenTitle, in: app.statusMenu())
-        XCTAssertFalse(f.viewing.enabled)
-        XCTAssertEqual(f.viewing.settings.requestScope, .window)
-        XCTAssertEqual(f.viewing.settings.highDetailOnMac, true)
-        XCTAssertTrue(app.companion.enabled)
-        XCTAssertTrue(f.mic.events.isEmpty && f.capture.preparedScopes.isEmpty)
-        XCTAssertEqual(f.capture.count, 0)
+        await f.workspace.select(old)
+        XCTAssertEqual(f.workspace.tab.id, old)
+        XCTAssertFalse(f.viewing.enabled(in: f.workspace.chat))
+        await f.workspace.select(current)
+        XCTAssertEqual(f.workspace.tab.id, current)
+        XCTAssertTrue(f.viewing.enabled(in: f.workspace.chat))
+        XCTAssertNil(f.viewing.comments)
+        XCTAssertNil(f.viewing.alongside)
     }
 
     func testClickThroughMenuFollowsVisibilityAndSharedPreference() async throws {
@@ -333,11 +376,12 @@ final class ScreenViewingTests: XCTestCase {
         defer { f.close() }
         let app = f.controller()
         f.capture.access = false
-        try select(screenTitle, in: app.statusMenu())
+        f.enable()
         func check(_ expected: String) {
-            let item = app.statusMenu().item(withTitle: screenTitle)
-            XCTAssertEqual(item?.state, .on)
-            XCTAssertEqual(item?.subtitle, expected)
+            XCTAssertNil(app.statusMenu().item(withTitle: screenTitle))
+            let availability = ScreenViewingAvailability(viewing: f.viewing, dialogue: f.voice, models: f.data.models,
+                                                          chat: f.workspace.chat)
+            XCTAssertEqual(availability.summary, expected)
         }
         check("Нет доступа к экрану")
         f.capture.access = true
@@ -357,9 +401,9 @@ final class ScreenViewingTests: XCTestCase {
         f.voice.liveScreen.enabled = false
         f.voice.enabled = false
         XCTAssertNil(app.statusMenu().item(withTitle: "Начать Live"))
-        try select(screenTitle, in: app.statusMenu())
+        f.viewing.enabled = false
         XCTAssertFalse(f.viewing.enabled)
-        try select(screenTitle, in: app.statusMenu())
+        f.enable()
         XCTAssertFalse(f.voice.enabled)
         f.voice.usesGPTLive = false
         f.voice.enabled = true
@@ -381,8 +425,10 @@ final class ScreenViewingTests: XCTestCase {
         ], vision: false)
         defer { f.close() }
         let app = f.controller()
-        try select(screenTitle, in: app.statusMenu())
-        XCTAssertEqual(app.statusMenu().item(withTitle: screenTitle)?.subtitle, "Нужна модель с изображениями")
+        f.enable()
+        XCTAssertNil(app.statusMenu().item(withTitle: "Побыть рядом"))
+        XCTAssertEqual(ScreenViewingAvailability(viewing: f.viewing, dialogue: f.voice, models: f.data.models,
+                                                   chat: f.workspace.chat).issue, .model)
         try await f.ask("Посмотри на экран")
         XCTAssertTrue(f.viewing.enabled)
         XCTAssertTrue(f.capture.preparedScopes.isEmpty)
@@ -399,13 +445,166 @@ final class ScreenViewingTests: XCTestCase {
         try await f.data.wait { f.mic.recording }
         let menu = app.companionMenu()
         XCTAssertNil(menu.item(withTitle: "Начать Live"))
-        XCTAssertEqual(menu.item(withTitle: screenTitle)?.subtitle, "Только по просьбе")
+        XCTAssertNil(menu.item(withTitle: screenTitle))
         try select("Завершить разговор", in: menu)
         try select("Завершить разговор", in: menu)
         XCTAssertFalse(f.voice.active)
         XCTAssertEqual(f.mic.events.count, 1)
         XCTAssertTrue(f.viewing.enabled)
         XCTAssertEqual(f.capture.count, 0)
+    }
+
+    func testAlongsideShortcutSendsOneFrameWithoutDecisionAndLeavesTypedChatAlone() async throws {
+        let engine = ScriptedEngine([
+            { messages, tools in
+                XCTAssertTrue(tools.isEmpty)
+                XCTAssertEqual(messages.flatMap(\.images), [Data("Synthetic window contents".utf8)])
+                XCTAssertTrue(messages[0].text.contains(ScreenRequestDefaults.current.look.alongsideInstruction))
+                XCTAssertTrue(messages.last?.text.contains("Ну и как тебе?") == true)
+                return Reply(text: "Похоже, обещанные тесты пропустили.")
+            },
+            { messages, tools in
+                XCTAssertFalse(tools.contains { ScreenRequestControl.reserved($0.name) })
+                XCTAssertTrue(messages.allSatisfy { $0.images.isEmpty })
+                XCTAssertFalse(messages.contains { $0.text.contains(ScreenRequestDefaults.current.look.alongsideInstruction) })
+                return Reply(text: "Обычный чат.")
+            },
+            { messages, tools in
+                XCTAssertTrue(messages.allSatisfy { $0.images.isEmpty })
+                XCTAssertFalse(tools.contains { ScreenRequestControl.reserved($0.name) })
+                return Reply(text: "Без снимка.")
+            }
+        ])
+        let f = try await ScreenFixture([], engine: engine)
+        defer { f.close() }
+        let app = f.controller()
+        f.viewing.update { $0.enabled = true; $0.requestScope = .window }
+        try select("Побыть рядом", in: app.companionMenu())
+        XCTAssertEqual(app.statusMenu().item(withTitle: "Побыть рядом")?.state, .on)
+        XCTAssertNil(ScreenViewing(defaults: f.data.defaults, environment: f.capture.environment).alongside)
+        XCTAssertTrue(f.capture.preparedScopes.isEmpty)
+        f.voice.begin(in: f.workspace, activation: .shortcut)
+        try await f.data.wait { f.mic.recording }
+        f.mic.events.last?(.final("Ну и как тебе?"))
+        XCTAssertEqual(f.capture.count, 0)
+        f.voice.finishPhrase()
+        try await f.data.wait { !f.voice.active }
+        XCTAssertEqual(f.capture.captures.map(\.0), [.window])
+        XCTAssertEqual(f.workspace.chat.items.last?.screenCapture?.alongside, true)
+        XCTAssertTrue(f.workspace.chat.items.allSatisfy { $0.attachments.isEmpty })
+        XCTAssertEqual(f.speaker.replies, ["Похоже, обещанные тесты пропустили."])
+        f.workspace.chat.draft = "Ну и как тебе?"
+        f.workspace.submit()
+        try await f.data.wait { !f.workspace.chat.busy }
+        XCTAssertEqual(f.workspace.chat.items.last?.text, "Обычный чат.")
+        XCTAssertEqual(f.capture.preparedScopes, [.window])
+        try await f.ask("Не смотри на экран, ответь по памяти")
+        XCTAssertEqual(f.speaker.replies.last, "Без снимка.")
+        XCTAssertEqual(f.capture.count, 1)
+        let decisions = await engine.decisionInputs
+        XCTAssertTrue(decisions.isEmpty)
+        try select("Побыть рядом", in: app.statusMenu())
+        XCTAssertNil(f.viewing.alongside)
+        XCTAssertEqual(app.companionMenu().item(withTitle: "Побыть рядом")?.state, .off)
+    }
+
+    func testAlongsideLiveRefreshesEachPhraseAndStopsAtNewChat() async throws {
+        let engine = ScriptedEngine([
+            { messages, _ in
+                XCTAssertEqual(messages.flatMap(\.images), [Data("first".utf8)])
+                return Reply(text: "Первое мнение.")
+            },
+            { messages, _ in
+                XCTAssertEqual(messages.flatMap(\.images), [Data("second".utf8)])
+                XCTAssertTrue(messages.contains { $0.text == "Первое мнение." })
+                return Reply(text: "Теперь понятно.")
+            }
+        ])
+        let f = try await ScreenFixture([], engine: engine)
+        defer { f.close() }
+        let app = f.controller()
+        f.enable()
+        f.workspace.chat.toolsEnabled = false
+        let staleMenu = app.statusMenu()
+        try select("Побыть рядом", in: staleMenu)
+        f.voice.begin(in: f.workspace, activation: .live)
+        try await f.data.wait { f.mic.recording }
+        f.mic.events.last?(.partial("Что"))
+        XCTAssertTrue(f.capture.preparedScopes.isEmpty)
+        f.capture.payload = Data("first".utf8)
+        f.mic.events.last?(.final("Что скажешь?"))
+        try await f.data.wait { f.mic.recording && f.mic.events.count == 2 }
+        f.capture.payload = Data("second".utf8)
+        f.mic.events.last?(.final("А теперь?"))
+        try await f.data.wait { f.mic.recording && f.mic.events.count == 3 }
+        XCTAssertEqual(f.capture.captures.map(\.0), [.display, .display])
+        XCTAssertEqual(f.speaker.replies, ["Первое мнение.", "Теперь понятно."])
+        let decisions = await engine.decisionInputs
+        XCTAssertTrue(decisions.isEmpty)
+        f.voice.end()
+        XCTAssertNotNil(f.viewing.alongside)
+        await f.workspace.newChat()
+        XCTAssertNil(f.viewing.alongside)
+        try select("Побыть рядом", in: staleMenu)
+        XCTAssertNil(f.viewing.alongside)
+    }
+
+    func testAlongsideMissingWindowKeepsVoiceConversationWithoutTryingDisplay() async throws {
+        let f = try await ScreenFixture([
+            { messages, tools in
+                XCTAssertFalse(tools.contains { ScreenRequestControl.reserved($0.name) })
+                XCTAssertTrue(messages.allSatisfy { $0.images.isEmpty })
+                XCTAssertTrue(messages.contains { $0.text.contains(ScreenRequestControl.unavailableInstruction) })
+                return Reply(text: "Привет!")
+            }
+        ])
+        defer { f.close() }
+        let app = f.controller()
+        f.viewing.update { $0.enabled = true; $0.requestScope = .window }
+        try select("Побыть рядом", in: app.statusMenu())
+        f.capture.targetAvailable = false
+        try await f.ask("Привет!")
+        XCTAssertEqual(f.speaker.replies, ["Привет!"])
+        XCTAssertEqual(f.capture.preparedScopes, [.window])
+        XCTAssertTrue(f.capture.captures.isEmpty)
+        XCTAssertNil(f.workspace.chat.items.last?.screenCapture)
+        XCTAssertTrue(ScreenRequestControl.excludesCapture("Давай без скриншота"))
+    }
+
+    func testAlongsideCannotTransferToAnotherScopeProviderOrGPTLive() async throws {
+        let f = try await ScreenFixture([])
+        defer { f.close() }
+        let app = f.controller()
+        f.enable()
+        let initial = app.companionMenu()
+        try select("Побыть рядом", in: initial)
+        XCTAssertNotNil(f.viewing.alongside)
+        f.viewing.update { $0.requestScope = .window }
+        XCTAssertNil(f.viewing.alongside)
+        try select("Побыть рядом", in: initial)
+        XCTAssertNil(f.viewing.alongside)
+        try select("Побыть рядом", in: app.statusMenu())
+        f.voice.usesGPTLive = true
+        XCTAssertNil(f.viewing.alongside)
+        XCTAssertNil(app.statusMenu().item(withTitle: "Побыть рядом"))
+        XCTAssertFalse(f.voice.liveScreen.enabled)
+        f.voice.usesGPTLive = false
+        let local = app.statusMenu()
+        try select("Побыть рядом", in: local)
+        var profile = CloudDiscovery.inferred(base: "https://fixture.invalid/v1", model: "fixture")
+        profile.vision = true
+        _ = try f.data.models.saveProvider(profile, newKey: nil, name: "Fixture", editing: nil)
+        try f.data.models.selectRemote(profile)
+        XCTAssertNil(f.viewing.alongside)
+        try select("Побыть рядом", in: local)
+        XCTAssertNil(f.viewing.alongside)
+        XCTAssertNil(app.statusMenu().item(withTitle: "Побыть рядом")?.subtitle)
+        try select("Комментарии к экрану", in: app.statusMenu())
+        XCTAssertNotNil(f.viewing.comments)
+        XCTAssertNil(f.viewing.alongside)
+        try select("Комментарии к экрану", in: app.companionMenu())
+        XCTAssertNil(f.viewing.comments)
+        XCTAssertTrue(f.capture.preparedScopes.isEmpty)
     }
 
     func testLiveRequestWithHiddenCharacterUsesOneFreshDisplayAndContinuesListening() async throws {
@@ -895,15 +1094,34 @@ extension ScreenViewingTests {
         XCTFail("Vision inference did not start")
     }
 
-    func testMenuDisableCancelsInFlightInspectionWithoutPublishingStaleResults() async throws {
+    func testAlongsideStopsInFlightWithoutDisablingManualViewing() async throws {
+        let engine = SuspendedVisionEngine()
+        let f = try await ScreenFixture([], engine: engine)
+        defer { f.close() }
+        let app = f.controller()
+        f.enable()
+        try select("Побыть рядом", in: app.companionMenu())
+        try await startInspection(in: f, engine: engine)
+        try select("Побыть рядом", in: app.statusMenu())
+        try await f.data.wait { !f.voice.active && !f.workspace.blocked }
+        let cancelled = await engine.cancellationSeen
+        XCTAssertTrue(cancelled)
+        XCTAssertNil(f.viewing.alongside)
+        XCTAssertTrue(f.viewing.enabled)
+        XCTAssertFalse(f.workspace.chat.items.contains { $0.text.contains("старого окна") })
+        XCTAssertFalse(f.speaker.replies.contains { $0.contains("старого окна") })
+    }
+
+    func testSkillRevocationCancelsInFlightInspectionWithoutPublishingStaleResults() async throws {
         let engine = SuspendedVisionEngine()
         let f = try await ScreenFixture([], engine: engine)
         defer { f.close() }
         let app = f.controller()
         f.enable()
         try await startInspection(in: f, engine: engine)
-        try select(screenTitle, in: app.statusMenu())
-        try select(screenTitle, in: app.statusMenu())
+        f.viewing.enabled = false
+        XCTAssertNil(app.statusMenu().item(withTitle: "Побыть рядом"))
+        f.enable()
         try await f.data.wait(seconds: 2) { !f.voice.active && !f.workspace.blocked }
         let cancelled = await engine.cancellationSeen
         XCTAssertTrue(cancelled)
@@ -926,5 +1144,521 @@ extension ScreenViewingTests {
         XCTAssertEqual(f.speaker.replies.last, VoiceDefaults.shared.primary.screenMessages.interrupted)
         XCTAssertEqual(f.capture.count, 1)
         XCTAssertFalse(f.workspace.chat.items.contains { $0.text.contains("старого окна") })
+    }
+}
+
+extension ScreenViewingTests {
+    func testDictationPausesSharingButSessionLockEndsBothModes() async throws {
+        let f = try await ScreenFixture([])
+        defer { f.close() }
+        let app = f.controller()
+        f.enable()
+        try select("Побыть рядом", in: app.statusMenu())
+        try select("Комментарии к экрану", in: app.statusMenu())
+        let session = try XCTUnwrap(f.viewing.comments)
+        f.viewing.dictating = true
+        XCTAssertNil(session.check())
+        XCTAssertFalse(f.viewing.canInspect)
+        XCTAssertTrue(f.capture.preparedScopes.isEmpty)
+        f.viewing.dictating = false
+        XCTAssertTrue(f.viewing.canInspect)
+        XCTAssertTrue(f.viewing.comments === session)
+        XCTAssertNotNil(f.viewing.alongside)
+        f.viewing.sessionAvailable = false
+        f.viewing.sessionAvailable = true
+        XCTAssertNil(f.viewing.comments)
+        XCTAssertNil(f.viewing.alongside)
+        XCTAssertNil(session.check())
+    }
+
+    func testAdjustableCheckIntervalReschedulesTheSameSessionAndSurvivesRestart() async throws {
+        let f = try await ScreenFixture([{ _, _ in Reply(text: "[SKIP]") }])
+        defer { f.close() }
+        let app = f.controller()
+        f.enable()
+        f.capture.automaticChecks = 1
+        try f.capture.changeFrame(0.5)
+        try select("Комментарии к экрану", in: app.statusMenu())
+        let session = try XCTUnwrap(f.viewing.comments)
+        try await f.data.wait { f.capture.delays.count == 2 && f.capture.count == 1 }
+        XCTAssertTrue(f.capture.delays.allSatisfy { (30...60).contains($0) })
+        f.viewing.commentInterval = 5...5
+        try await f.data.wait { f.capture.delays.last == 5 }
+        f.viewing.commentInterval = 120...600
+        try await f.data.wait { f.capture.delays.count == 4 }
+        XCTAssertTrue((120...600).contains(try XCTUnwrap(f.capture.delays.last)))
+        XCTAssertTrue(f.viewing.comments === session)
+        let restored = ScreenViewing(defaults: f.data.defaults, environment: f.capture.environment)
+        XCTAssertEqual(restored.commentInterval, 120...600)
+        XCTAssertNil(restored.comments)
+        XCTAssertEqual(CommentIntervalSlider.move(.lower, to: 999, in: 30...60), 60...60)
+        XCTAssertEqual(CommentIntervalSlider.move(.upper, to: -1, in: 30...60), 30...30)
+        XCTAssertEqual(CommentIntervalSlider.move(.lower, to: 0, in: 60...60), 5...60)
+        XCTAssertEqual(CommentIntervalSlider.move(.upper, to: 999, in: 60...60), 60...600)
+        XCTAssertEqual(CommentIntervalSlider.label(75), "1 мин 15 с")
+    }
+
+    func testPendingCommentsFollowTheirSavedChatAndAreConsumedOnce() async throws {
+        let f = try await ScreenFixture([
+            { _, _ in Reply(text: "Готово.") },
+            { messages, _ in
+                XCTAssertTrue(messages.last?.text.contains("Реплика 4") == true)
+                XCTAssertFalse(messages.last?.text.contains("Реплика 1") == true)
+                return Reply(text: "Объясняю.")
+            }
+        ])
+        defer { f.close() }
+        let w = f.workspace
+        let old = w.tab.id
+        w.chat.draft = "Начало"
+        w.submit()
+        try await f.data.wait { !w.chat.busy }
+        for i in 1...4 { w.chat.rememberSpokenComment("Реплика \(i)") }
+        await w.newChat()
+        XCTAssertTrue(w.chat.pendingCommentLines.isEmpty)
+        await w.select(old)
+        let expected = ["Реплика 2", "Реплика 3", "Реплика 4"]
+        XCTAssertEqual(w.chat.pendingCommentLines, expected)
+        w.chat.draft = "Поясни"
+        w.submit()
+        try await f.data.wait { !w.chat.busy }
+        await w.newChat()
+        await w.select(old)
+        XCTAssertTrue(w.chat.pendingCommentLines.isEmpty)
+        XCTAssertEqual(w.chat.items.dropFirst(2).first?.precedingScreenComments, expected)
+    }
+
+    func testNewChatOnEmptyDraftClearsScreenSessionAndSpokenComments() async throws {
+        let f = try await ScreenFixture([])
+        defer { f.close() }
+        let app = f.controller()
+        f.enable()
+        try select("Побыть рядом", in: app.statusMenu())
+        try select("Комментарии к экрану", in: app.statusMenu())
+        f.workspace.chat.rememberSpokenComment("Вижу ошибку.")
+        await f.workspace.newChat()
+        XCTAssertNil(f.viewing.alongside)
+        XCTAssertNil(f.viewing.comments)
+        XCTAssertTrue(f.workspace.chat.pendingCommentLines.isEmpty)
+    }
+
+    func testSpokenCommentsReachTheNextMessageOnceWithoutSendingAPhoto() async throws {
+        let line = "Слишком рано радуются."
+        let f = try await ScreenFixture([
+            { _, _ in Reply(text: line) },
+            { messages, _ in
+                XCTAssertTrue(messages.allSatisfy { $0.images.isEmpty })
+                XCTAssertTrue(messages.last?.text.contains(line) == true)
+                XCTAssertTrue(messages.last?.text.hasSuffix("Почему ты так сказала?") == true)
+                return Reply(text: "Проверка ещё идёт.")
+            },
+            { messages, _ in
+                XCTAssertEqual(messages.filter { $0.text.contains(line) }.count, 1)
+                XCTAssertFalse(messages.last?.text.contains(line) == true)
+                return Reply(text: "Хорошо.")
+            }
+        ])
+        defer { f.close() }
+        let app = f.controller()
+        f.enable()
+        try select("Комментарии к экрану", in: app.statusMenu())
+        try f.capture.changeFrame(0.35)
+        await f.viewing.comments?.check()?.value
+        try await f.data.wait { !f.voice.speakingScreenComment }
+        XCTAssertEqual(f.speaker.replies, [line])
+        XCTAssertTrue(f.workspace.chat.items.isEmpty)
+        f.viewing.endComments()
+        let chat = f.workspace.chat
+        chat.draft = "Почему ты так сказала?"
+        f.workspace.submit()
+        try await f.data.wait { !chat.busy }
+        let item = try XCTUnwrap(chat.items.first)
+        XCTAssertEqual(item.text, "Почему ты так сказала?")
+        XCTAssertEqual(item.precedingScreenComments, [line])
+        let saved = try JSONEncoder().encode(item)
+        let reopened = try JSONDecoder().decode(ChatItem.self, from: saved)
+        XCTAssertTrue(reopened.turn(vision: true).text.contains(line))
+        XCTAssertFalse(String(decoding: saved, as: UTF8.self).contains(f.capture.payload.base64EncodedString()))
+        chat.draft = "Договорились."
+        f.workspace.submit()
+        try await f.data.wait { !chat.busy }
+        XCTAssertEqual(chat.items.count, 4)
+        XCTAssertNil(chat.items[2].precedingScreenComments)
+        XCTAssertEqual(f.capture.count, 1)
+    }
+
+    func testFiveUnansweredCommentsPauseWithoutDisablingAndResumeOnTextOrVoice() async throws {
+        for voice in [false, true] {
+            var steps: [ScriptedEngine.Step] = [{ _, _ in Reply(text: "[SKIP]") }]
+            for i in 1...5 { steps.append { _, _ in Reply(text: "Мнение \(i). Как тебе?") } }
+            steps.append { messages, _ in
+                XCTAssertTrue(messages.last?.text.contains("Мнение 5. Как тебе?") == true)
+                return Reply(text: "Попробуем.")
+            }
+            steps.append { _, _ in Reply(text: "А это уже интересно.") }
+            let f = try await ScreenFixture(steps)
+            defer { f.close() }
+            let app = f.controller()
+            f.enable()
+            f.speaker.betweenPhrases = {}
+            try select("Комментарии к экрану", in: app.statusMenu())
+            let session = try XCTUnwrap(f.viewing.comments)
+            for i in 0...5 {
+                try f.capture.changeFrame(i.isMultiple(of: 2) ? 0.1 : 0.8)
+                f.speaker.hold = i == 5
+                let check = try XCTUnwrap(session.check())
+                await check.value
+                if i < 5 {
+                    try await f.data.wait { !f.voice.speakingScreenComment }
+                    XCTAssertNil(session.pause)
+                }
+            }
+            try await f.data.wait { session.pause == .waitingForReply }
+            XCTAssertTrue(f.voice.speakingScreenComment)
+            f.speaker.hold = false
+            try await f.data.wait { !f.voice.speakingScreenComment }
+            XCTAssertTrue(f.viewing.comments === session)
+            let item = try XCTUnwrap(app.statusMenu().item(withTitle: "Комментарии к экрану"))
+            XCTAssertEqual(item.state, .on)
+            XCTAssertEqual(item.subtitle, "Пауза до вашего сообщения")
+            XCTAssertEqual(f.workspace.chat.pendingCommentLines.count, 3)
+            XCTAssertEqual(f.speaker.replies.count, 5)
+            f.viewing.commentInterval = 5...5
+            f.workspace.chat.draft = "Черновик"
+            session.retry()
+            XCTAssertNil(session.check())
+            XCTAssertEqual(f.capture.count, 6)
+            if voice { try await f.ask("Давай.") }
+            else {
+                f.workspace.chat.draft = "Давай."
+                f.workspace.submit()
+                try await f.data.wait { !f.workspace.chat.busy }
+            }
+            try await f.data.wait { f.capture.delays.last == 5 }
+            XCTAssertNil(session.pause)
+            XCTAssertTrue(f.viewing.comments === session)
+            try f.capture.changeFrame(0.1)
+            let resumed = try XCTUnwrap(session.check())
+            await resumed.value
+            try await f.data.wait { !f.voice.speakingScreenComment }
+            XCTAssertEqual(f.speaker.replies.last, "А это уже интересно.")
+            XCTAssertNil(session.pause)
+        }
+    }
+
+    func testReplyBeforeFifthCommentStartsANewCount() async throws {
+        var steps: [ScriptedEngine.Step] = []
+        for i in 1...10 { steps.append { _, _ in Reply(text: "Мысль \(i).") } }
+        let f = try await ScreenFixture(steps)
+        defer { f.close() }
+        let app = f.controller()
+        f.enable()
+        try select("Комментарии к экрану", in: app.statusMenu())
+        let session = try XCTUnwrap(f.viewing.comments)
+        for i in 1...9 {
+            if i == 5 {
+                f.workspace.chat.draft = "Согласен"
+                f.workspace.submit()
+                try await f.data.wait { !f.workspace.chat.busy }
+            }
+            try f.capture.changeFrame(i.isMultiple(of: 2) ? 0.1 : 0.8)
+            let check = try XCTUnwrap(session.check())
+            await check.value
+            try await f.data.wait { !f.voice.speakingScreenComment }
+            XCTAssertEqual(session.pause, i == 9 ? .waitingForReply : nil)
+        }
+        XCTAssertEqual(f.speaker.replies.count, 9)
+    }
+
+    func testCommentTimeoutBacksOffAndRecoversWithoutDiscardingTheFrame() async throws {
+        let engine = SuspendedVisionEngine()
+        let f = try await ScreenFixture([], engine: engine)
+        defer { f.close() }
+        let app = f.controller()
+        f.enable()
+        f.viewing.commentInterval = 5...5
+        try select("Комментарии к экрану", in: app.statusMenu())
+        let comments = try XCTUnwrap(f.viewing.comments)
+        try f.capture.changeFrame(0.7)
+        let work = try XCTUnwrap(comments.check())
+        for _ in 0..<100 {
+            if await engine.inspecting { break }
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        f.capture.holdRetry = true
+        f.capture.expireRequest = true
+        try await f.data.wait { !f.capture.retries.isEmpty }
+        let cancelled = await engine.cancellationSeen
+        XCTAssertTrue(cancelled)
+        XCTAssertNil(comments.failure)
+        XCTAssertTrue(f.speaker.replies.isEmpty)
+        f.capture.expireRequest = false
+        await engine.release()
+        XCTAssertNil(comments.check())
+        XCTAssertEqual(f.capture.count, 1)
+        f.capture.holdRetry = false
+        await work.value
+        try await f.data.wait { !f.voice.speakingScreenComment }
+        XCTAssertEqual(f.capture.retries, [10])
+        XCTAssertEqual(f.capture.count, 2)
+        XCTAssertNil(comments.failure)
+        XCTAssertEqual(f.speaker.replies.count, 1)
+    }
+
+    func testThreeAttemptsThenErrorAndExplicitRecoveryFromMenu() async throws {
+        let f = try await ScreenFixture([
+            { _, _ in throw NoikosError("Unavailable") },
+            { _, _ in throw NoikosError("Unavailable") },
+            { _, _ in throw URLError(.notConnectedToInternet) },
+            { _, _ in Reply(text: "[SKIP]") }
+        ])
+        defer { f.close() }
+        let app = f.controller()
+        f.enable()
+        try f.capture.changeFrame(0.7)
+        try select("Комментарии к экрану", in: app.statusMenu())
+        let comments = try XCTUnwrap(f.viewing.comments)
+        await comments.check()?.value
+        XCTAssertEqual(comments.failure, "Нет подключения к интернету")
+        XCTAssertEqual(f.capture.retries, [10, 10])
+        XCTAssertEqual(f.capture.count, 3)
+        f.viewing.commentInterval = 5...5
+        XCTAssertNil(comments.check())
+        XCTAssertTrue(f.workspace.chat.pendingCommentLines.isEmpty)
+        XCTAssertEqual(app.statusMenu().item(withTitle: "Комментарии к экрану")?.subtitle, comments.failure)
+        try select("Повторить проверку", in: app.statusMenu())
+        try await f.data.wait { f.capture.count == 4 }
+        XCTAssertNil(comments.failure)
+        XCTAssertNil(app.statusMenu().item(withTitle: "Повторить проверку"))
+        XCTAssertEqual(f.capture.retries, [10, 10])
+        XCTAssertTrue(f.speaker.replies.isEmpty)
+    }
+
+    func testChangedFocusOrCancellationWhileWaitingPreventsAnotherAttempt() async throws {
+        for cancel in [true, false] {
+            let f = try await ScreenFixture([{ _, _ in throw NoikosError("Unavailable") }])
+            defer { f.close() }
+            let app = f.controller()
+            f.enable()
+            try f.capture.changeFrame(0.7)
+            f.capture.holdRetry = true
+            try select("Комментарии к экрану", in: app.statusMenu())
+            let comments = try XCTUnwrap(f.viewing.comments)
+            let work = try XCTUnwrap(comments.check())
+            try await f.data.wait { !f.capture.retries.isEmpty }
+            XCTAssertNil(comments.check())
+            if cancel { f.viewing.endComments() }
+            else { f.capture.sessionActive = false }
+            f.capture.holdRetry = false
+            await work.value
+            XCTAssertEqual(f.capture.count, 1)
+            XCTAssertEqual(f.capture.retries, [10])
+            XCTAssertNil(comments.failure)
+        }
+    }
+
+    func testSilentCommentIsSuccessWithoutRetries() async throws {
+        let f = try await ScreenFixture([{ _, _ in Reply(text: "[SKIP]") }])
+        defer { f.close() }
+        let app = f.controller()
+        f.enable()
+        try f.capture.changeFrame(0.7)
+        try select("Комментарии к экрану", in: app.statusMenu())
+        let comments = try XCTUnwrap(f.viewing.comments)
+        await comments.check()?.value
+        XCTAssertEqual(f.capture.count, 1)
+        XCTAssertTrue(f.capture.retries.isEmpty)
+        XCTAssertNil(comments.failure)
+        XCTAssertTrue(f.speaker.replies.isEmpty)
+    }
+
+    func testOnlyStartedPhrasesJoinOneCommentWhenFocusChangesBetweenSentences() async throws {
+        let line = "Кажется, тесты забыли. Давай проверим?"
+        for switchFocus in [true, false] {
+            let f = try await ScreenFixture([{ _, _ in Reply(text: line) }])
+            defer { f.close() }
+            let app = f.controller()
+            f.enable()
+            try select("Комментарии к экрану", in: app.statusMenu())
+            try f.capture.changeFrame(0.8)
+            f.speaker.betweenPhrases = { [capture = f.capture] in capture.sessionActive = !switchFocus }
+            await f.viewing.comments?.check()?.value
+            try await f.data.wait { !f.voice.speakingScreenComment }
+            XCTAssertEqual(f.workspace.chat.pendingCommentLines, [switchFocus ? "Кажется, тесты забыли." : line])
+        }
+    }
+
+    func testChangedFocusDuringSynthesisDoesNotConsumeComment() async throws {
+        let line = "Кажется, упущен важный пункт."
+        let f = try await ScreenFixture([
+            { _, _ in Reply(text: line) },
+            { messages, _ in
+                XCTAssertFalse(messages.contains { $0.text.contains(line) })
+                return Reply(text: line)
+            },
+            { messages, _ in
+                XCTAssertTrue(messages.last?.text.contains(line) == true)
+                XCTAssertEqual(messages.flatMap(\.images).count, 1)
+                return Reply(text: "Пропущен третий пункт.")
+            }
+        ])
+        defer { f.close() }
+        let app = f.controller()
+        f.enable()
+        try select("Комментарии к экрану", in: app.statusMenu())
+        try f.capture.changeFrame(0.8)
+        f.speaker.beforePlay = { [capture = f.capture] in capture.sessionActive = false }
+        await f.viewing.comments?.check()?.value
+        try await f.data.wait { !f.voice.speakingScreenComment }
+        XCTAssertTrue(f.speaker.replies.isEmpty)
+        f.capture.sessionActive = true
+        f.speaker.beforePlay = nil
+        await f.viewing.comments?.check()?.value
+        try await f.data.wait { !f.voice.speakingScreenComment }
+        XCTAssertEqual(f.speaker.replies, [line])
+        try select("Побыть рядом", in: app.statusMenu())
+        try await f.ask("Какой именно?")
+        XCTAssertEqual(f.workspace.chat.items.first?.precedingScreenComments, [line])
+        XCTAssertEqual(f.speaker.replies.last, "Пропущен третий пункт.")
+    }
+
+    func testAlongsideSkipsRequestsNotToSendAScreenshot() async throws {
+        let requests = ["Не отправляй мой экран", "Не надо отправлять скриншот",
+                        "Please don't send a screenshot", "Do not share my screen"]
+        let f = try await ScreenFixture(requests.map { _ in
+            { messages, tools in
+                XCTAssertTrue(messages.allSatisfy { $0.images.isEmpty })
+                XCTAssertFalse(tools.contains { $0.name == "look_at_screen" })
+                return Reply(text: "Без снимка.")
+            }
+        })
+        defer { f.close() }
+        let app = f.controller()
+        f.enable()
+        try select("Побыть рядом", in: app.statusMenu())
+        for request in requests { try await f.ask(request) }
+        XCTAssertEqual(f.capture.count, 0)
+        XCTAssertEqual(f.speaker.replies.count, requests.count)
+    }
+
+    func testSpontaneousCommentsSkipUnchangedFramesAndNeverCreateChatTurns() async throws {
+        let prompt = "Делись мнением о спорных решениях."
+        let comment = "Победу они, кажется, отпраздновали рано."
+        let engine = ScriptedEngine([
+            { messages, tools in
+                XCTAssertTrue(tools.isEmpty)
+                XCTAssertEqual(messages.map(\.role), ["system", "user"])
+                XCTAssertTrue(messages[0].text.contains(prompt))
+                XCTAssertEqual(messages.flatMap(\.images).count, 1)
+                return Reply(text: "[SKIP]")
+            },
+            { _, _ in Reply(text: comment) },
+            { messages, _ in
+                XCTAssertTrue(messages[1].text.contains(comment))
+                return Reply(text: comment.uppercased())
+            }
+        ])
+        let f = try await ScreenFixture([], engine: engine)
+        defer { f.close() }
+        let app = f.controller()
+        f.enable()
+        f.viewing.setCommentPrompt(prompt)
+        try select("Комментарии к экрану", in: app.companionMenu())
+        let comments = try XCTUnwrap(f.viewing.comments)
+        XCTAssertNil(f.viewing.alongside)
+        XCTAssertEqual(app.statusMenu().item(withTitle: "Комментарии к экрану")?.state, .on)
+        XCTAssertTrue(f.capture.preparedScopes.isEmpty)
+        let restored = ScreenViewing(defaults: f.data.defaults, environment: f.capture.environment)
+        XCTAssertNil(restored.comments)
+        XCTAssertEqual(restored.commentPrompt, prompt)
+        f.capture.idle = 350
+        XCTAssertNil(comments.check())
+        XCTAssertTrue(f.capture.preparedScopes.isEmpty)
+        f.capture.idle = 0
+        try f.capture.changeFrame(0.1)
+        await comments.check()?.value
+        await comments.check()?.value
+        XCTAssertEqual(f.capture.count, 2)
+        XCTAssertTrue(f.speaker.replies.isEmpty)
+        try f.capture.changeFrame(0.75)
+        await comments.check()?.value
+        try await f.data.wait { !f.voice.speakingScreenComment }
+        XCTAssertEqual(f.speaker.replies, [comment])
+        XCTAssertTrue(f.capture.captures.allSatisfy { $0.1 == .comment })
+        try f.capture.changeFrame(0.3)
+        // A new frame on the next scheduled check must not hit a second hidden timer.
+        await comments.check()?.value
+        XCTAssertEqual(f.capture.count, 4)
+        let remaining = await engine.steps.count
+        XCTAssertEqual(remaining, 0)
+        XCTAssertEqual(f.speaker.replies, [comment])
+        XCTAssertTrue(f.workspace.chat.items.isEmpty && f.workspace.conversations.isEmpty)
+        XCTAssertTrue(f.mic.events.isEmpty)
+        XCTAssertNil(f.workspace.chat.recentScreenFrame)
+        try select("Побыть рядом", in: app.statusMenu())
+        XCTAssertTrue(f.viewing.comments === comments)
+        try select("Комментарии к экрану", in: app.statusMenu())
+        XCTAssertNil(f.viewing.comments)
+        XCTAssertNotNil(f.viewing.alongside)
+        XCTAssertNil(comments.check())
+        f.viewing.setCommentPrompt("")
+        XCTAssertEqual(f.viewing.commentPrompt, ScreenRequestDefaults.current.comments.prompt)
+    }
+
+    func testScreenCommentStopsBeforeManualVoiceAndOnAccessRevocation() async throws {
+        let engine = SuspendedVisionEngine()
+        let f = try await ScreenFixture([], engine: engine)
+        defer { f.close() }
+        let app = f.controller()
+        f.enable()
+        try select("Комментарии к экрану", in: app.statusMenu())
+        let comments = try XCTUnwrap(f.viewing.comments)
+        try f.capture.changeFrame(0.5)
+        let work = try XCTUnwrap(comments.check())
+        for _ in 0..<100 {
+            if await engine.inspecting { break }
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        let inspecting = await engine.inspecting
+        XCTAssertTrue(inspecting)
+        f.voice.begin(in: f.workspace, activation: .shortcut)
+        await work.value
+        let cancelled = await engine.cancellationSeen
+        XCTAssertTrue(cancelled)
+        XCTAssertNil(comments.check())
+        f.voice.end()
+        XCTAssertTrue(f.speaker.replies.isEmpty && f.workspace.chat.items.isEmpty)
+        f.capture.access = false
+        XCTAssertNil(comments.check())
+        XCTAssertNil(f.viewing.comments)
+        f.capture.access = true
+        f.viewing.refreshAccess()
+        XCTAssertNil(f.viewing.comments)
+    }
+
+    func testCommentContextFiltersToolsFailuresRecapsAndOldImages() {
+        let pixels = Data("only new pixels".utf8)
+        var prior = ChatItem(user: false, text: "Ответ второй")
+        prior.toolTurns = [Turn(role: "tool", text: "tool secret")]
+        let items = [
+            ChatItem(user: true, text: "Вопрос первый"), ChatItem(user: false, text: "Ответ первый"),
+            ChatItem(user: true, text: "Вопрос второй"), prior,
+            ChatItem(user: true, text: "Удалено", removed: true), ChatItem(user: false, text: "Старая реплика", screenComment: true)
+        ]
+        let prompt = ScreenCommentPrompt(items: items[...], jpeg: pixels, role: "Собеседница", prompt: "Своя мысль",
+                                         language: "ru", recent: [], recognizedText: ["Проверка"])
+        XCTAssertEqual(prompt.turns.flatMap(\.images), [pixels])
+        let content = prompt.turns.last?.text ?? ""
+        for wanted in ["Ответ первый", "Вопрос второй", "Ответ второй", "Проверка"] {
+            XCTAssertTrue(content.contains(wanted))
+        }
+        for unwanted in ["Вопрос первый", "Удалено", "Старая реплика", "tool secret"] {
+            XCTAssertFalse(content.contains(unwanted))
+        }
+        XCTAssertTrue(prompt.turns.first?.text.contains("Своя мысль") == true)
+        for muted in ["[skip]", "SKIP", "", "<think>test</think>", "{\"speak\":false}",
+                      String(repeating: "текст ", count: 21)] {
+            XCTAssertNil(ScreenCommentPrompt.spokenText(Reply(text: muted), recent: []))
+        }
     }
 }

@@ -7,5 +7,9 @@
   "request": {
     "maximumPixelSize": 1920,
     "jpegQuality": 0.95
+  },
+  "comment": {
+    "maximumPixelSize": 960,
+    "jpegQuality": 0.78
   }
 }

@@ -7,7 +7,7 @@ struct ScreenRequestPrompt {
 
     init(items: ArraySlice<ChatItem>, jpeg: Data, role: String, language: String,
          question: String,
-         recognizedText: [String] = [], windowContext: String? = nil) {
+         recognizedText: [String] = [], windowContext: String? = nil, alongside: Bool = false) {
         let defaults = ScreenRequestDefaults.current
         let role = String(role.prefix(defaults.look.roleLimit))
         var recent = [(question: String, answer: String)]()
@@ -18,12 +18,13 @@ struct ScreenRequestPrompt {
             guard answer.removed != true, answer.interruption == nil, !answer.failedToolResponse,
                   answer.problem == nil, !answer.text.isEmpty else { continue }
             guard !answer.isLegacyScreenEvent, question.removed != true, !question.text.isEmpty else { continue }
-            recent.append((String(question.text.prefix(360)), String(answer.text.prefix(440))))
+            recent.append((question.contextualized(String(question.text.prefix(360))), String(answer.text.prefix(440))))
         }
         // Give the model an ordinary chat. Earlier text retains its speaker,
         // and the sole image is attached directly to the new user request.
         var instructions = DefaultResources.render(defaults.look.system.joined(separator: "\n"),
             ["role": role, "language": VoiceDefaults.shared.language(language).name])
+        if alongside { instructions += "\n" + defaults.look.alongsideInstruction }
         var input = question + "\n\n[" + defaults.look.attachedFrame + "]"
         if let windowContext, !windowContext.isEmpty {
             input += "\nАктивное окно: " + LocalPrompt.escape(windowContext)

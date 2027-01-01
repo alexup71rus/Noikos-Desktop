@@ -6,6 +6,7 @@ struct RoleMenu: View {
     @ObservedObject var roles: AssistantRoles
     @ObservedObject var chat: ChatSession
     var compact = false
+    @State private var showingPrompt = false
 
     private var title: String {
         let name = chat.conversationRole.name
@@ -15,32 +16,58 @@ struct RoleMenu: View {
     }
 
     var body: some View {
-        if chat.configuration != nil {
-            Label(title, systemImage: "person.crop.circle")
-                .lineLimit(1).truncationMode(.tail)
-                .help("Роль этого чата · " + chat.conversationRole.name)
+        if let role = chat.configuration?.role {
+            Button { showingPrompt = true } label: {
+                Label(title, systemImage: "person.crop.circle")
+                    .lineLimit(1).truncationMode(.tail)
+            }
+            .help("Показать промпт роли")
+            .accessibilityLabel("Промпт роли «" + role.name + "»")
+            .accessibilityIdentifier("SavedChatRole")
+            .popover(isPresented: $showingPrompt) { SavedRolePrompt(role: role) }
         } else {
             Menu {
-                Picker("Роль в чате", selection: Binding(get: { roles.current.id }, set: { roles.select($0) })) {
+                Picker("Роль", selection: Binding(get: { roles.current.id }, set: { roles.select($0) })) {
                     ForEach(roles.entries) { role in Text(role.name).tag(role.id) }
-                }.pickerStyle(.inline)
+                }.pickerStyle(.inline).labelsHidden()
                 Divider()
                 Button("Настроить роли…") { app.openSettings(.general) }
             } label: {
                 Label(title, systemImage: "person.crop.circle")
                     .lineLimit(1).truncationMode(.tail)
             }
-            .help("Роль в этом чате · " + roles.current.name)
-            .accessibilityLabel("Роль в чате")
+            .help("Выбрать роль")
+            .accessibilityLabel("Роль")
             .accessibilityValue(roles.current.name)
             .accessibilityIdentifier("ChooseRole")
         }
     }
 }
 
+struct SavedRolePrompt: View {
+    let role: AssistantRole
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Label(role.name, systemImage: "person.crop.circle")
+                .labelStyle(.titleAndIcon).font(.headline)
+            ViewThatFits(in: .vertical) {
+                instructions.fixedSize(horizontal: false, vertical: true)
+                ScrollView { instructions }
+            }
+            .frame(maxHeight: 280)
+        }
+        .padding(16).frame(width: 350)
+    }
+
+    private var instructions: some View {
+        Text(verbatim: role.instructions).textSelection(.enabled).lineSpacing(3)
+            .frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
 struct RolePreferences: View {
     @ObservedObject var roles: AssistantRoles
-    @ObservedObject var chat: ChatSession
     @State private var filePanel = FilePanelHost()
     @State private var editing: AssistantRole?
     @State private var removal: AssistantRole?
@@ -52,10 +79,10 @@ struct RolePreferences: View {
 
     var body: some View {
         Section {
-            Picker("Для новых чатов", selection: Binding(get: { roles.defaultID }, set: setDefaultRole)) {
+            Picker("По умолчанию", selection: Binding(get: { roles.defaultID }, set: roles.setDefault)) {
                 ForEach(roles.entries) { role in Text(role.name).tag(role.id) }
             }.accessibilityIdentifier("DefaultRole")
-            LabeledContent("Инструкции · AGENTS.md") {
+            LabeledContent("Промпт") {
                 HStack(spacing: 8) {
                     Button("Изменить…") { editing = defaultRole }
                     Button("Новая роль…") { editing = .init(id: UUID().uuidString, name: "", instructions: "") }
@@ -78,10 +105,10 @@ struct RolePreferences: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
             if let error { Text(error).foregroundStyle(Color.errorText) }
         } header: {
-            Text("Роли агента")
+            Text("Роли")
         }
         .sheet(item: $editing) { role in
-            RoleEditor(roles: roles, chat: chat, draft: role)
+            RoleEditor(roles: roles, draft: role)
         }
         .alert("Удалить роль?", isPresented: Binding(get: { removal != nil }, set: { if !$0 { removal = nil } }),
                presenting: removal) { item in
@@ -93,11 +120,6 @@ struct RolePreferences: View {
         } message: { item in
             Text("Начатые чаты сохранят свои инструкции.")
         }
-    }
-
-    private func setDefaultRole(_ id: String) {
-        roles.setDefault(id)
-        if chat.configuration == nil { roles.select(nil) }
     }
 
     private func export() {
@@ -115,8 +137,8 @@ private struct RoleEditor: View {
     @State private var filePanel = FilePanelHost()
     @Environment(\.dismiss) private var dismiss
     @ObservedObject var roles: AssistantRoles
-    @ObservedObject var chat: ChatSession
     @State var draft: AssistantRole
+    @State private var makeDefault = false
     @State private var error: String?
 
     var body: some View {
@@ -133,9 +155,13 @@ private struct RoleEditor: View {
                 .padding(8).background(.background, in: RoundedRectangle(cornerRadius: 8))
                 .overlay(RoundedRectangle(cornerRadius: 8).stroke(.secondary.opacity(0.3)))
                 .frame(minHeight: 170).accessibilityLabel("Инструкции для модели")
-            Text(error ?? "Изменения применятся к новым чатам. Не добавляйте пароли и ключи.")
-                .font(.callout).foregroundStyle(error == nil ? Color.secondary : Color.errorText)
-                .fixedSize(horizontal: false, vertical: true)
+            if !roles.entries.contains(where: { $0.id == draft.id }) {
+                Toggle("Использовать по умолчанию", isOn: $makeDefault).toggleStyle(.checkbox)
+            }
+            if let error {
+                Text(error).font(.callout).foregroundStyle(Color.errorText)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
             HStack {
                 if let original = draft.original {
                     Button("Сбросить") { draft = original; error = nil }.disabled(draft == original)
@@ -145,15 +171,14 @@ private struct RoleEditor: View {
                 Button("Сохранить", action: requestSave).keyboardShortcut(.defaultAction)
             }
         }
-        .frame(width: 460, height: 372).padding(22)
+        .frame(width: 460).frame(minHeight: 372).padding(22)
         .background(filePanel)
     }
 
     private func requestSave() {
         do {
             try roles.save(draft)
-            roles.setDefault(draft.id)
-            if chat.configuration == nil { roles.select(nil) }
+            if makeDefault { roles.setDefault(draft.id) }
             dismiss()
         } catch { self.error = error.localizedDescription }
     }

@@ -28,7 +28,7 @@ struct SkillSwitch: View {
                 .controlSize(.small)
         }
         .disabled(skills.skillIDs(in: scope).isEmpty)
-        .help(enableAll ? "Включить все навыки этой группы для новых чатов" : "При включении вернётся прежний выбор навыков для новых чатов")
+        .help(enableAll ? "Включить всю группу" : "Запомнить выбор при отключении группы")
     }
 }
 
@@ -88,6 +88,11 @@ struct DesktopSkillsSettings: View {
         }.sorted { $0.title.localizedStandardCompare($1.title) == .orderedAscending }
     }
 
+    private var showScreenSkill: Bool {
+        let query = SkillDraft.clean(search)
+        return query.isEmpty || "Просмотр экрана голосом look_at_screen".localizedStandardContains(query)
+    }
+
     var body: some View {
         Form {
             Section {
@@ -122,13 +127,15 @@ struct DesktopSkillsSettings: View {
             }
 
             Section {
-                HStack {
-                    Text("Включено \(skills.enabledSkills.count) из \(skills.skills.count)")
-                        .monospacedDigit()
-                    Spacer()
-                    SkillSwitch(skills: skills)
+                if !skills.skills.isEmpty {
+                    HStack {
+                        Text("Включено \(skills.enabledSkills.count) из \(skills.skills.count)")
+                            .monospacedDigit()
+                        Spacer()
+                        SkillSwitch(skills: skills)
+                    }
+                    SkillGroupSwitches(skills: skills)
                 }
-                SkillGroupSwitches(skills: skills)
                 HStack(spacing: 8) {
                     Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
                     TextField("Поиск навыков", text: $search, prompt: Text("Поиск навыков"))
@@ -156,12 +163,19 @@ struct DesktopSkillsSettings: View {
                 if let status {
                     Text(status).font(.callout).foregroundStyle(.secondary)
                 }
-                if results.isEmpty {
+                if results.isEmpty && !showScreenSkill {
                     Text(search.isEmpty ? "Навыков пока нет." : "Ничего не найдено.")
                         .foregroundStyle(.secondary)
                 }
-            } footer: {
-                Text("Выбор навыков применяется к новым чатам.")
+            } header: {
+                if !skills.skills.isEmpty { Text("Новые чаты") }
+            }
+
+            if showScreenSkill {
+                Section("Голосовые навыки") {
+                    ScreenViewingRow(viewing: app.dialogue.screenViewing, dialogue: app.dialogue,
+                                     models: app.workspace.models, chat: app.workspace.chat)
+                }
             }
 
             let authored = results.filter(\.isAuthored)

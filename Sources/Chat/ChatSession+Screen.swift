@@ -21,6 +21,12 @@ extension ChatSession {
         }
         guard current() else { return .withoutInspection }
         let question = items[index - 1].text
+        if control.alongside {
+            // The person opted into a fresh frame per spoken turn. A veto must
+            // never fall through to a tool proposal or a second inspection.
+            guard control.inspect != nil, !ScreenRequestControl.excludesCapture(question) else { return .withoutInspection }
+            return try await answerScreenQuestion(control, index: index)
+        }
         // Keep the regular chat prefix stable for ordinary questions. The
         // execution guard below still rejects any proposed capture.
         guard control.inspect != nil, !ScreenRequestControl.excludesCapture(question) else { return .conversation }
@@ -44,8 +50,7 @@ extension ChatSession {
         guard current() else { return .withoutInspection }
         guard let decision = response else { return followUp ? .declined : .withoutInspection }
         guard ScreenRequestControl.requestsLook(decision) else { return .withoutInspection }
-        try await answerScreenQuestion(control, index: index)
-        return .handled
+        return try await answerScreenQuestion(control, index: index)
     }
 
     private func screenDecision(_ messages: [Turn]) async throws -> String? {
@@ -86,7 +91,8 @@ extension ChatSession {
         return isCurrent() && verification.map(ScreenRequestControl.requestsLook) == true
     }
 
-    func answerScreenQuestion(_ control: ScreenRequestControl, index: Int) async throws {
+    @discardableResult
+    func answerScreenQuestion(_ control: ScreenRequestControl, index: Int) async throws -> ScreenRoute {
         guard control.isCurrent(), let inspect = control.inspect else { throw CancellationError() }
         // Only this part of the chat turn owns screen access. Disabling screen access
         // must cancel the capture/inference without interrupting unrelated replies.
@@ -126,8 +132,8 @@ extension ChatSession {
                 let start = min(index - 1, max(contextStart, memory.start))
                 let request = ScreenRequestPrompt(items: items[start..<(index - 1)], jpeg: jpeg, role: conversationRole.instructions,
                                                   language: control.language,
-                                                  question: items[index - 1].text, recognizedText: text,
-                                                  windowContext: windowContext)
+                                                  question: items[index - 1].contextualized(items[index - 1].text), recognizedText: text,
+                                                  windowContext: windowContext, alongside: control.alongside)
                 // Don't expose the stream until the pinned target and its access
                 // have been rechecked, including when the output budget runs out.
                 let partial = OSAllocatedUnfairLock(initialState: "")
@@ -157,11 +163,12 @@ extension ChatSession {
             if truncated { self[response: index].markInterrupted(.outputLimit) }
             guard reply.calls.isEmpty, !text.isEmpty, !text.contains("<think>") else {
                 self[response: index].text = messages.unreadable
-                return
+                return .handled
             }
             rememberScreenFrame(frame, scope: scope, recognizedText: recognizedText)
             self[response: index].screenInspection = true
-            self[response: index].screenCapture = .init(scope: scope, capturedAt: capturedAt)
+            self[response: index].screenCapture = .init(scope: scope, capturedAt: capturedAt,
+                                                       alongside: control.alongside ? true : nil)
             self[response: index].text = text
         } catch is CancellationError {
             throw CancellationError()
@@ -171,8 +178,12 @@ extension ChatSession {
             case ScreenSnapshot.Skip.unauthorized:
                 self[response: index].text = messages.permission
             case ScreenSnapshot.Skip.noDisplay:
+                if control.alongside { return .withoutInspection }
                 self[response: index].text = messages.noDisplay
             case ScreenSnapshot.Skip.noWindow:
+                // A missing active window (e.g. Noikos is foreground) must not
+                // block a voice conversation or widen the scope to the display.
+                if control.alongside { return .withoutInspection }
                 self[response: index].text = messages.noWindow
             case ScreenSnapshot.Skip.interrupted:
                 self[response: index].text = messages.interrupted
@@ -182,6 +193,20 @@ extension ChatSession {
                 self[response: index].text = messages.failure
             }
         }
+        return .handled
+    }
+
+    // Nothing from this request goes through the transcript, tool loop or checkpoint writer.
+    func screenComment(jpeg: Data, prompt: String, language: String, recent: [String],
+                       recognizedText: [String]) async throws -> String? {
+        let start = currentScope == Self.historyScope(for: conversationRemote)
+            ? min(items.count, max(contextStart, memory.start)) : items.count
+        let request = ScreenCommentPrompt(items: items[start...], jpeg: jpeg, role: conversationRole.instructions,
+                                          prompt: prompt, language: language, recent: recent,
+                                          recognizedText: recognizedText)
+        let reply = try await ephemeralReply(messages: request.turns, limit: ScreenRequestDefaults.current.comments.outputLimit,
+                                             imageProfile: .comment, localTemperature: 0.65)
+        return ScreenCommentPrompt.spokenText(reply, recent: recent)
     }
 
     private func ephemeralReply(messages: [Turn], limit: Int,
@@ -191,7 +216,9 @@ extension ChatSession {
         try Task.checkCancellation()
         let image = messages.contains { !$0.images.isEmpty }
         guard !image || (conversationCapabilities.vision && screenTransportAllowed) else { throw CancellationError() }
-        let ceiling = image ? ScreenRequestDefaults.current.look.contextLimit : ScreenRequestControl.decisionLimit
+        let defaults = ScreenRequestDefaults.current
+        let ceiling = imageProfile == .comment ? defaults.comments.contextLimit :
+            (image ? defaults.look.contextLimit : ScreenRequestControl.decisionLimit)
         var options = LocalOptions(contextLimit: min(contextLimit, ceiling), contextUse: decisionReady == nil ? .oneShot : .decision,
                                    temperature: decisionReady == nil ? localTemperature : 0, maxOutputTokens: limit)
         let reply: Reply
@@ -200,6 +227,7 @@ extension ChatSession {
             decisionReady?()
             reply = try await generateRemote(profile: profile, messages: messages, tools: [], options: options, onText: onText)
         } else if let model = conversationModel {
+            options.residentOnly = imageProfile == .comment
             if let decisionReady { options.onContext = { _ in decisionReady() } }
             options.adapter = try conversationAdapter(for: model)
             options.compute = conversationCompute(for: model)

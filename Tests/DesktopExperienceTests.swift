@@ -8,7 +8,7 @@ final class DesktopExperienceTests: XCTestCase {
         var edited = AssistantRole.standard
         edited.instructions = "Будь краток."
         let custom = AssistantRole(id: "mine", name: "редактор", instructions: "Моя роль")
-        fixture.defaults.set(try JSONEncoder().encode([edited, AssistantRole.assistant, custom]), forKey: "roles.entries")
+        fixture.defaults.set(try JSONEncoder().encode([edited, AssistantRole.analyst, custom]), forKey: "roles.entries")
         fixture.defaults.set(custom.id, forKey: "roles.default")
         let roles = AssistantRoles(defaults: fixture.defaults)
         XCTAssertEqual(roles.entries.count, AssistantRole.builtins.count + 1)
@@ -22,6 +22,9 @@ final class DesktopExperienceTests: XCTestCase {
 
     @MainActor func testMenuBarIconsRetainTheSameSizeAndDistinctStaticTemplates() throws {
         XCTAssertTrue(try XCTUnwrap(NoikosMark.image).isValid)
+        let screenBadge = try XCTUnwrap(MenuBarIcon.badge(for: .idle, alongside: true))
+        XCTAssertFalse(screenBadge.isTemplate)
+        XCTAssertEqual(screenBadge.size, NSSize(width: 19, height: 19))
         let icons = MenuBarIcon.State.allCases.map { MenuBarIcon.icon($0) }
         XCTAssertTrue(icons.allSatisfy { $0.size == NSSize(width: 19, height: 19) && $0.isTemplate })
         let representations: [Data] = try icons.map { try XCTUnwrap($0.tiffRepresentation) }
@@ -31,6 +34,8 @@ final class DesktopExperienceTests: XCTestCase {
             if state == .approval || state == .muted {
                 XCTAssertFalse(try XCTUnwrap(badge).isTemplate)
                 XCTAssertEqual(badge?.size, icons.first?.size)
+                let shared = try XCTUnwrap(MenuBarIcon.badge(for: state, alongside: true))
+                XCTAssertNotEqual(shared.tiffRepresentation, badge?.tiffRepresentation)
             } else {
                 XCTAssertNil(badge)
             }
@@ -54,17 +59,17 @@ final class DesktopExperienceTests: XCTestCase {
         try await fixture.withModel()
         try fixture.hub.saveFact(id: nil, text: "Номер билета 716")
         let engine = ScriptedEngine([{ turns, tools in
-            XCTAssertTrue(turns.first?.text.contains(AssistantRole.assistant.instructions) == true)
+            XCTAssertTrue(turns.first?.text.contains(AssistantRole.analyst.instructions) == true)
             XCTAssertTrue(tools.contains { $0.name == "fact_search" })
             return Reply(text: "", calls: [.init(name: "fact_search", arguments: ["query": "билета"])])
         }, { turns, _ in
             XCTAssertEqual(turns.last?.role, "tool")
             XCTAssertTrue(turns.last?.text.contains("716") == true)
-            XCTAssertTrue(turns.first?.text.contains(AssistantRole.assistant.instructions) == true)
+            XCTAssertTrue(turns.first?.text.contains(AssistantRole.analyst.instructions) == true)
             return Reply(text: "Нашла билет 716.")
         }])
         let ws = fixture.workspace(engine)
-        ws.roles.select(AssistantRole.assistant.id)
+        ws.roles.select(AssistantRole.analyst.id)
         ws.chat.selectedGroup = .facts
         ws.chat.draft = "Какой у меня номер билета?"
         ws.submit()
@@ -102,7 +107,7 @@ final class DesktopExperienceTests: XCTestCase {
             XCTAssertFalse(turns.first?.text.contains(AssistantRole.standard.instructions) == true)
             return Reply(text: "Условимся, что мы идём в поход.")
         }, { turns, _ in
-            XCTAssertTrue(turns.first?.text.contains(AssistantRole.assistant.instructions) == true)
+            XCTAssertTrue(turns.first?.text.contains(AssistantRole.analyst.instructions) == true)
             XCTAssertFalse(turns.first?.text.contains(custom.instructions) == true)
             return Reply(text: "Конечно.")
         }])
@@ -110,21 +115,21 @@ final class DesktopExperienceTests: XCTestCase {
         XCTAssertEqual(ws.roles.current, .standard)
         ws.chat.toolsEnabled = false
         try ws.roles.save(custom)
-        ws.roles.setDefault(AssistantRole.assistant.id)
+        ws.roles.setDefault(AssistantRole.analyst.id)
         ws.roles.select(custom.id)
         let first = ws.tab.id
         ws.chat.draft = "Приведи пример."
         ws.submit()
         try await fixture.wait { !ws.generating }
         await ws.newChat()
-        XCTAssertEqual(ws.roles.current, .assistant)
+        XCTAssertEqual(ws.roles.current, .analyst)
         ws.chat.send(spokenText: "Привет")
         try await fixture.wait { !ws.generating }
         await ws.select(first)
         XCTAssertEqual(ws.roles.current, custom)
         XCTAssertEqual(fixture.workspace(engine).roles.current, custom)
         try ws.roles.remove(custom.id)
-        XCTAssertEqual(ws.roles.current, .assistant)
+        XCTAssertEqual(ws.roles.current, .analyst)
         try ws.roles.remove(AssistantRole.standard.id)
         XCTAssertTrue(ws.roles.entries.contains(.standard))
         XCTAssertThrowsError(try ws.roles.save(.init(id: "a", name: "  ", instructions: "abc")))
@@ -137,7 +142,7 @@ final class DesktopExperienceTests: XCTestCase {
         defer { fixture.close() }
         let ws = fixture.workspace(ScriptedEngine([]))
         let original = ws.tab.id
-        ws.roles.select(AssistantRole.assistant.id)
+        ws.roles.select(AssistantRole.analyst.id)
         ws.chat.draft = "Пример"
         ws.chat.attachments = [Attachment(name: "note.txt", text: "заметка")]
         await ws.newChat()
@@ -145,7 +150,7 @@ final class DesktopExperienceTests: XCTestCase {
         XCTAssertTrue(ws.conversations.contains { $0.id == original && $0.title.contains("Пример") })
         XCTAssertTrue(fixture.workspace(ScriptedEngine([])).conversations.isEmpty)
         await ws.select(original)
-        XCTAssertEqual(ws.roles.current, .assistant)
+        XCTAssertEqual(ws.roles.current, .analyst)
         XCTAssertEqual(ws.chat.draft, "Пример")
         XCTAssertEqual(ws.chat.attachments.first?.text, "заметка")
         ws.chat.draft = ""

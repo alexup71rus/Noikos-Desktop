@@ -310,6 +310,7 @@ enum PortableSettings {
         "chat.tools",
         "roles.entries",
         "roles.default",
+        "roles.migratedAssistant",
         "tools.facts",
         "tools.facts.enabled",
         "tools.library.enabled",

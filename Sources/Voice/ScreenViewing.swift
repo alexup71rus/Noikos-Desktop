@@ -4,6 +4,23 @@ import Combine
 struct ScreenViewingSettings: Codable, Equatable {
     var enabled = ScreenRequestDefaults.current.settings.enabled
     var highDetailOnMac: Bool?
+    var commentPrompt: String?
+    // Keep the original stored names. Missing bounds use the bundled defaults.
+    private var minimum: Int?
+    private var maximum: Int?
+    var commentInterval: ClosedRange<Int> {
+        get {
+            let config = ScreenRequestDefaults.current.comments
+            let steps = config.intervalSteps
+            let lower = min(steps.last!, max(steps[0], minimum ?? config.minimumIntervalSeconds))
+            let upper = min(steps.last!, max(lower, maximum ?? config.maximumIntervalSeconds))
+            return lower...upper
+        }
+        set {
+            minimum = newValue.lowerBound
+            maximum = newValue.upperBound
+        }
+    }
     private var onDemand: ScreenScope?
     var requestScope: ScreenScope {
         get { onDemand ?? ScreenRequestDefaults.current.settings.scope }
@@ -22,9 +39,21 @@ final class ScreenViewing: ObservableObject {
     struct Environment {
         var authorized: @MainActor () -> Bool = { ScreenSnapshot.authorized }
         var prepare: @MainActor (ScreenScope) -> ScreenSnapshot.Capture = { ScreenSnapshot.prepare($0) }
+        var idleSeconds: @MainActor () -> TimeInterval = { ScreenSnapshot.userIdleSeconds }
+        var waitForCheck: @MainActor (Int) async throws -> Void = { try await Task.sleep(for: .seconds($0)) }
+        var waitForTimeout: @MainActor (Int) async throws -> Void = { try await Task.sleep(for: .seconds($0)) }
+        var waitForRetry: @MainActor (Int) async throws -> Void = { try await Task.sleep(for: .seconds($0)) }
     }
 
     private static let key = "companion.screenComments"
+    static func savedEnabled(in defaults: UserDefaults) -> Bool {
+        guard let data = defaults.data(forKey: key) else { return ScreenRequestDefaults.current.settings.enabled }
+        return (try? JSONDecoder().decode(ScreenViewingSettings.self, from: data))?.enabled == true
+    }
+
+    func enabled(in chat: ChatSession) -> Bool {
+        enabled && chat.configuration?.voiceSources.screen != false
+    }
     private let defaults: UserDefaults
     private let environment: Environment
     private weak var workspace: DesktopWorkspace?
@@ -32,23 +61,127 @@ final class ScreenViewing: ObservableObject {
     private var observations = Set<AnyCancellable>()
     private var inspection: Task<Void, Never>?
     private var generation = UUID()
-    private struct Target: Equatable {
+    struct Target: Equatable {
+        let session: ObjectIdentifier
         let selection: String
         let provider: UUID?
         let projector: String?
+        let scope: ScreenScope
 
-        @MainActor init(_ chat: ChatSession) {
+        @MainActor init(_ chat: ChatSession, scope: ScreenScope) {
+            session = ObjectIdentifier(chat)
+            self.scope = scope
             selection = chat.conversationSelectionID
             provider = chat.conversationRemote?.providerID
             projector = chat.conversationModel?.projector?.sha256
         }
     }
-    private var target: Target?
+    private var turnTarget: Target?
     private var pinnedCapture: ScreenSnapshot.Capture?
+    // Permission for this conversation only. Never persist it in portable settings.
+    @Published private(set) var alongside: Target?
+    @Published private(set) var comments: ScreenCommentary?
+    private var sharingObservers = Set<AnyCancellable>()
+    var commentPrompt: String { settings.commentPrompt ?? ScreenRequestDefaults.current.comments.prompt }
+    var commentInterval: ClosedRange<Int> {
+        get { settings.commentInterval }
+        set {
+            guard newValue != settings.commentInterval else { return }
+            settings.commentInterval = newValue
+            defaults.set(try? JSONEncoder().encode(settings), forKey: Self.key)
+            comments?.reschedule()
+        }
+    }
 
-    var canInspect = true {
+    func setCommentPrompt(_ value: String) {
+        let config = ScreenRequestDefaults.current.comments
+        let trimmed = String(value.trimmingCharacters(in: .whitespacesAndNewlines).prefix(config.promptLimit))
+        let custom = trimmed.isEmpty || trimmed == config.prompt ? nil : trimmed
+        guard custom != settings.commentPrompt else { return }
+        settings.commentPrompt = custom
+        defaults.set(try? JSONEncoder().encode(settings), forKey: Self.key)
+        comments?.promptChanged()
+    }
+
+    func target(for chat: ChatSession) -> Target {
+        Target(chat, scope: settings.requestScope)
+    }
+
+    func permitsSharing(with requested: Target) -> Bool {
+        refreshAccess()
+        guard let workspace, !workspace.switching, !workspace.chat.loadingHistory else { return false }
+        let chat = workspace.chat
+        return hasLocalVoice && enabled(in: chat) && hasAccess && canInspect && chat.hasConversationModel &&
+            !chat.checkingConversationModel && chat.conversationCapabilities.vision &&
+            chat.screenTransportAllowed && requested == target(for: chat)
+    }
+
+    private func watchSharing(_ requested: Target, in workspace: DesktopWorkspace) {
+        guard sharingObservers.isEmpty else { return }
+        workspace.$switching.filter { $0 }.sink { [weak self] _ in
+            self?.endSharing()
+        }.store(in: &sharingObservers)
+        workspace.models.selectionChanged.merge(with: workspace.models.localModelChanged)
+            .merge(with: workspace.models.$providerRevision.dropFirst().map { _ in () })
+            .sink { [weak self, weak workspace] in
+                guard let self, let workspace, self.target(for: workspace.chat) != requested else { return }
+                self.endSharing()
+            }.store(in: &sharingObservers)
+    }
+
+    func startAlongside(for requested: Target) {
+        guard alongside == nil, let workspace, permitsSharing(with: requested) else { return }
+        stop()
+        workspace.chat.forgetScreenFrame()
+        alongside = requested
+        watchSharing(requested, in: workspace)
+    }
+
+    func endAlongside() {
+        guard alongside != nil else { return }
+        alongside = nil
+        if comments == nil { sharingObservers.removeAll() }
+        workspace?.chat.forgetScreenFrame()
+        stop()
+    }
+
+    func startComments(for requested: Target) {
+        guard comments == nil, let workspace, let dialogue, permitsSharing(with: requested) else { return }
+        let session = ScreenCommentary(viewing: self, workspace: workspace, dialogue: dialogue,
+                                       target: requested, environment: environment)
+        comments = session
+        watchSharing(requested, in: workspace)
+        session.start()
+    }
+
+    func endComments() {
+        guard let session = comments else { return }
+        comments = nil
+        session.stop()
+        if alongside == nil { sharingObservers.removeAll() }
+    }
+
+    func endSharing() {
+        endComments()
+        endAlongside()
+    }
+
+    var canInspect: Bool { sessionAvailable && !dictating }
+
+    var dictating = false {
         didSet {
-            if !canInspect {
+            if dictating {
+                comments?.interrupt()
+                workspace?.chat.forgetScreenFrame()
+                stop()
+            }
+        }
+    }
+
+    var sessionAvailable = true {
+        didSet {
+            if !sessionAvailable {
+                endSharing()
                 workspace?.chat.forgetScreenFrame()
                 stop()
             }
@@ -67,6 +200,7 @@ final class ScreenViewing: ObservableObject {
         guard current != hasAccess else { return }
         hasAccess = current
         if !current && enabled {
+            endSharing()
             workspace?.chat.forgetScreenFrame()
             stop()
         }
@@ -79,7 +213,7 @@ final class ScreenViewing: ObservableObject {
             let live = dialogue.liveScreen
             return config.otherProvider + "\n" + (live.enabled ? (live.hasAccess ? config.liveAvailable : config.permission) : config.liveOff)
         }
-        guard settings.enabled else { return config.off }
+        guard enabled(in: chat) else { return config.off }
         guard chat.conversationCapabilities.vision else { return config.noVision }
         guard chat.screenTransportAllowed else { return config.transport }
         guard authorized else { return config.permission }
@@ -91,7 +225,11 @@ final class ScreenViewing: ObservableObject {
 
     func pinForRequest(in workspace: DesktopWorkspace) {
         pinnedCapture = nil
-        guard settings.enabled, canInspect, workspace.chat.conversationCapabilities.vision,
+        if let alongside, alongside != target(for: workspace.chat) {
+            endSharing()
+            return
+        }
+        guard enabled(in: workspace.chat), canInspect, workspace.chat.conversationCapabilities.vision,
               workspace.chat.screenTransportAllowed, authorized else { return }
         pinnedCapture = environment.prepare(settings.requestScope)
     }
@@ -100,7 +238,7 @@ final class ScreenViewing: ObservableObject {
     var hasLocalVoice: Bool { dialogue?.enabled == true && dialogue?.usesGPTLive == false }
 
     func offersInspection(in chat: ChatSession) -> Bool {
-        hasLocalVoice && settings.enabled && canInspect && chat.conversationCapabilities.vision && chat.screenTransportAllowed
+        alongside == nil && hasLocalVoice && enabled(in: chat) && canInspect && chat.conversationCapabilities.vision && chat.screenTransportAllowed
     }
 
     init(defaults: UserDefaults, environment: Environment = .init()) {
@@ -112,7 +250,7 @@ final class ScreenViewing: ObservableObject {
         settings = saved ?? .init()
         hasAccess = settings.enabled && environment.authorized()
         if let data, let saved, let fields = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-           !fields.keys.allSatisfy({ ["enabled", "onDemand", "highDetailOnMac"].contains($0) }) {
+           !fields.keys.allSatisfy({ ["enabled", "onDemand", "highDetailOnMac", "commentPrompt", "minimum", "maximum"].contains($0) }) {
             defaults.set(try? JSONEncoder().encode(saved), forKey: Self.key)
         }
         defaults.removeObject(forKey: "companion.screenComments.pauseUntil")
@@ -129,6 +267,7 @@ final class ScreenViewing: ObservableObject {
         change(&next)
         guard next != settings else { return }
         let changedEnabled = next.enabled != settings.enabled
+        if changedEnabled || next.requestScope != settings.requestScope { endSharing() }
         workspace?.chat.forgetScreenFrame()
         settings = next
         defaults.set(try? JSONEncoder().encode(next), forKey: Self.key)
@@ -140,7 +279,7 @@ final class ScreenViewing: ObservableObject {
 
     private var requestEligible: Bool {
         guard settings.enabled, canInspect, let dialogue, dialogue.enabled, !dialogue.usesGPTLive,
-              let workspace, Target(workspace.chat) == target, workspace.chat.hasConversationModel,
+              let workspace, enabled(in: workspace.chat), target(for: workspace.chat) == turnTarget, workspace.chat.hasConversationModel,
               !workspace.chat.checkingConversationModel, workspace.chat.conversationCapabilities.vision,
               workspace.chat.screenTransportAllowed else { return false }
         return authorized
@@ -155,7 +294,7 @@ final class ScreenViewing: ObservableObject {
     private func watchContext(_ workspace: DesktopWorkspace) {
         workspace.models.selectionChanged.merge(with: workspace.models.localModelChanged)
             .sink { [weak self, weak workspace] in
-                guard let self, let workspace, Target(workspace.chat) != self.target else { return }
+                guard let self, let workspace, self.target(for: workspace.chat) != self.turnTarget else { return }
                 self.stop()
             }.store(in: &observations)
         workspace.$switching.merge(with: workspace.$changingMessage, workspace.$reading)
@@ -165,11 +304,15 @@ final class ScreenViewing: ObservableObject {
     func prepareTurn(in workspace: DesktopWorkspace, dialogue: VoiceDialogue) -> ScreenRequestControl? {
         let pin = pinnedCapture
         stop()
-        guard settings.enabled, canInspect, !dialogue.usesGPTLive else { return nil }
+        guard enabled(in: workspace.chat), canInspect, !dialogue.usesGPTLive else { return nil }
         refreshAccess()
         self.workspace = workspace
         self.dialogue = dialogue
-        target = Target(workspace.chat)
+        turnTarget = target(for: workspace.chat)
+        if let alongside, alongside != turnTarget {
+            endSharing()
+            return nil
+        }
         guard requestEligible else {
             guard workspace.chat.conversationCapabilities.vision, workspace.chat.screenTransportAllowed,
                   !authorized else { return nil }
@@ -185,6 +328,7 @@ final class ScreenViewing: ObservableObject {
         let id = generation
         watchContext(workspace)
         var control = ScreenRequestControl()
+        control.alongside = alongside != nil
         control.language = dialogue.choice.language
         control.isCurrent = { [weak self] in self?.generation == id && self?.requestEligible == true }
         control.scope = settings.requestScope
@@ -206,7 +350,7 @@ final class ScreenViewing: ObservableObject {
 
     func stop() {
         generation = UUID()
-        target = nil
+        turnTarget = nil
         pinnedCapture = nil
         inspection?.cancel()
         inspection = nil

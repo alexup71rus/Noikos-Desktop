@@ -36,6 +36,7 @@ final class MenuBarIcon {
     private var accent: AccentView?
     private var timer: Timer?
     private var current: State?
+    private var alongside = false
     private var frames = [State: [NSImage]]()
     var speechLevel: Double?
 
@@ -47,13 +48,14 @@ final class MenuBarIcon {
         current = nil
     }
 
-    func display(on button: NSStatusBarButton, state: State, label: String) {
+    func display(on button: NSStatusBarButton, state: State, label: String, alongside: Bool = false) {
         button.setAccessibilityLabel(label)
         let animate = state.animates && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
-        guard current != state || (timer != nil) != animate else { return }
+        guard current != state || self.alongside != alongside || (timer != nil) != animate else { return }
         stop()
         current = state
-        let badge = Self.badge(for: state)
+        self.alongside = alongside
+        let badge = Self.badge(for: state, alongside: alongside)
         button.image = Self.icon(state, separateBadge: badge != nil)
         if let badge { accent = AccentView(badge, on: button) }
         guard animate else { return }
@@ -64,8 +66,9 @@ final class MenuBarIcon {
             MainActor.assumeIsolated {
                 guard let self, let button else { timer.invalidate(); return }
                 if NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
-                    self.stop()
-                    button.image = Self.icon(state)
+                    timer.invalidate()
+                    self.timer = nil
+                    button.image = Self.icon(state, separateBadge: badge != nil)
                     return
                 }
                 let index: Int
@@ -84,8 +87,8 @@ final class MenuBarIcon {
         RunLoop.main.add(timer, forMode: .common)
     }
 
-    static func badge(for state: State) -> NSImage? {
-        guard state == .approval || state == .muted else { return nil }
+    static func badge(for state: State, alongside: Bool = false) -> NSImage? {
+        guard state == .approval || state == .muted || alongside else { return nil }
         return NSImage(size: .init(width: 19, height: 19), flipped: true) { bounds in
             guard let c = NSGraphicsContext.current?.cgContext else { return false }
             c.saveGState()
@@ -102,12 +105,20 @@ final class MenuBarIcon {
                 c.addLine(to: CGPoint(x: 75, y: 72))
                 c.strokePath()
                 c.fillEllipse(in: CGRect(x: 70, y: 79.5, width: 10, height: 10))
-            } else {
+            } else if state == .muted {
                 c.setStrokeColor(NSColor(srgbRed: 1, green: 0.27, blue: 0.24, alpha: 1).cgColor)
                 c.setLineWidth(10.5)
                 c.move(to: CGPoint(x: 10, y: 10))
                 c.addLine(to: CGPoint(x: 90, y: 90))
                 c.strokePath()
+            }
+            if alongside {
+                let dot = CGRect(x: 65, y: state == .approval || state == .muted ? 5 : 63, width: 31, height: 31)
+                c.setFillColor(NSColor(srgbRed: 0.49, green: 0.28, blue: 1, alpha: 1).cgColor)
+                c.fillEllipse(in: dot)
+                c.setStrokeColor(NSColor.white.cgColor)
+                c.setLineWidth(4.5)
+                c.strokeEllipse(in: dot)
             }
             return true
         }

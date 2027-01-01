@@ -120,9 +120,11 @@ final class ApplicationController: NSObject, NSApplicationDelegate, ObservableOb
         }
         if workspace.models.isRemote { modelSource = .cloud }
         else if !workspace.models.installed.isEmpty { modelSource = .local }
-        voice.$listening.combineLatest(ScreenSnapshot.sessionAvailable)
-            .map { !$0 && $1 }.removeDuplicates()
-            .sink { [weak self] in self?.dialogue.screenViewing.canInspect = $0 }
+        voice.$listening.removeDuplicates()
+            .sink { [weak self] in self?.dialogue.screenViewing.dictating = $0 }
+            .store(in: &observations)
+        ScreenSnapshot.sessionAvailable.removeDuplicates()
+            .sink { [weak self] in self?.dialogue.screenViewing.sessionAvailable = $0 }
             .store(in: &observations)
         dialogue.$stage.filter { $0 == .starting }.sink { [weak self] _ in
             self?.companion.resetVoiceReply()
@@ -209,18 +211,25 @@ final class ApplicationController: NSObject, NSApplicationDelegate, ObservableOb
             }.store(in: &panelObservers)
         dialogue.replyCompleted.sink { [weak self] in self?.companion.completedVoiceReply() }
             .store(in: &panelObservers)
-        let voiceStatus = dialogue.$stage.combineLatest(dialogue.$shortcutError, dialogue.$progressText)
+        let screen = dialogue.screenViewing
+        let commentStatus = screen.$comments.map { session -> AnyPublisher<(Bool, ScreenCommentary.Pause?), Never> in
+            guard let session else { return Just((false, nil as ScreenCommentary.Pause?)).eraseToAnyPublisher() }
+            return session.$pause.map { (true, $0) }.eraseToAnyPublisher()
+        }.switchToLatest()
+        let sharing = screen.$alongside.combineLatest(commentStatus)
+        let voiceStatus = dialogue.$stage.combineLatest(dialogue.$shortcutError, dialogue.$progressText, sharing)
         let response = chat.$busy.combineLatest(chat.writingReply)
         response.combineLatest(chat.$approval, voiceStatus, voice.$listening)
             .receive(on: DispatchQueue.main)
             .sink { [weak self] response, approval, status, dictating in
                 let (busy, writing) = response
                 guard let self, let button = self.statusItem.button else { return }
-                let (stage, shortcutError, progress) = status
+                let (stage, shortcutError, progress, (alongside, (comments, pause))) = status
                 let state: (MenuBarIcon.State, String)
                 if approval != nil { state = (.approval, "Noikos ждёт подтверждения") }
                 else if dictating { state = (.listening, "Диктовка") }
                 else if let shortcutError, stage == .off, !busy { state = (.muted, shortcutError) }
+                else if case .failed(let reason) = pause, stage == .off, !busy { state = (.approval, reason) }
                 else {
                     state = switch stage {
                     case .listening: (.listening, self.dialogue.usesGPTLive ? "GPT Live · Слушаю" : "Слушаю")
@@ -233,8 +242,12 @@ final class ApplicationController: NSObject, NSApplicationDelegate, ObservableOb
                     case .off: (.idle, "Noikos")
                     }
                 }
-                self.menuIcon.display(on: button, state: state.0, label: state.1)
-                button.toolTip = state.0 == .idle ? nil : state.1
+                let sharing = alongside != nil || (comments && pause == nil)
+                let label = [state.1, alongside != nil ? "Побыть рядом" : nil,
+                             comments ? "Комментарии к экрану" : nil,
+                             pause == .waitingForReply ? pause?.title : nil].compactMap { $0 }.joined(separator: " · ")
+                self.menuIcon.display(on: button, state: state.0, label: label, alongside: sharing)
+                button.toolTip = state.0 == .idle && !sharing && !comments ? nil : label
                 self.resizePanel()
             }.store(in: &panelObservers)
         chat.$items.map(\.isEmpty).combineLatest(chat.$historyPreview.map { $0?.isEmpty == false })
@@ -580,7 +593,7 @@ final class ApplicationController: NSObject, NSApplicationDelegate, ObservableOb
             workspace.modelMemory.stop()
             localServer.shutdown()
             companion.dismiss()
-            dialogue.screenViewing.canInspect = false
+            dialogue.screenViewing.sessionAvailable = false
             VoiceDucking.shared.endAll()
             workspace.hub.mcp.shutdown()
             await workspace.engine.shutdown()

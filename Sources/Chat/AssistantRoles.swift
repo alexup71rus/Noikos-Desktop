@@ -45,11 +45,47 @@ final class AssistantRoles: ObservableObject {
     @Published private(set) var selection: String?
     var current: AssistantRole { role(selection ?? defaultID) }
 
+    // Older installs offered this role even when no override had been saved.
+    // Store it once as an ordinary editable role, without reviving it after deletion.
+    private static func savedRoles(_ defaults: UserDefaults) -> [AssistantRole] {
+        var saved: [AssistantRole] = []
+        if let data = defaults.data(forKey: "roles.entries") {
+            guard let entries = try? JSONDecoder().decode([AssistantRole].self, from: data) else { return [] }
+            saved = entries
+        }
+        guard !defaults.bool(forKey: "roles.migratedAssistant") else { return saved }
+        let previous = saved
+        let oldDefault = "Говори о себе в мужском роде. Отвечай прямо и по делу. Начни с главного, затем добавь полезные детали."
+        if let index = saved.firstIndex(where: { $0.id == AssistantRole.standard.id && $0.instructions == oldDefault }) {
+            saved[index].instructions = AssistantRole.standard.instructions
+        }
+        let id = "assistant"
+        let isUpgrade = defaults.string(forKey: "conversation.selected") != nil || defaults.string(forKey: "roles.default") == id
+        let existing = saved.firstIndex { $0.id == id }
+        // A stock display name and an edited prompt can coexist in older snapshots.
+        if existing.map({ saved[$0].name == "Ассистентка" }) ?? isUpgrade {
+            var name = "Помощница"
+            var suffix = 2
+            while saved.contains(where: { $0.name.localizedCaseInsensitiveCompare(name) == .orderedSame }) {
+                name = "Помощница \(suffix)"
+                suffix += 1
+            }
+            if let existing { saved[existing].name = name }
+            else {
+                saved.append(.init(id: id, name: name, instructions: "Говори о себе в женском роде. Общайся тепло и естественно. Помогай разобраться в задаче и предлагай конкретные шаги."))
+            }
+        }
+        if previous != saved {
+            guard let encoded = try? JSONEncoder().encode(saved.filter { $0.original != $0 }) else { return previous }
+            defaults.set(encoded, forKey: "roles.entries")
+        }
+        defaults.set(true, forKey: "roles.migratedAssistant")
+        return saved
+    }
+
     init(defaults: UserDefaults) {
         self.defaults = defaults
-        let saved = defaults.data(forKey: "roles.entries").flatMap {
-            try? JSONDecoder().decode([AssistantRole].self, from: $0)
-        } ?? []
+        let saved = Self.savedRoles(defaults)
         // Earlier versions stored a snapshot of the whole list after any edit.
         var merged = [AssistantRole]()
         for var role in AssistantRole.builtins {

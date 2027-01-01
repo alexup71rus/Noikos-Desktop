@@ -50,8 +50,8 @@ struct ToolsPreferences: View {
         Form {
             Section {
                 Toggle("Использовать инструменты и навыки", isOn: $chat.toolsEnabled)
-            } footer: {
-                Text("Набор инструментов выбирается при первом сообщении.")
+            } header: {
+                if chat.configuration != nil { Text("Новые чаты") }
             }
             Section {
                 Toggle("Память", isOn: $hub.factsEnabled)

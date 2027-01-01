@@ -17,7 +17,8 @@ private actor HistoryEngine: LocalHistoryPreparing {
         var atLimit = false
         var pauseFill = false
         var pauseSummary = false
-        var loads = 0
+        var loadTargets = [WeightTarget]()
+        var loads: Int { loadTargets.count }
     }
 
     private let trace: Trace
@@ -26,7 +27,7 @@ private actor HistoryEngine: LocalHistoryPreparing {
     private nonisolated let events = AsyncStream<WeightState>.makeStream()
     nonisolated var weightStates: AsyncStream<WeightState> { events.stream }
     func preload(_ target: WeightTarget) async {
-        await MainActor.run { trace.loads += 1 }
+        await MainActor.run { trace.loadTargets.append(target) }
         events.continuation.yield(.ready(target))
     }
     func setIdleTimeout(_ timeout: Duration?) {}
@@ -96,13 +97,14 @@ private actor HistoryEngine: LocalHistoryPreparing {
 @MainActor
 final class HistoryMaintenanceTests: XCTestCase {
     private func seed(_ data: ChatFixture, pairs: Int = 6, scope: String = "local",
-                      voice: Bool = false) async throws -> (UUID, ChatStore) {
+                      voice: Bool = false, modelID: String? = nil) async throws -> (UUID, ChatStore) {
         let id = UUID()
         let store = ChatStore(directory: data.root.appending(path: "conversations").appending(path: id.uuidString))
         var items = [ChatItem]()
         for index in 1...pairs {
             let question = "Маршрут \(index)"
             var answer = ChatItem(user: false, text: "Ответ \(index)")
+            answer.modelSHA256 = modelID
             answer.toolNamesByStep = [[voice ? ScreenRequestControl.look.name : SkillDraft.creationTool.name]]
             items += [ChatItem(user: true, text: question, context: question), answer]
         }
@@ -169,7 +171,7 @@ final class HistoryMaintenanceTests: XCTestCase {
         await Task.yield()
         XCTAssertEqual(trace.fills.count, 1)
         XCTAssertEqual(trace.cancelled, 0)
-        workspace.chat.roles.select(AssistantRole.assistant.id)
+        workspace.chat.roles.select(AssistantRole.analyst.id)
         workspace.chat.toolsEnabled = false
         await Task.yield()
         XCTAssertEqual(trace.fills.count, 1)
@@ -177,6 +179,56 @@ final class HistoryMaintenanceTests: XCTestCase {
         XCTAssertTrue(trace.menus[0].contains("fact_search"))
         XCTAssertEqual(trace.loads, 1)
         XCTAssertTrue(trace.replies.isEmpty)
+    }
+
+    func testPreloadUsesTheOpenChatWithoutChangingTheNewChatDefault() async throws {
+        let data = try ChatFixture()
+        defer { data.close() }
+        try await data.withModel()
+        let original = try XCTUnwrap(data.models.current)
+        let (oldChat, _) = try await seed(data, modelID: original.id)
+        let file = data.root.appending(path: "Other.gguf")
+        try modelFixture(strings: ["general.architecture": "qwen35", "general.name": "Other"],
+                         integers: ["qwen35.context_length": 32768]).write(to: file)
+        try await data.models.importModel(file)
+        let preferred = try XCTUnwrap(data.models.current)
+        XCTAssertNotEqual(preferred.id, original.id)
+        let preferredTarget = WeightTarget(file: preferred.localURL.standardizedFileURL,
+                                           mode: DesktopCompute.mode(for: preferred.id, defaults: data.defaults))
+        let trace = HistoryEngine.Trace()
+        let workspace = data.workspace(HistoryEngine(trace))
+        let memory = workspace.modelMemory
+        defer { memory.stop() }
+
+        try await data.wait { trace.fills.count == 1 }
+        let chatTarget = try XCTUnwrap(workspace.chat.conversationWeightTarget)
+        XCTAssertEqual(chatTarget.file, original.localURL.standardizedFileURL)
+        XCTAssertEqual(trace.loadTargets, [chatTarget])
+        XCTAssertEqual(data.models.current?.id, preferred.id)
+
+        await workspace.newChat()
+        try await data.wait { memory.isLoaded && memory.target == preferredTarget }
+        XCTAssertEqual(trace.loads, 2)
+        await workspace.select(oldChat)
+        try await data.wait { trace.fills.count == 2 }
+        XCTAssertEqual(trace.loadTargets.last, chatTarget)
+
+        memory.unload()
+        try await data.wait { memory.state == .empty }
+        data.models.selectLocal(preferred)
+        XCTAssertEqual(memory.target, chatTarget)
+        XCTAssertEqual(trace.loads, 3)
+        memory.preloadEnabled = false
+        await workspace.newChat()
+        await workspace.select(oldChat)
+        await Task.yield()
+        XCTAssertEqual(memory.state, .empty)
+        XCTAssertEqual(trace.loads, 3)
+
+        memory.load()
+        try await data.wait { memory.isLoaded }
+        XCTAssertEqual(trace.loadTargets, [chatTarget, preferredTarget, chatTarget, chatTarget])
+        XCTAssertEqual(trace.fills.count, 2)
     }
 
     func testVoiceCaptureResumesPrefillWithTheOriginalPreferences() async throws {
@@ -193,7 +245,7 @@ final class HistoryMaintenanceTests: XCTestCase {
         history.voiceBegan()
         try await data.wait { trace.cancelled == 1 }
         trace.pauseFill = false
-        workspace.chat.roles.select(AssistantRole.assistant.id)
+        workspace.chat.roles.select(AssistantRole.analyst.id)
         workspace.chat.toolsEnabled = false
         await Task.yield()
         XCTAssertEqual(trace.fills.count, 1)
@@ -268,13 +320,11 @@ final class HistoryMaintenanceTests: XCTestCase {
         let original = try XCTUnwrap(chat.conversationWeightTarget)
 
         chat.setComputeMode(.cpu, for: model)
-        try await data.wait { workspace.modelMemory.isLoaded && workspace.modelMemory.target?.mode == .cpu }
+        XCTAssertEqual(chat.computeMode(for: model), .cpu)
         XCTAssertEqual(chat.conversationWeightTarget, original)
-        // The next turn can load the chat's own weights even when another
-        // compute mode remains selected as the default in Settings.
-        await engine.preload(original)
-        try await data.wait { trace.fills.count == 2 }
-        XCTAssertFalse(workspace.modelMemory.isLoaded)
+        XCTAssertEqual(workspace.modelMemory.target, original)
+        XCTAssertTrue(workspace.modelMemory.isLoaded)
+        XCTAssertEqual(trace.loadTargets, [original])
 
         trace.atLimit = true
         chat.draft = "Последний вопрос"
@@ -344,6 +394,7 @@ final class HistoryMaintenanceTests: XCTestCase {
                                    "clip.vision.projector_type": "qwen3vl_merger"],
                          integers: ["clip.has_vision_encoder": 1]).write(to: projector)
         try await data.models.setProjector(projector, for: XCTUnwrap(data.models.current))
+        ScreenViewing(defaults: data.defaults, environment: .init(authorized: { true })).enabled = true
         _ = try await seed(data, voice: true)
         let trace = HistoryEngine.Trace()
         let w = data.workspace(HistoryEngine(trace))
@@ -427,9 +478,13 @@ final class HistoryMaintenanceTests: XCTestCase {
         let trace = HistoryEngine.Trace()
         let w = data.workspace(HistoryEngine(trace))
         defer { w.modelMemory.stop() }
-        try await data.wait { w.modelMemory.isLoaded }
+        await w.chat.waitForHistory()
+        XCTAssertNil(w.chat.conversationWeightTarget)
+        XCTAssertNil(w.modelMemory.target)
+        XCTAssertTrue(trace.loadTargets.isEmpty)
         await w.newChat()
-        await Task.yield()
+        try await data.wait { w.modelMemory.isLoaded }
+        XCTAssertEqual(trace.loadTargets, [try XCTUnwrap(w.chat.conversationWeightTarget)])
         XCTAssertTrue(trace.fills.isEmpty)
         XCTAssertEqual(trace.checks, 0)
         XCTAssertTrue(trace.replies.isEmpty)

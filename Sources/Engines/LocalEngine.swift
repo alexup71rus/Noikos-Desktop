@@ -63,9 +63,15 @@ actor LocalEngine: LocalHistoryPreparing {
         let cancellation = CancellationFlag(parent: shutdownFlag)
         return try await withTaskCancellationHandler {
             try cancellation.check()
-            idleUnload?.cancel()
+            // Screen observations borrow resident weights without extending
+            // the idle deadline or waking a model the user released.
+            let background = options.residentOnly && options.contextUse == .oneShot
+            if !background { idleUnload?.cancel() }
             generationMetrics.reusedTokenCount = 0
-            defer { finishUse() }
+            defer {
+                if background { publishModeSizeIfChanged() }
+                else { finishUse() }
+            }
             let result = try run(file: file, family: family, messages: messages, tools: tools, thinking: thinking,
                                  forceTool: forceTool, options: options, cancellation: cancellation, onText: onText)
             guard case .reply(let reply) = result else { throw LocalEngineError.generation }

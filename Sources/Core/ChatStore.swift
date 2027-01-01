@@ -1,5 +1,10 @@
 import Foundation
 
+struct SpokenScreenComments: Codable {
+    let selection: String
+    let lines: [String]
+}
+
 struct ChatSnapshot {
     var items: [ChatItem]
     var contextStart: Int
@@ -9,6 +14,7 @@ struct ChatSnapshot {
     var generating: Bool
     var recoveryNotice: String?
     var configuration: ChatConfiguration?
+    var pendingComments: SpokenScreenComments?
 
     mutating func changeMessage(_ original: ChatItem, to text: String?) throws -> Range<Int> {
         guard !generating, let row = items.firstIndex(where: { $0.id == original.id }),
@@ -57,6 +63,7 @@ struct ChatSnapshot {
         if items.isEmpty {
             currentScope = ""
             configuration = nil
+            pendingComments = nil
         }
         usage = 0
         return start..<(answer + 1)
@@ -88,6 +95,7 @@ final class ChatStore: @unchecked Sendable {
         var usage: Int
         var generating: Bool
         var configuration: ChatConfiguration?
+        var pendingComments: SpokenScreenComments?
 
         var valid: Bool {
             !rows.isEmpty && rows.count.isMultiple(of: 2) && Set(rows).count == rows.count &&
@@ -267,7 +275,7 @@ final class ChatStore: @unchecked Sendable {
         recoveredRowID = recoveredAnswer ? index.rows.last : nil
         var result = ChatSnapshot(items: items, contextStart: index.contextStart, currentScope: index.currentScope,
                                   memory: index.memory, usage: index.usage, generating: index.generating,
-                                  configuration: index.configuration)
+                                  configuration: index.configuration, pendingComments: index.pendingComments)
         var notices: [String] = []
         if recoveredAnswer || items.contains(where: { !$0.user && $0.unavailable == true && !$0.text.isEmpty }) {
             notices.append("Начало прерванного ответа восстановлено из копии. Проверьте последние действия перед повтором.")
@@ -519,7 +527,7 @@ final class ChatStore: @unchecked Sendable {
             let index = Manifest(rows: rows, messageIDs: snapshot.items.map(\.id),
                                  contextStart: snapshot.contextStart, currentScope: snapshot.currentScope,
                                  memory: snapshot.memory, usage: snapshot.usage, generating: snapshot.generating,
-                                 configuration: snapshot.configuration)
+                                 configuration: snapshot.configuration, pendingComments: snapshot.pendingComments)
             data = try encodeIndex(index)
             if editing, try read(backupURL) != nil {
                 // Never fall back to a revision that still contains edited/deleted

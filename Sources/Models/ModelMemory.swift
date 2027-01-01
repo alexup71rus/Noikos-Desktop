@@ -40,6 +40,8 @@ final class ModelMemory: ObservableObject {
     private let defaults: UserDefaults
     private let models: ModelCatalog
     private let engine: (any ModelWeightManaging)?
+    private weak var chat: ChatSession?
+    private var chatChanges: AnyCancellable?
     private var observations = Set<AnyCancellable>()
     private var updates: Task<Void, Never>?
     private var operation: Task<Void, Never>?
@@ -111,7 +113,7 @@ final class ModelMemory: ObservableObject {
         return models.installed.first { $0.localURL.standardizedFileURL == key.file }
     }
 
-    init(models: ModelCatalog, engine: any ChatInference, defaults: UserDefaults) {
+    init(models: ModelCatalog, engine: any ChatInference, defaults: UserDefaults, chat: ChatSession? = nil) {
         self.models = models
         self.defaults = defaults
         self.engine = engine as? any ModelWeightManaging
@@ -136,6 +138,20 @@ final class ModelMemory: ObservableObject {
         }.store(in: &observations)
         applyModeCache()
         applyTimeout()
+        observe(chat)
+    }
+
+    func observe(_ chat: ChatSession?) {
+        guard engine != nil else { return }
+        self.chat = chat
+        chatChanges = nil
+        if let chat {
+            chatChanges = chat.$configuration.combineLatest(
+                chat.$historyPreview.map { $0 != nil }.removeDuplicates(), chat.$hasUnavailableHistory
+            ).dropFirst().receive(on: DispatchQueue.main).sink { [weak self] _ in
+                self?.refresh()
+            }
+        }
         refresh()
     }
 
@@ -153,24 +169,32 @@ final class ModelMemory: ObservableObject {
     }
 
     private func refresh() {
-        let current = models.current
-        let next = current.map {
-            WeightTarget(file: $0.localURL.standardizedFileURL, mode: DesktopCompute.mode(for: $0.id, defaults: defaults))
+        guard chat?.loadingHistory != true else { return }
+        let next: WeightTarget?
+        if let chat {
+            next = chat.hasUnavailableHistory ? nil : chat.conversationWeightTarget
+        } else {
+            next = models.current.map {
+                WeightTarget(file: $0.localURL.standardizedFileURL, mode: DesktopCompute.mode(for: $0.id, defaults: defaults))
+            }
         }
         guard next != target else { return }
-        // Metadata can arrive after selection, e.g. when an external drive reconnects.
-        if let model = current, models.installedCapabilities(model) == nil {
+        // A saved configuration has already identified the weights. For drafts,
+        // wait for catalog inspection before starting a load.
+        if chat?.configuration == nil, let model = models.current,
+           next != nil, models.installedCapabilities(model) == nil {
             if target != nil { target = nil; unload() }
             return
         }
         let previous = target
         target = next
-        if next != nil, preloadEnabled { load() }
-        else if previous != nil { unload() }
+        if next != nil, preloadEnabled {
+            if !isLoaded || preloadPending { load() }
+        } else if previous != nil { unload() }
     }
 
     func load() {
-        guard let engine, let target else { return }
+        guard chat?.loadingHistory != true, let engine, let target else { return }
         operation?.cancel()
         preloadPending = true
         operation = Task { [weak self] in
@@ -191,6 +215,7 @@ final class ModelMemory: ObservableObject {
     func stop() {
         releasing.send()
         observations.removeAll()
+        chatChanges = nil
         updates?.cancel()
         operation?.cancel()
         modeCacheChange?.cancel()

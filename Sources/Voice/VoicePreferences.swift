@@ -269,12 +269,11 @@ struct VoicePreferences: View {
     private var controls: some View {
         Section {
             if !dialogue.usesGPTLive {
-                ScreenViewingRow(viewing: dialogue.screenViewing, dialogue: dialogue, models: models, chat: app.workspace.chat)
                 HStack {
                     Toggle("Быстрые ответы", isOn: $dialogue.fastReplies)
                         .toggleStyle(.checkbox)
                         .accessibilityIdentifier("FastVoiceReplies")
-                        .help("Сократить размышление и начать озвучку раньше, когда можно ответить сразу.")
+                        .help("Сокращать размышления в новых чатах, когда можно ответить сразу.")
                     Spacer()
                     Button("Источники и навыки…", systemImage: "slider.horizontal.3") { showSources = true }
                         .accessibilityIdentifier("VoiceSources")

@@ -2,6 +2,71 @@ import XCTest
 @testable import NoikosDesktop
 
 final class ChatConfigurationTests: XCTestCase {
+    @MainActor func testFreshInstallDoesNotCreateRetiredRoleOnSecondLaunch() throws {
+        let suite = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        XCTAssertEqual(AssistantRoles(defaults: defaults).entries, AssistantRole.builtins)
+        defaults.set(UUID().uuidString, forKey: "conversation.selected")
+        XCTAssertEqual(AssistantRoles(defaults: defaults).entries, AssistantRole.builtins)
+    }
+
+    @MainActor func testNeutralRolesAndOneTimeMigrationOfTheRetiredPreset() throws {
+        let suite = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        XCTAssertFalse(AssistantRole.builtins.contains { $0.instructions.contains("о себе в") || $0.id == "assistant" })
+        var oldDefault = AssistantRole.standard
+        oldDefault.instructions = "Говори о себе в мужском роде. " + oldDefault.instructions
+        let custom = AssistantRole(id: "custom", name: "Помощница", instructions: "Моя инструкция")
+        defaults.set(try JSONEncoder().encode([oldDefault, custom]), forKey: "roles.entries")
+        defaults.set("assistant", forKey: "roles.default")
+        let roles = AssistantRoles(defaults: defaults)
+        XCTAssertEqual(roles.entries.first, .standard)
+        XCTAssertEqual(roles.current.id, "assistant")
+        XCTAssertNil(roles.current.original)
+        XCTAssertTrue(roles.current.instructions.contains("женском роде"))
+        XCTAssertNotEqual(roles.current.name, custom.name)
+        XCTAssertTrue(roles.entries.contains(custom))
+        try roles.remove("assistant")
+        defaults.set(UUID().uuidString, forKey: "conversation.selected")
+        let reopened = AssistantRoles(defaults: defaults)
+        XCTAssertEqual(reopened.current, .standard)
+        XCTAssertEqual(reopened.entries, AssistantRole.builtins + [custom])
+    }
+
+    @MainActor func testRoleMigrationKeepsEditedPromptsAndDraftOverride() throws {
+        let suite = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let edited = AssistantRole(id: "assistant", name: "Моё имя", instructions: "Мой текст")
+        defaults.set(try JSONEncoder().encode([edited]), forKey: "roles.entries")
+        defaults.set("assistant", forKey: "roles.default")
+        let roles = AssistantRoles(defaults: defaults)
+        XCTAssertEqual(roles.current, edited)
+        roles.select(AssistantRole.analyst.id)
+        roles.setDefault(AssistantRole.standard.id)
+        XCTAssertEqual(roles.current, .analyst)
+        XCTAssertEqual(AssistantRoles(defaults: defaults).current, .standard)
+    }
+
+    @MainActor func testLegacySnapshotRenamesTheStockLabelAndPreservesCustomizedInstructions() throws {
+        let suite = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let old = AssistantRole(id: "assistant", name: "Ассистентка", instructions: "Ответь тепло и коротко.")
+        var customized = AssistantRole.standard
+        customized.instructions = "Моя инструкция"
+        defaults.set(try JSONEncoder().encode([customized, old]), forKey: "roles.entries")
+        let roles = AssistantRoles(defaults: defaults)
+        XCTAssertEqual(roles.current, customized)
+        let converted = try XCTUnwrap(roles.entries.first { $0.id == old.id })
+        XCTAssertEqual(converted.name, "Помощница")
+        XCTAssertEqual(converted.instructions, old.instructions)
+        XCTAssertNil(converted.original)
+        XCTAssertEqual(AssistantRoles(defaults: defaults).entries, roles.entries)
+    }
+
     func testContextWindowsRespectSmallModelsAndRecoverInvalidSelections() throws {
         let suite = UUID().uuidString
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))

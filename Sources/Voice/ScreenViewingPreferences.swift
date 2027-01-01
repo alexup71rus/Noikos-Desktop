@@ -4,7 +4,7 @@ import SwiftUI
 /// switch changes the saved preference, even when a prerequisite is missing.
 struct ScreenViewingAvailability {
     enum Issue {
-        case voice, checking, model, transport, permission
+        case voice, checking, model, transport, permission, nextChat
         var title: String {
             switch self {
             case .voice: "Нужен режим «Модель чата»"
@@ -12,6 +12,7 @@ struct ScreenViewingAvailability {
             case .model: "Нужна модель с изображениями"
             case .transport: "Нужен HTTPS"
             case .permission: "Нет доступа к экрану"
+            case .nextChat: "В этом чате выключено"
             }
         }
 
@@ -22,6 +23,7 @@ struct ScreenViewingAvailability {
             case .model: "Выберите в «Моделях» модель с поддержкой изображений."
             case .transport: "Для снимков нужен сервер с HTTPS или модель на этом Mac."
             case .permission: "Разрешите запись экрана в macOS. Может понадобиться перезапуск Noikos."
+            case .nextChat: "Для просмотра экрана начните новый чат."
             }
         }
     }
@@ -32,17 +34,20 @@ struct ScreenViewingAvailability {
     @MainActor
     init(viewing: ScreenViewing, dialogue: VoiceDialogue, models: ModelCatalog, chat: ChatSession) {
         if !dialogue.enabled || dialogue.usesGPTLive { issue = .voice }
-        else if ScreenViewing.checkingVision(models) { issue = .checking }
-        else if !models.hasSelection || !chat.capabilities.vision { issue = .model }
+        else if chat.loadingHistory || chat.checkingConversationModel ||
+                    (chat.configuration == nil && ScreenViewing.checkingVision(models)) { issue = .checking }
+        else if !chat.hasConversationModel || !chat.conversationCapabilities.vision { issue = .model }
         else if !chat.screenTransportAllowed { issue = .transport }
         else if viewing.enabled && !viewing.hasAccess { issue = .permission }
+        else if viewing.enabled && !viewing.enabled(in: chat) { issue = .nextChat }
         else { issue = nil }
 
-        if !viewing.enabled && models.isRemote {
-            let profile = models.remoteProfile
-            summary = "Выкл. · Снимки получит " + (profile.endpoint?.host ?? profile.displayName)
-        } else if !viewing.enabled { summary = "Выкл." }
+        let host = chat.conversationRemote.map { $0.endpoint?.host ?? $0.displayName }
+        if !viewing.enabled, let host { summary = "Выкл. · Снимки получит " + host }
+        else if !viewing.enabled { summary = "Выкл." }
         else if let issue { summary = issue.title }
+        else if viewing.comments != nil { summary = viewing.alongside == nil ? "С комментариями" : "Побыть рядом и комментировать" }
+        else if viewing.alongside != nil { summary = "Побыть рядом" }
         else { summary = "Только по просьбе" }
     }
 }
@@ -76,6 +81,7 @@ struct ScreenViewingRow: View {
     var body: some View {
         let availability = ScreenViewingAvailability(viewing: viewing, dialogue: dialogue, models: models, chat: chat)
         HStack(spacing: 10) {
+            Image(systemName: "display").foregroundStyle(Color.accentForeground)
             VStack(alignment: .leading, spacing: 2) {
                 Text("Просмотр экрана")
                 Text(availability.summary).foregroundStyle(.secondary).font(.callout)
@@ -102,12 +108,12 @@ struct ScreenViewingPreferences: View {
     @ObservedObject var models: ModelCatalog
     @ObservedObject var chat: ChatSession
     @Environment(\.dismiss) private var dismiss
+    @State private var editingPrompt = false
 
     private var destination: String {
-        if models.isRemote {
-            let profile = models.remoteProfile
+        if let profile = chat.conversationRemote {
             let target = profile.endpoint?.host ?? profile.displayName
-            return "При просмотре снимок и недавние реплики получает \(target). Модель может отдельно проверять смысл каждой голосовой реплики. Запросы могут быть платными."
+            return "Снимок и недавние реплики получает \(target). Запросы могут быть платными."
         }
         return "Снимки обрабатываются на этом Mac."
     }
@@ -132,35 +138,74 @@ struct ScreenViewingPreferences: View {
                     settingsForm.padding(.horizontal, 2)
                 }
             }
-            .frame(maxHeight: 462)
+            .frame(maxHeight: 510)
             HStack {
                 Spacer()
                 Button("Готово") { dismiss() }.keyboardShortcut(.defaultAction)
             }
         }
         .padding(18).frame(width: 500)
+        .sheet(isPresented: $editingPrompt) {
+            ScreenCommentPromptEditor(viewing: viewing)
+        }
         .onAppear { viewing.refreshAccess() }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in viewing.refreshAccess() }
     }
 
     private var settingsForm: some View {
         let availability = ScreenViewingAvailability(viewing: viewing, dialogue: dialogue, models: models, chat: chat)
+        let target = viewing.target(for: chat)
         let requestScope = Binding(get: { viewing.settings.requestScope },
                                    set: { value in viewing.update { $0.requestScope = value } })
-        return VStack(alignment: .leading, spacing: 10) {
-            Text("Noikos смотрит на экран по просьбе. Скажите «Посмотри на экран» в Live или удерживая клавишу разговора.")
-                .font(.callout).foregroundStyle(.secondary)
-
+        let alongside = Binding(get: { viewing.alongside != nil }, set: { enabled in
+            if enabled { viewing.startAlongside(for: target) }
+            else { viewing.endAlongside() }
+        })
+        return VStack(alignment: .leading, spacing: 14) {
             VStack(alignment: .leading, spacing: 5) {
                 Text("Область снимка").fontWeight(.medium).accessibilityAddTraits(.isHeader)
                 ChoiceBar(title: "Область снимка", choices: [.display, .window], selection: requestScope, compact: true) { scope in
                     Text(scope.title)
                 }
                 .accessibilityIdentifier("ScreenRequestScope")
-                Text("«Весь экран» снимает дисплей под указателем, включая уведомления. Сам указатель скрыт. «Активное окно» показывает одно окно другого приложения, даже его перекрытые части.")
+                Text(viewing.settings.requestScope == .display
+                     ? "Дисплей под указателем мыши, включая уведомления."
+                     : "Активное окно другого приложения, включая перекрытые части.")
                     .font(.callout).foregroundStyle(.secondary)
             }
 
+            VStack(alignment: .leading, spacing: 5) {
+                Text("Голосовой разговор").fontWeight(.medium).accessibilityAddTraits(.isHeader)
+                ChoiceBar(title: "Голосовой разговор", choices: [false, true], selection: alongside, compact: true) { enabled in
+                    Text(enabled ? "Побыть рядом" : "По просьбе")
+                }
+                .disabled(viewing.alongside == nil && (!viewing.enabled || availability.issue != nil))
+                .accessibilityIdentifier("ScreenAlongside")
+                Text(viewing.alongside == nil
+                     ? "Скажите «Посмотри на экран», когда нужен снимок."
+                     : "Снимок на каждую голосовую реплику, включая Live.")
+                    .font(.callout).foregroundStyle(.secondary)
+            }
+
+            VStack(alignment: .leading, spacing: 5) {
+                HStack {
+                    Toggle("Комментарии к экрану", isOn: Binding(
+                        get: { viewing.comments != nil },
+                        set: { enabled in
+                            if enabled { viewing.startComments(for: target) }
+                            else { viewing.endComments() }
+                        }
+                    ))
+                    .toggleStyle(.checkbox).fontWeight(.medium)
+                    .disabled(viewing.comments == nil && (!viewing.enabled || availability.issue != nil))
+                    .accessibilityIdentifier("ScreenComments")
+                    Spacer()
+                    Button("Промпт…") { editingPrompt = true }
+                        .accessibilityIdentifier("EditScreenCommentPrompt")
+                }
+                CommentIntervalSlider(interval: $viewing.commentInterval)
+                if let comments = viewing.comments { ScreenCommentWarning(comments: comments) }
+            }
             modelDetails(availability.issue)
         }
     }
@@ -168,10 +213,10 @@ struct ScreenViewingPreferences: View {
     private func modelDetails(_ issue: ScreenViewingAvailability.Issue?) -> some View {
         VStack(alignment: .leading, spacing: 4) {
             HStack(spacing: 8) {
-                Label(models.isRemote ? models.remoteProfile.displayName : models.current?.title ?? "Модель не выбрана",
-                      systemImage: models.isRemote ? "cloud" : "desktopcomputer")
+                Label(chat.conversationRemote?.displayName ?? chat.conversationModel?.title ?? "Модель не выбрана",
+                      systemImage: chat.conversationRemote != nil ? "cloud" : "desktopcomputer")
                     .fontWeight(.medium).foregroundStyle(Color.accentForeground).lineLimit(1).truncationMode(.middle)
-                if !models.isRemote, chat.capabilities.vision {
+                if chat.conversationRemote == nil, chat.conversationCapabilities.vision {
                     Spacer()
                     let profiles = ScreenCaptureDefaults.current
                     Picker("Детализация снимков", selection: Binding(
@@ -197,5 +242,63 @@ struct ScreenViewingPreferences: View {
         .font(.callout).frame(maxWidth: .infinity, alignment: .leading)
         .padding(9)
         .background(Color.accentForeground.opacity(0.07), in: RoundedRectangle(cornerRadius: 12))
+    }
+}
+
+private struct ScreenCommentWarning: View {
+    @ObservedObject var comments: ScreenCommentary
+    var body: some View {
+        if let message = comments.failure {
+            HStack {
+                Label(message, systemImage: "exclamationmark.triangle.fill").foregroundStyle(.orange)
+                Spacer()
+                Button("Повторить") { comments.retry() }
+                    .accessibilityIdentifier("RetryScreenComments")
+            }.font(.callout)
+        } else if let pause = comments.pause {
+            Label(pause.title, systemImage: "pause.circle").font(.callout).foregroundStyle(.secondary)
+        } else if let message = comments.warning {
+            Label(message, systemImage: "exclamationmark.circle").font(.callout).foregroundStyle(.orange)
+        }
+    }
+}
+
+struct ScreenCommentPromptEditor: View {
+    let viewing: ScreenViewing
+    @State private var text: String
+    @Environment(\.dismiss) private var dismiss
+    private let config = ScreenRequestDefaults.current.comments
+
+    init(viewing: ScreenViewing) {
+        self.viewing = viewing
+        _text = State(initialValue: viewing.commentPrompt)
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Label("Комментарии к экрану", systemImage: "text.bubble").font(.title3.bold())
+            TextEditor(text: $text)
+                .font(.body).scrollContentBackground(.hidden).padding(8)
+                .frame(height: 154)
+                .background(Color.primary.opacity(0.055), in: RoundedRectangle(cornerRadius: 10))
+                .accessibilityLabel("Промпт комментариев")
+            HStack {
+                Button("По умолчанию") { text = config.prompt }
+                    .disabled(text == config.prompt)
+                Spacer()
+                if text.count > config.promptLimit - 80 {
+                    Text("\(text.count) / \(config.promptLimit)").font(.caption).monospacedDigit()
+                        .foregroundStyle(text.count > config.promptLimit ? Color.red : Color.secondary)
+                }
+                Button("Отмена") { dismiss() }.keyboardShortcut(.cancelAction)
+                Button("Сохранить") {
+                    viewing.setCommentPrompt(text)
+                    dismiss()
+                }
+                .keyboardShortcut(.defaultAction)
+                .disabled(text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || text.count > config.promptLimit)
+            }
+        }
+        .padding(18).frame(width: 480)
     }
 }

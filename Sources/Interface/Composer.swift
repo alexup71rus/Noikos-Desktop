@@ -24,6 +24,7 @@ struct Composer: View {
     var quick = false
     @State private var height: CGFloat = 23
     @State private var adding = false
+    @State private var showingPrompt = false
 
     private var needsModelSelection: Bool {
         !chat.hasConversationModel && chat.configuration == nil && chat.items.isEmpty
@@ -199,9 +200,13 @@ struct Composer: View {
                     Label("Начать Live", systemImage: dialogue.symbol)
                 }
             }
-            if quick && chat.configuration == nil {
+            if quick {
                 Divider()
-                RoleMenu(roles: workspace.roles, chat: chat, compact: true)
+                if let role = chat.configuration?.role {
+                    Button("Роль · " + role.name, systemImage: "person.crop.circle") { showingPrompt = true }
+                } else {
+                    RoleMenu(roles: workspace.roles, chat: chat, compact: true)
+                }
             }
         } label: {
             Group {
@@ -222,7 +227,10 @@ struct Composer: View {
         .buttonStyle(.plain)
         .padding(-4)
         .disabled(workspace.blocked)
-        .accessibilityLabel("Вложения и голос")
+        .popover(isPresented: $showingPrompt) {
+            if let role = chat.configuration?.role { SavedRolePrompt(role: role) }
+        }
+        .accessibilityLabel(quick ? "Вложения, голос и роль" : "Вложения и голос")
         .accessibilityIdentifier("ComposerOptions")
     }
 

@@ -210,9 +210,13 @@ private struct GenerationPreferences: View {
                     Text(chat.capabilities.details).font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
                 }
             } header: {
-                Text(models.activeName)
-            } footer: {
-                if models.hasSelection { Text("Параметры применятся к новым чатам с этой моделью.") }
+                HStack {
+                    Text(models.activeName).lineLimit(1).truncationMode(.middle)
+                    Spacer()
+                    if chat.configuration != nil && models.hasSelection {
+                        Text("Новые чаты").font(.callout).foregroundStyle(.secondary)
+                    }
+                }
             }
             .disabled(!models.hasSelection)
             if let model = models.current {
@@ -228,7 +232,7 @@ private struct GenerationPreferences: View {
                     if mode == .hybrid {
                         Text("CPU обрабатывает экспертов, GPU ускоряет остальные слои. macOS может освобождать память, занятую весами экспертов.")
                     } else if mode == .cpu {
-                        Text("Число потоков сохраняется для этой модели и меняется со следующего запроса.")
+                        Text("Число потоков сохраняется для этой модели.")
                     }
                 }
             }
@@ -258,15 +262,18 @@ private struct GenerationPreferences: View {
                         Text(intervalTitle(minutes)).tag(minutes)
                     }
                 }.accessibilityIdentifier("LocalModelIdleTime")
-                if models.current != nil {
+                if memory.target != nil || (chat.conversationModel != nil && chat.checkingConversationModel) {
                     VStack(alignment: .leading, spacing: 6) {
+                        if chat.configuration != nil && chat.conversationModel?.id != models.current?.id {
+                            Text(chat.conversationModelName).lineLimit(1).truncationMode(.middle)
+                        }
                         HStack {
-                            if models.checkingModel || memory.isLoading || chat.compactingHistory { ProgressView().controlSize(.small) }
+                            if chat.checkingConversationModel || memory.isLoading || chat.compactingHistory { ProgressView().controlSize(.small) }
                             Text(modelStatus).foregroundStyle(.secondary)
                                 .accessibilityIdentifier("LocalModelState")
                             Spacer()
                             ModelMemoryButton(memory: memory, compact: true)
-                                .disabled(chat.localGenerationActive || models.checkingModel)
+                                .disabled(chat.localGenerationActive || chat.checkingConversationModel || chat.loadingHistory)
                         }
                         if let progress = memory.historyPreparationProgress {
                             ProgressView(value: progress) {
@@ -321,7 +328,7 @@ private struct GenerationPreferences: View {
     }
 
     private var modelStatus: String {
-        if models.checkingModel { return "Проверка модели…" }
+        if chat.checkingConversationModel { return "Проверка модели…" }
         if memory.isLoading { return "Загрузка модели…" }
         if chat.compactingHistory { return "Сжимаю историю…" }
         return memory.isLoaded ? "Модель в памяти" : "Модель не загружена"

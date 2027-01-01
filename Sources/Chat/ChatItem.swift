@@ -118,6 +118,8 @@ struct ChatItem: Identifiable, Codable {
     }
     var screenInspection: Bool?
     var screenCapture: ScreenCaptureInfo?
+    // Only spoken text. Never store background pixels, OCR or the private prompt.
+    var precedingScreenComments: [String]?
     var canEdit: Bool { removed != true && unavailable != true && (!text.isEmpty || user && !attachments.isEmpty) }
     var attachments: [Attachment] = []
     var activities: [ToolActivity] = []
@@ -235,6 +237,15 @@ struct ToolApproval: Identifiable {
 
 
 extension ChatItem {
+    // Retain the original utterance for the UI, tool routing and the capture veto.
+    // Some local templates cannot accept an assistant turn before the first user.
+    func contextualized(_ prompt: String) -> String {
+        guard user, let lines = precedingScreenComments, !lines.isEmpty,
+              let data = try? JSONEncoder().encode(lines.suffix(3)) else { return prompt }
+        let quotes = LocalPrompt.escape(String(decoding: data, as: UTF8.self))
+        return "[Твои недавние комментарии к экрану вслух, от старого к новому: \(quotes)]\n\n" + prompt
+    }
+
     func turn(vision: Bool, omitImages: Bool = false) -> Turn {
         // A photo pinned to the QR scanner stays out of inference, including
         // historical replay after switching to a remote or vision model.
@@ -250,7 +261,7 @@ extension ChatItem {
         // The composer localizes generated photo prompts. Keep the model's
         // native request in the initial turn and all follow-ups.
         let prompt = user && automaticPhotoRequest == true && !context.isEmpty ? context : text
-        return Turn(role: user ? "user" : "assistant", text: prompt + data, images: sendImages ? files.compactMap(\.jpeg) : [],
+        return Turn(role: user ? "user" : "assistant", text: contextualized(prompt) + data, images: sendImages ? files.compactMap(\.jpeg) : [],
                     sentAt: user ? createdAt : nil, utcOffset: user ? utcOffset : nil)
     }
 }

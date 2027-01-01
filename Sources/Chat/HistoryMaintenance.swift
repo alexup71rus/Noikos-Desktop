@@ -13,6 +13,7 @@ final class HistoryMaintenance {
     private var ticket = 0
     private var running: Trigger?
     private var waitingForVoiceInput = false
+    var active: Bool { running != nil || waitingForVoiceInput }
     private var suspendedForVoice: Trigger?
 
     enum Trigger { case opened, answered }

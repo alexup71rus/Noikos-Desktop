@@ -24,7 +24,7 @@ final class VoiceDialogue: ObservableObject {
         case off, ready, starting, listening, finishing, waiting, speaking
     }
     enum Activation: Equatable { case shortcut, pointer, live }
-    private enum Speech: Equatable { case preview, reply, progress, failure(resume: Bool) }
+    private enum Speech: Equatable { case preview, reply, progress, failure(resume: Bool), screenComment }
 
     struct FeedbackTiming {
         var lookup: Duration = .seconds(VoiceDefaults.shared.settings.timingSeconds.lookup)
@@ -72,6 +72,7 @@ final class VoiceDialogue: ObservableObject {
     private var liveStarted = false
     private var heldFinal: String?
     private var operation: Task<Void, Never>?
+    private var screenSpeech: Task<Void, Never>?
     private var captionTimeout: Task<Void, Never>?
     private var outputActivity = PlaybackSpeechActivity()
     private var observations = Set<AnyCancellable>()
@@ -105,12 +106,12 @@ final class VoiceDialogue: ObservableObject {
         didSet {
             preferences.duckBackground = duckBackground
             if !duckBackground { endDucking() }
-            else if stage == .speaking && speechLevels.value != nil { beginDucking() }
+            else if (stage == .speaking || speakingScreenComment) && speechLevels.value != nil { beginDucking() }
         }
     }
     @Published var usesGPTLive: Bool {
         didSet {
-            if oldValue != usesGPTLive { end(); previewError = nil }
+            if oldValue != usesGPTLive { screenViewing.endSharing(); end(); previewError = nil }
             preferences.usesGPTLive = usesGPTLive
             updateInput()
         }
@@ -148,7 +149,7 @@ final class VoiceDialogue: ObservableObject {
     @Published var enabled: Bool {
         didSet {
             preferences.enabled = enabled
-            if !enabled { end() }
+            if !enabled { screenViewing.endSharing(); end() }
             updateInput()
         }
     }
@@ -160,6 +161,7 @@ final class VoiceDialogue: ObservableObject {
         }
     }
     var active: Bool { stage != .off }
+    var speakingScreenComment: Bool { screenSpeech != nil }
 
     init(input: any DialogueInput, output: any DialogueOutput, defaults: UserDefaults = .standard,
          systemInput: (any DialogueInput)? = nil, gigaAMInput: (any DialogueInput)? = nil,
@@ -477,7 +479,7 @@ final class VoiceDialogue: ObservableObject {
             // Live has no release event. Bind the display when a phrase is finalized.
             if automatic, let workspace { screenViewing.pinForRequest(in: workspace) }
             let control = workspace.flatMap { screenViewing.prepareTurn(in: $0, dialogue: self) }
-            let context = screenViewing.enabled ? screenViewing.context(for: session, spoken: true) : nil
+            let context = screenViewing.enabled(in: session) ? screenViewing.context(for: session, spoken: true) : nil
             session.send(spokenText: text, fastVoice: fastReplies, voiceSources: sources, screenControl: control,
                          screenContext: context)
             guard session.busy else {
@@ -589,6 +591,7 @@ final class VoiceDialogue: ObservableObject {
 
     func preview() {
         guard !active, !usesGPTLive else { return }
+        stopScreenComment()
         screenViewing.stop()
         if previewing { stopPreview(); return }
         previewError = nil
@@ -661,12 +664,43 @@ final class VoiceDialogue: ObservableObject {
         previewError = error
     }
 
-    private func speak(_ text: String, kind: Speech) {
+    @discardableResult
+    func speakScreenComment(_ text: String, stillRelevant: @escaping @MainActor () -> Bool = { true },
+                            onPlayback: @escaping @MainActor (String) -> Void = { _ in }) -> Bool {
+        guard enabled, !usesGPTLive, !active, !previewing, !speakingScreenComment,
+              !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return false }
+        // Keep the dialogue idle while playing a comment so manual input can start normally.
+        speak(text, kind: .screenComment, stillRelevant: stillRelevant, onPlayback: onPlayback)
+        return true
+    }
+
+    func stopScreenComment() {
+        guard let screenSpeech else { return }
+        speechID = UUID()
+        screenSpeech.cancel()
+        output.stop()
+        finishScreenComment(keepCaption: false)
+    }
+
+    private func finishScreenComment(keepCaption: Bool) {
+        speechID = UUID()
+        screenSpeech = nil
+        endDucking()
+        outputActivity = PlaybackSpeechActivity()
+        publishSpeechLevel(nil)
+        level = 0
+        if keepCaption { fadeCaption(after: 2) }
+        else { showCaption("") }
+    }
+
+    private func speak(_ text: String, kind: Speech,
+                       stillRelevant: @escaping @MainActor () -> Bool = { true },
+                       onPlayback: @escaping @MainActor (String) -> Void = { _ in }) {
         if kind == .reply { replyProse.send(text) }
         speechID = UUID()
         let id = speechID
         let source = lookup
-        operation = Task { [weak self, output, choice] in
+        let task = Task { [weak self, output, choice] in
             guard self?.speechID == id else { return }
             if kind == .progress, self?.session?.busy != true {
                 self?.speechFinished(kind)
@@ -687,7 +721,7 @@ final class VoiceDialogue: ObservableObject {
             do {
                 try Task.checkCancellation()
                 try await output.speak(text, choice: choice, shouldPlay: { [weak self] in
-                    guard let self, self.speechID == id else { return false }
+                    guard let self, self.speechID == id, stillRelevant() else { return false }
                     // Synthesis or Bluetooth recovery may have outlasted the lookup.
                     if kind == .progress {
                         guard self.turn != nil, self.session?.busy == true, source == self.lookup else { return false }
@@ -695,7 +729,9 @@ final class VoiceDialogue: ObservableObject {
                     if kind != .preview { self.beginDucking() }
                     return true
                 }, onCaption: { [weak self] phrase in
-                    if kind != .preview && self?.speechID == id { self?.showCaption(phrase, reply: true) }
+                    guard let self, self.speechID == id, kind != .preview else { return }
+                    if kind == .screenComment { onPlayback(phrase) }
+                    self.showCaption(phrase, reply: true)
                 }) { [weak self] level in
                     guard let self, self.speechID == id else { return }
                     let speaking = self.outputActivity.update(level: level, at: ProcessInfo.processInfo.systemUptime)
@@ -710,12 +746,16 @@ final class VoiceDialogue: ObservableObject {
                 case .preview: self.finishPreview(error: error.localizedDescription)
                 case .progress: self.speechFinished(kind)
                 case .reply, .failure: self.fail(error.localizedDescription)
+                case .screenComment: self.finishScreenComment(keepCaption: false)
                 }
             }
         }
+        if kind == .screenComment { screenSpeech = task }
+        else { operation = task }
     }
 
     private func speechFinished(_ kind: Speech) {
+        if kind == .screenComment { finishScreenComment(keepCaption: true); return }
         endDucking()
         speechID = UUID()
         if kind == .preview { finishPreview(); return }
@@ -792,6 +832,7 @@ final class VoiceDialogue: ObservableObject {
     }
 
     func end() {
+        stopScreenComment()
         screenViewing.stop()
         showCaption("")
         cleanUp()

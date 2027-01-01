@@ -25,9 +25,14 @@ struct VoiceSourcePreferences: View {
             .padding(.horizontal, 22).padding(.vertical, 16)
             Divider()
             Form {
+                Section {
+                    ScreenViewingRow(viewing: dialogue.screenViewing, dialogue: dialogue, models: models, chat: chat)
+                } header: {
+                    if chat.configuration != nil { Text("Новые чаты") }
+                }
                 if !chat.toolsEnabled {
                     Section {
-                        Toggle("Включить инструменты для чата и голоса", isOn: $chat.toolsEnabled)
+                        Toggle("Использовать инструменты", isOn: $chat.toolsEnabled)
                     }
                 } else if !supported {
                     Section {
@@ -63,7 +68,7 @@ struct VoiceSourcePreferences: View {
             .formStyle(.grouped)
             .disabled(dialogue.active)
         }
-        .frame(width: 498, height: supported && chat.toolsEnabled ? 398 : 460)
+        .frame(width: 498, height: supported && chat.toolsEnabled ? 492 : 548)
     }
 
     private func source(_ label: String, _ symbol: String, _ selection: Binding<Bool>, id: String,

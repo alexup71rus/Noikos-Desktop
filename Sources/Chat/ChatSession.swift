@@ -61,6 +61,32 @@ final class ChatSession: ObservableObject {
         let expires: ContinuousClock.Instant
     }
     private(set) var recentScreenFrame: RecentScreenFrame?
+    // Until the next real question there is no user/assistant pair to save.
+    // A draft may change providers without changing the ChatSession object.
+    private var spokenComments: SpokenScreenComments?
+    var pendingCommentLines: [String] {
+        guard let spokenComments, spokenComments.selection == conversationSelectionID else { return [] }
+        return spokenComments.lines
+    }
+
+    func rememberSpokenComment(_ text: String, replacing prefix: String? = nil) {
+        var pending = pendingCommentLines
+        if let prefix {
+            guard pending.last == prefix else { return }
+            pending.removeLast()
+        }
+        pending.append(text)
+        spokenComments = .init(selection: conversationSelectionID, lines: Array(pending.suffix(3)))
+        // Existing chats only need a manifest update. Never create an empty chat on disk.
+        if !items.isEmpty { saveChat(changedFrom: items.count) }
+    }
+
+    func clearDraftScreenContext() {
+        guard items.isEmpty else { return }
+        spokenComments = nil
+        forgetScreenFrame()
+    }
+
     private var screenExpiry: Task<Void, Never>?
     private(set) var lastChatMode: LocalOptions.ChatMode?
     @Published var toolsEnabled: Bool {
@@ -229,7 +255,12 @@ final class ChatSession: ObservableObject {
             memory = restored.memory
             usage = restored.usage
             configuration = restored.configuration ?? migrateConfiguration(from: restored)
+            spokenComments = restored.pendingComments
             error = restored.recoveryNotice
+            if configuration != nil, configuration?.voiceSources.screen == nil {
+                configuration?.voiceSources.screen = ScreenViewing.savedEnabled(in: defaults)
+                return true
+            }
             return restored.configuration == nil && configuration != nil
         case .success(nil): return false
         case .failure:
@@ -304,6 +335,7 @@ final class ChatSession: ObservableObject {
 
     private func clearSession() {
         hasEmptySlots = false
+        spokenComments = nil
         items.removeAll()
         configuration = nil
         contextStart = 0
@@ -362,6 +394,7 @@ final class ChatSession: ObservableObject {
                 }
             }
             hasEmptySlots = updated.items.contains { $0.removed == true }
+            spokenComments = updated.pendingComments
             forgetScreenFrame()
             items = updated.items
             contextStart = updated.contextStart
@@ -423,7 +456,8 @@ final class ChatSession: ObservableObject {
 
     private var historySnapshot: ChatSnapshot {
         ChatSnapshot(items: items, contextStart: contextStart, currentScope: currentScope,
-                     memory: memory, usage: usage, generating: busy, configuration: configuration)
+                     memory: memory, usage: usage, generating: busy, configuration: configuration,
+                     pendingComments: spokenComments)
     }
 
     func saveChat(changedFrom row: Int, completion: (@Sendable () -> Void)? = nil) {
@@ -662,6 +696,8 @@ final class ChatSession: ObservableObject {
         }
         forgetScreenFrame()
         prepareContext(for: profile)
+        if !pendingCommentLines.isEmpty { item.precedingScreenComments = pendingCommentLines }
+        spokenComments = nil
         let request = GenerationRequest(model: model, remote: profile, settings: tuning, capabilities: features,
                                         chatMode: spoken ? .voice : .text,
                                         adapter: adapter, compute: conversationCompute(for: model))

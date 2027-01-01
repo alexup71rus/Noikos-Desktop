@@ -26,10 +26,12 @@ final class TestMicrophone: DialogueInput {
 final class TestSpeaker: DialogueOutput {
     var replies = [String]()
     var languages = [String]()
+    private(set) var choices = [SpeechChoice]()
     var hold = false
     var startingLevel = 0.7
     private(set) var meter: ((Double) -> Void)?
     var onPlay: (() -> Void)?
+    var betweenPhrases: (() -> Void)?
     var beforePlay: (() async throws -> Void)?
     var lastCaption: ((String) -> Void)?
     func speak(_ text: String, choice: SpeechChoice, shouldPlay: () -> Bool, onCaption: @escaping (String) -> Void,
@@ -38,9 +40,18 @@ final class TestSpeaker: DialogueOutput {
         guard shouldPlay() else { return }
         replies.append(text)
         languages.append(choice.language)
+        choices.append(choice)
         onPlay?()
         lastCaption = onCaption
-        onCaption(text)
+        if let betweenPhrases {
+            for (index, phrase) in SpokenText.phrases(text).enumerated() {
+                if index > 0 {
+                    betweenPhrases()
+                    guard shouldPlay() else { return }
+                }
+                onCaption(phrase)
+            }
+        } else { onCaption(text) }
         meter = onLevel
         defer { meter = nil }
         onLevel(startingLevel)
@@ -114,7 +125,7 @@ private final class FakeLiveSession: LiveConversation {
     func start(key: String, voice: String, language: String, role: String, onEvent: @escaping (LiveConversationEvent) -> Void) async throws {
         XCTAssertEqual(key, "test-credential")
         XCTAssertEqual(voice, "pearl")
-        XCTAssertEqual(role, AssistantRole.assistant.instructions)
+        XCTAssertEqual(role, AssistantRole.analyst.instructions)
         XCTAssertEqual(language, "ru")
         started = true
         post = onEvent
@@ -170,6 +181,59 @@ private actor DelayedVoiceEngine: ChatInference {
 
 @MainActor
 final class VoiceDialogueTests: XCTestCase {
+    func testScreenCommentSpeaksWithSelectedVoiceAndKeepsDialogueIdle() async throws {
+        let data = try ChatFixture()
+        defer { data.close() }
+        let mic = TestMicrophone(), speaker = TestSpeaker()
+        let call = VoiceDialogue(input: mic, output: speaker, defaults: data.defaults)
+        defer { call.end() }
+        call.enabled = true
+        let choice = SpeechChoice(language: "en", voiceID: "test-voice", speakerID: 2, speed: 1.1)
+        call.choice = choice
+        speaker.hold = true
+
+        XCTAssertFalse(call.speakScreenComment(" "))
+        XCTAssertTrue(call.speakScreenComment("A second window opened."))
+        XCTAssertFalse(call.speakScreenComment("Do not interrupt."))
+        try await data.wait { call.speechLevels.value != nil }
+        XCTAssertEqual(speaker.replies, ["A second window opened."])
+        XCTAssertEqual(speaker.choices, [choice])
+        XCTAssertEqual(call.caption, .init(text: "A second window opened.", reply: true))
+        XCTAssertTrue(call.speakingScreenComment)
+        XCTAssertFalse(call.active)
+
+        speaker.hold = false
+        try await data.wait { !call.speakingScreenComment }
+        XCTAssertNil(call.speechLevels.value)
+        XCTAssertEqual(call.stage, .off)
+        XCTAssertTrue(mic.events.isEmpty)
+    }
+
+    func testPushToTalkCancelsScreenCommentAndRejectsLateCaption() async throws {
+        let data = try ChatFixture()
+        defer { data.close() }
+        try await data.withModel()
+        let workspace = data.workspace(ScriptedEngine([]))
+        let mic = TestMicrophone(), speaker = TestSpeaker()
+        let call = VoiceDialogue(input: mic, output: speaker, defaults: data.defaults)
+        defer { call.end() }
+        call.enabled = true
+        speaker.hold = true
+
+        XCTAssertTrue(call.speakScreenComment("Открылось второе окно."))
+        try await data.wait { speaker.lastCaption != nil }
+        let lateCaption = try XCTUnwrap(speaker.lastCaption)
+        call.begin(in: workspace, activation: .shortcut)
+        XCTAssertFalse(call.speakingScreenComment)
+        XCTAssertFalse(call.speakScreenComment("Не прерывать запись."))
+        lateCaption("Запоздалый комментарий.")
+        XCTAssertTrue(call.caption.text.isEmpty)
+        try await data.wait { mic.recording }
+        XCTAssertTrue(call.holding && mic.manual)
+        XCTAssertTrue(workspace.chat.items.isEmpty && workspace.chat.draft.isEmpty)
+        XCTAssertEqual(speaker.replies, ["Открылось второе окно."])
+    }
+
     func testBluetoothProfileChangeRecoversTheUnfinishedPhrase() {
         typealias Profile = VoiceAudioRoute.BluetoothOutput
         let handsFree = Profile(device: 85, latency: 240, rate: 48000)
@@ -657,7 +721,7 @@ final class VoiceDialogueTests: XCTestCase {
         let workspace = DesktopWorkspace(models: catalog, skills: data.skills, hub: data.hub, engine: ScriptedEngine([]),
             directory: data.root.appending(path: "chats"), adapters: data.root.appending(path: "adapters"), defaults: data.defaults)
         workspace.chat.draft = "Не отправлять"
-        workspace.roles.select(AssistantRole.assistant.id)
+        workspace.roles.select(AssistantRole.analyst.id)
         let mic = TestMicrophone(), output = TestSpeaker(), live = FakeLiveSession()
         let duck = TestDuckingOutput()
         let call = VoiceDialogue(input: mic, output: output, defaults: data.defaults, live: live,

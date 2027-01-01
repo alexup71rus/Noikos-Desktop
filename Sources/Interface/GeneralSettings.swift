@@ -116,9 +116,22 @@ struct GeneralPreferences: View {
                     Text("Не удалось изменить автозапуск. \(error)")
                         .font(.callout).foregroundStyle(Color.errorText)
                 }
+                Link(destination: URL(string: "https://github.com/alexup71rus/Noikos")!) {
+                    HStack(spacing: 6) {
+                        Label("Мобильная версия", systemImage: "iphone")
+                        Spacer()
+                        Text("GitHub")
+                        Image(systemName: "arrow.up.right").font(.caption.weight(.semibold))
+                    }
+                    .foregroundStyle(Color.accentForeground)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("MobileRepository")
+                .accessibilityLabel("Мобильная версия Noikos на GitHub")
             }
             StoragePreferencesSection(chat: chat, models: models, kiwix: kiwix)
-            RolePreferences(roles: chat.roles, chat: chat)
+            RolePreferences(roles: chat.roles)
         }
         .formStyle(.grouped)
         .onAppear(perform: settings.refreshLoginItem)

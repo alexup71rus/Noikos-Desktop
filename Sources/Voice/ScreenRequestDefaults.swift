@@ -6,12 +6,29 @@ struct ScreenRequestDefaults: Decodable {
         precondition(!config.look.neverCapture.isEmpty && config.look.neverCapture.allSatisfy {
             !$0.isEmpty && (try? NSRegularExpression(pattern: $0)) != nil
         }, "Invalid screen exclusions in ScreenViewing.json")
+        let intervals = config.comments.intervalSteps
+        precondition(config.comments.unansweredLimit > 0 && config.comments.maximumAttempts > 0 && config.comments.errorRetrySeconds > 0 &&
+            intervals.count >= 2 && intervals.allSatisfy { $0 > 0 } &&
+            zip(intervals, intervals.dropFirst()).allSatisfy { $0 < $1 } &&
+            intervals.contains(config.comments.minimumIntervalSeconds) &&
+            intervals.contains(config.comments.maximumIntervalSeconds) &&
+            config.comments.minimumIntervalSeconds <= config.comments.maximumIntervalSeconds,
+            "Invalid comment intervals in ScreenViewing.json")
         return config
     }()
 
     struct Settings: Decodable {
         let enabled: Bool
         let scope: ScreenScope
+    }
+
+    struct Comments: Decodable {
+        let prompt, request: String
+        let system: [String]
+        let contextLimit, promptLimit, outputLimit: Int
+        let minimumIntervalSeconds, maximumIntervalSeconds: Int
+        let intervalSteps: [Int]
+        let unansweredLimit, maximumAttempts, errorRetrySeconds, idleSeconds, timeoutSeconds: Int
     }
 
     struct Context: Decodable {
@@ -25,6 +42,7 @@ struct ScreenRequestDefaults: Decodable {
     struct Look: Decodable {
         let roleLimit, contextLimit: Int
         let system: [String]
+        let alongsideInstruction: String
         let attachedFrame, toolSummary: String
         let recognizedTextLabel, recognizedTextInstruction: String
         let recognizedTextTimeoutSeconds: Double
@@ -44,6 +62,7 @@ struct ScreenRequestDefaults: Decodable {
     }
 
     let settings: Settings
+    let comments: Comments
     let context: Context
     let look: Look
     let classifier: Classifier

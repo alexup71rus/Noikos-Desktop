@@ -158,16 +158,46 @@ extension ApplicationController {
         }
         let viewing = dialogue.screenViewing
         viewing.refreshAccess()
-        let item = action("Просмотр экрана", #selector(setScreenViewing(_:)), "")
-        item.state = viewing.enabled ? .on : .off
-        item.subtitle = ScreenViewingAvailability(viewing: viewing, dialogue: dialogue, models: workspace.models,
-                                                  chat: workspace.chat).summary
-        menu.addItem(item)
+        let availability = ScreenViewingAvailability(viewing: viewing, dialogue: dialogue, models: workspace.models,
+                                                     chat: workspace.chat)
+        if viewing.alongside != nil || viewing.comments != nil || (viewing.enabled && availability.issue == nil) {
+            let target = viewing.target(for: workspace.chat)
+            let nearby = action("Побыть рядом", #selector(setAlongside(_:)), "")
+            nearby.state = viewing.alongside == nil ? .off : .on
+            nearby.toolTip = "Автоскриншот на каждую голосовую реплику"
+            nearby.representedObject = target
+            menu.addItem(nearby)
+            let comments = action("Комментарии к экрану", #selector(setScreenComments(_:)), "")
+            comments.state = viewing.comments == nil ? .off : .on
+            comments.representedObject = target
+            comments.toolTip = "Иногда комментировать увиденное вслух"
+            comments.subtitle = viewing.comments?.pause?.title
+            menu.addItem(comments)
+            if let session = viewing.comments, session.failure != nil {
+                let retry = action("Повторить проверку", #selector(retryComments(_:)), "")
+                retry.representedObject = session
+                menu.addItem(retry)
+            }
+        }
     }
 
     // Apply the action the user saw. The state may change while AppKit tracks a menu.
-    @objc private func setScreenViewing(_ sender: NSMenuItem) {
-        dialogue.screenViewing.enabled = sender.state != .on
+    @objc private func setAlongside(_ sender: NSMenuItem) {
+        if sender.state == .on { dialogue.screenViewing.endAlongside() }
+        else if let target = sender.representedObject as? ScreenViewing.Target {
+            dialogue.screenViewing.startAlongside(for: target)
+        }
+    }
+
+    @objc private func retryComments(_ sender: NSMenuItem) {
+        (sender.representedObject as? ScreenCommentary)?.retry()
+    }
+
+    @objc private func setScreenComments(_ sender: NSMenuItem) {
+        if sender.state == .on { dialogue.screenViewing.endComments() }
+        else if let target = sender.representedObject as? ScreenViewing.Target {
+            dialogue.screenViewing.startComments(for: target)
+        }
     }
 
     @objc private func startLiveFromMenu() {

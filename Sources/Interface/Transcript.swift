@@ -535,7 +535,7 @@ struct ScreenReplyLabel: View {
 
     var body: some View {
         let area = capture?.scope.title ?? "С экрана"
-        let trigger = automatic ? "автоматически" : "по просьбе"
+        let trigger = capture?.alongside == true ? "Побыть рядом" : (automatic ? "автоматически" : "по просьбе")
         let time = capture.map { " · " + $0.capturedAt.formatted(date: .omitted, time: .standard) } ?? ""
         Label(area + " · " + trigger + time, systemImage: capture?.scope == .window ? "macwindow" : "display")
             .font(.caption.weight(.medium))

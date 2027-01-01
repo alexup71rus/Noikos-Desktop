@@ -77,5 +77,5 @@ final class ChatFixture {
 }
 
 extension AssistantRole {
-    static var assistant: Self { builtins.first { $0.id == "assistant" }! }
+    static var analyst: Self { builtins.first { $0.id == "analyst" }! }
 }
