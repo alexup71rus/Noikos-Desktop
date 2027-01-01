@@ -48,6 +48,7 @@ extension ApplicationController {
         addConversationControls(to: menu)
         menu.addItem(.separator())
         menu.addItem(action(.settings))
+        menu.addItem(mobileRepositoryItem())
         menu.addItem(action(.quit))
         return menu
     }
@@ -151,7 +152,7 @@ extension ApplicationController {
         if dialogue.enabled && dialogue.usesGPTLive {
             // Always show the destination before opting in to sending a full display to OpenAI.
             let live = dialogue.liveScreen
-            let item = action("Просмотр экрана в GPT Live…", #selector(openVoiceSettings), "")
+            let item = action("Просмотр экрана в GPT Live…", #selector(openScreenSettings), "")
             item.subtitle = !live.enabled ? "Выключен" : (live.hasAccess ? "По просьбе · OpenAI" : "Нет доступа к экрану")
             menu.addItem(item)
             return
@@ -171,7 +172,7 @@ extension ApplicationController {
             comments.state = viewing.comments == nil ? .off : .on
             comments.representedObject = target
             comments.toolTip = "Иногда комментировать увиденное вслух"
-            comments.subtitle = viewing.comments?.pause?.title
+            comments.subtitle = viewing.comments?.pause?.title ?? viewing.comments?.warning ?? viewing.comments?.lastCheck
             menu.addItem(comments)
             if let session = viewing.comments, session.failure != nil {
                 let retry = action("Повторить проверку", #selector(retryComments(_:)), "")
@@ -179,6 +180,7 @@ extension ApplicationController {
                 menu.addItem(retry)
             }
         }
+        menu.addItem(action("Настройки экрана…", #selector(openScreenSettings), ""))
     }
 
     // Apply the action the user saw. The state may change while AppKit tracks a menu.
@@ -209,7 +211,13 @@ extension ApplicationController {
     }
 
     @objc private func showSettings() { openSettings(preferences) }
-    @objc private func openVoiceSettings() { openSettings(.voice) }
+    @objc private func openScreenSettings() { openSettings(.screen) }
+
+    @objc private func openMobileRepository() { NSWorkspace.shared.open(GeneralPreferences.mobileRepository) }
+
+    private func mobileRepositoryItem() -> NSMenuItem {
+        action("Мобильная версия на GitHub", #selector(openMobileRepository), "")
+    }
 
     private func action(_ title: String, _ selector: Selector, _ key: String) -> NSMenuItem {
         let item = NSMenuItem(title: title, action: selector, keyEquivalent: key)
@@ -221,6 +229,7 @@ extension ApplicationController {
         let bar = NSMenu()
         let app = NSMenu()
         app.addItem(action(.settings))
+        app.addItem(mobileRepositoryItem())
         app.addItem(.separator())
         app.addItem(action(.quit))
         let file = NSMenu(title: "Файл")

@@ -95,6 +95,8 @@ final class GeneralSettings: ObservableObject {
 }
 
 struct GeneralPreferences: View {
+    static let mobileRepository = URL(string: "https://github.com/alexup71rus/Noikos")!
+
     @ObservedObject var settings: GeneralSettings
     @ObservedObject var chat: ChatSession
     var models: ModelCatalog? = nil
@@ -116,7 +118,7 @@ struct GeneralPreferences: View {
                     Text("Не удалось изменить автозапуск. \(error)")
                         .font(.callout).foregroundStyle(Color.errorText)
                 }
-                Link(destination: URL(string: "https://github.com/alexup71rus/Noikos")!) {
+                Link(destination: Self.mobileRepository) {
                     HStack(spacing: 6) {
                         Label("Мобильная версия", systemImage: "iphone")
                         Spacer()

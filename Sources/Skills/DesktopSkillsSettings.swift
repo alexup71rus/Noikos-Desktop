@@ -173,8 +173,7 @@ struct DesktopSkillsSettings: View {
 
             if showScreenSkill {
                 Section("Голосовые навыки") {
-                    ScreenViewingRow(viewing: app.dialogue.screenViewing, dialogue: app.dialogue,
-                                     models: app.workspace.models, chat: app.workspace.chat)
+                    ScreenViewingSettingsLink { app.openSettings(.screen) }
                 }
             }
 

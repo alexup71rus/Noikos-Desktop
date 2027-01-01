@@ -102,6 +102,26 @@ struct SearchEvidence: Codable {
     }
 }
 
+/// A spoken remark has its own identity in the transcript. It isn't a fake
+/// question/answer pair, a model generation, or a screenshot attachment.
+struct ScreenRemark: Codable {
+    let id: UUID
+    let createdAt: Date
+    var text: String
+    var editedAt: Date?
+    var included = true
+
+    init(_ text: String, at date: Date = Date()) {
+        id = UUID()
+        createdAt = date
+        self.text = text
+    }
+
+    var message: ChatItem {
+        ChatItem(id: id, user: false, text: text, editedAt: editedAt, screenComment: true, createdAt: createdAt)
+    }
+}
+
 struct ChatItem: Identifiable, Codable {
     private(set) var id = UUID()
     let user: Bool
@@ -118,8 +138,20 @@ struct ChatItem: Identifiable, Codable {
     }
     var screenInspection: Bool?
     var screenCapture: ScreenCaptureInfo?
-    // Only spoken text. Never store background pixels, OCR or the private prompt.
+    // Keep the 1.2.54 string field readable. New turns store the remarks once,
+    // with stable transcript IDs and the exact context selection at send time.
     var precedingScreenComments: [String]?
+    var screenRemarks: [ScreenRemark]?
+    var spokenContext: [String] {
+        screenRemarks?.compactMap { $0.included ? $0.text : nil } ?? precedingScreenComments ?? []
+    }
+
+    mutating func restoreScreenRemarks() {
+        if screenRemarks == nil, let lines = precedingScreenComments, !lines.isEmpty {
+            screenRemarks = lines.map { ScreenRemark($0, at: createdAt) }
+        }
+        precedingScreenComments = nil
+    }
     var canEdit: Bool { removed != true && unavailable != true && (!text.isEmpty || user && !attachments.isEmpty) }
     var attachments: [Attachment] = []
     var activities: [ToolActivity] = []
@@ -240,8 +272,8 @@ extension ChatItem {
     // Retain the original utterance for the UI, tool routing and the capture veto.
     // Some local templates cannot accept an assistant turn before the first user.
     func contextualized(_ prompt: String) -> String {
-        guard user, let lines = precedingScreenComments, !lines.isEmpty,
-              let data = try? JSONEncoder().encode(lines.suffix(3)) else { return prompt }
+        let lines = spokenContext
+        guard user, !lines.isEmpty, let data = try? JSONEncoder().encode(lines) else { return prompt }
         let quotes = LocalPrompt.escape(String(decoding: data, as: UTF8.self))
         return "[Твои недавние комментарии к экрану вслух, от старого к новому: \(quotes)]\n\n" + prompt
     }

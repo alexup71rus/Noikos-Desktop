@@ -5,6 +5,7 @@ enum PreferencesPage: String, CaseIterable, Identifiable {
     case general = "Основные"
     case models = "Модели"
     case voice = "Голос"
+    case screen = "Экран"
     case companion = "Персонаж"
     case generation = "Генерация"
     case skills = "Навыки"
@@ -24,6 +25,7 @@ enum PreferencesPage: String, CaseIterable, Identifiable {
         case .server: "server.rack"
         case .generation: "slider.horizontal.3"
         case .voice: "waveform"
+        case .screen: "display"
         case .companion: "cat"
         case .skills: "square.stack.3d.up"
         case .mcp: "cable.connector"
@@ -64,6 +66,8 @@ struct DesktopPreferences: View {
                     case .generation:
                         GenerationPreferences(chat: workspace.chat, models: workspace.models, memory: workspace.modelMemory)
                     case .voice: VoicePreferences(dialogue: app.dialogue, library: app.voices, recognition: app.recognition, models: workspace.models)
+                    case .screen: ScreenViewingPreferences(viewing: app.dialogue.screenViewing, dialogue: app.dialogue,
+                                                           models: workspace.models, chat: workspace.chat)
                     case .companion: CompanionPreferences(companion: app.companion)
                     case .skills: DesktopSkillsSettings(skills: workspace.skills)
                     case .mcp: DesktopMCPSettings(mcp: workspace.hub.mcp, hub: workspace.hub)

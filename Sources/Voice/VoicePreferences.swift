@@ -19,28 +19,6 @@ private extension VoiceModel {
     }
 }
 
-private struct LiveScreenRow: View {
-    @ObservedObject var settings: GPTLiveScreenSettings
-    @State private var authorized = false
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 5) {
-            Toggle("Смотреть на экран по просьбе", isOn: $settings.enabled)
-                .toggleStyle(.switch).accessibilityIdentifier("GPTLiveScreen")
-            Text("OpenAI проверит текст просьбы и получит один снимок дисплея под указателем мыши, включая уведомления. Возможна дополнительная оплата.")
-                .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-            if settings.enabled && !authorized {
-                ScreenPermissionButton { authorized = settings.hasAccess }
-            }
-        }
-        .onAppear { authorized = settings.enabled && settings.hasAccess }
-        .onChange(of: settings.enabled) { _, value in authorized = value && settings.hasAccess }
-        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
-            authorized = settings.enabled && settings.hasAccess
-        }
-    }
-}
-
 struct VoicePreferences: View {
     @State private var filePanel = FilePanelHost()
     @EnvironmentObject private var app: ApplicationController
@@ -248,7 +226,6 @@ struct VoicePreferences: View {
             }
             LabeledContent("Веб-поиск", value: "OpenAI · автоматически")
                 .accessibilityIdentifier("GPTLiveWebSearch")
-            LiveScreenRow(settings: dialogue.liveScreen)
             if provider == nil || configured != provider?.id {
                 Button("Настроить ключ OpenAI…") { app.openSettings(.models, source: .cloud) }
             }
@@ -289,6 +266,7 @@ struct VoicePreferences: View {
                 Button("Промежуточные реплики…", systemImage: "quote.bubble") { showCues = true }
                     .accessibilityIdentifier("VoiceCues")
             }
+            ScreenViewingSettingsLink { app.openSettings(.screen) }
             VoiceShortcutPicker(shortcut: app.voiceShortcut)
         } footer: {
             Text("Удерживайте клавишу в любом приложении. Отпустите, чтобы отправить. В чате потяните кнопку записи вверх для Live.")
@@ -300,7 +278,7 @@ struct VoicePreferences: View {
         VStack(alignment: .leading, spacing: 10) {
             Text("Голосовой разговор").font(.title2.bold())
             Text("Одна запись — одна реплика. Микрофон выключается при отпускании кнопки. В Live разговор продолжается даже при закрытом окне. Для завершения нажмите красную трубку или Esc.")
-            Text("В режиме «Модель чата» распознавание и озвучка работают на Mac. GPT Live ведёт отдельный разговор и получает аудио. Просмотр экрана включается для каждого режима отдельно.")
+            Text("В режиме «Модель чата» распознавание и озвучка работают на Mac. GPT Live ведёт отдельный разговор и получает аудио. В разделе «Экран» просмотр включается для каждого режима отдельно.")
             if dialogue.usesGPTLive {
                 Text("GPT Live получает запись после отпускания в темпе речи. Для ответа без этой задержки потяните кнопку вверх. Разговор не добавляется в чат.")
                 Text("Поиск выполняет OpenAI через GPT-6 Luna. Локальные навыки, память и документы Noikos в этом разговоре недоступны.")

@@ -29,6 +29,7 @@ final class TestSpeaker: DialogueOutput {
     private(set) var choices = [SpeechChoice]()
     var hold = false
     var startingLevel = 0.7
+    private(set) var stops = 0
     private(set) var meter: ((Double) -> Void)?
     var onPlay: (() -> Void)?
     var betweenPhrases: (() -> Void)?
@@ -57,7 +58,7 @@ final class TestSpeaker: DialogueOutput {
         onLevel(startingLevel)
         while hold { try await Task.sleep(for: .milliseconds(10)) }
     }
-    func stop() {}
+    func stop() { stops += 1 }
 }
 
 @MainActor

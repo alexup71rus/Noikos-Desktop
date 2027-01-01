@@ -43,6 +43,7 @@ final class ScreenEncodingTests: XCTestCase {
     func testCommentSignatureIgnoresSmallChangesAndDetectsContentAndTargetChanges() throws {
         let original = try makeSignatureImage()
         let tinyChange = try makeSignatureImage(change: CGRect(x: 0, y: 0, width: 2, height: 2))
+        let localChange = try makeSignatureImage(change: CGRect(x: 8, y: 6, width: 6, height: 4))
         let largeChange = try makeSignatureImage(change: CGRect(x: 0, y: 0, width: 20, height: 12))
         let target = ScreenFrameSignature.Target.display(1, frontWindow: 10)
         let baseline = try XCTUnwrap(ScreenFrameSignature(image: original, target: target))
@@ -50,6 +51,7 @@ final class ScreenEncodingTests: XCTestCase {
         XCTAssertTrue(baseline.differs(from: nil))
         XCTAssertFalse(baseline.differs(from: baseline))
         XCTAssertFalse(try XCTUnwrap(ScreenFrameSignature(image: tinyChange, target: target)).differs(from: baseline))
+        XCTAssertTrue(try XCTUnwrap(ScreenFrameSignature(image: localChange, target: target)).differs(from: baseline))
         XCTAssertTrue(try XCTUnwrap(ScreenFrameSignature(image: largeChange, target: target)).differs(from: baseline))
 
         for changedTarget in [ScreenFrameSignature.Target.display(2, frontWindow: 10),

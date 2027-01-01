@@ -14,7 +14,6 @@ final class ScreenCommentary: ObservableObject {
     private var timer: Task<Void, Never>?
     private var work: Task<Void, Never>?
     private var previous: ScreenFrameSignature?
-    private var recent = [String]()
     enum Pause: Equatable {
         case waitingForReply
         case failed(String)
@@ -34,6 +33,11 @@ final class ScreenCommentary: ObservableObject {
         return nil
     }
     @Published private(set) var warning: String?
+    @Published private(set) var lastCheck: String?
+
+    private func checked(_ result: String) {
+        lastCheck = Date.now.formatted(date: .omitted, time: .standard) + " · " + result
+    }
 
     init(viewing: ScreenViewing, workspace: DesktopWorkspace, dialogue: VoiceDialogue,
          target: ScreenViewing.Target, environment: ScreenViewing.Environment) {
@@ -47,7 +51,6 @@ final class ScreenCommentary: ObservableObject {
     func start() {
         guard let workspace, let dialogue else { return }
         let chat = workspace.chat
-        recent = chat.pendingCommentLines
         // Both voice and keyboard submissions emit this event after validation.
         // A draft, an empty microphone session or an answer from the model does not.
         chat.messageSent.sink { [weak self] _ in
@@ -97,7 +100,6 @@ final class ScreenCommentary: ObservableObject {
         observers.removeAll()
         interrupt()
         previous = nil
-        recent.removeAll()
     }
 
     func interrupt() {
@@ -134,8 +136,11 @@ final class ScreenCommentary: ObservableObject {
         guard !Task.isCancelled, let viewing, viewing.comments === self, !viewing.dictating, let workspace, let dialogue,
               !workspace.blocked, !workspace.historyMaintenance.active, !dialogue.active, !dialogue.previewing,
               !dialogue.preparingPreview, !dialogue.speakingScreenComment, workspace.chat.historyAvailable,
-              workspace.chat.approval == nil, !workspace.chat.compactingHistory,
-              environment.idleSeconds() < Double(config.idleSeconds) else { return false }
+              workspace.chat.approval == nil, !workspace.chat.compactingHistory else { return false }
+        guard environment.idleSeconds() < Double(config.idleSeconds) else {
+            lastCheck = "Пауза до возвращения за Mac"
+            return false
+        }
         guard viewing.permitsSharing(with: target) else {
             viewing.endComments()
             return false
@@ -181,8 +186,15 @@ final class ScreenCommentary: ObservableObject {
             if attempt.isCancelled {
                 message = "Модель не успела ответить"
             } else {
-                guard case .failure(let error) = result, !(error is CancellationError),
-                      !(error is ScreenSnapshot.Skip) else { return }
+                guard case .failure(let error) = result, !(error is CancellationError) else { return }
+                if let skip = error as? ScreenSnapshot.Skip {
+                    switch skip {
+                    case .noWindow: checked("Нет активного окна")
+                    case .noDisplay: checked("Дисплей недоступен")
+                    case .interrupted, .unauthorized: break
+                    }
+                    return
+                }
                 message = Self.failureMessage(error)
             }
             guard number < config.maximumAttempts else {
@@ -214,18 +226,25 @@ final class ScreenCommentary: ObservableObject {
         guard available, let workspace, let dialogue, let viewing else { return }
         let frame = try await environment.prepare(target.scope)(.comment)
         onCapture(frame.accessValid)
-        guard available, frame.accessValid(), let signature = frame.signature,
-              signature.differs(from: previous) else { return }
+        guard available, frame.accessValid(), let signature = frame.signature else { return }
+        guard signature.differs(from: previous) else {
+            checked("Кадр без изменений")
+            return
+        }
         let chat = workspace.chat
         let text = chat.conversationRemote == nil
             ? await ScreenTextHint.read(frame.jpeg, timeout: .seconds(ScreenRequestDefaults.current.look.recognizedTextTimeoutSeconds))
             : []
         guard available, frame.accessValid() else { return }
         let result = try await chat.screenComment(jpeg: frame.jpeg, prompt: viewing.commentPrompt,
-            language: dialogue.choice.language, recent: recent, recognizedText: text)
+            language: dialogue.choice.language, recent: chat.recentScreenRemarks, recognizedText: text)
         guard available, frame.accessValid() else { return }
         warning = nil
-        guard let result else { previous = signature; return }
+        guard let result else {
+            previous = signature
+            checked("Без комментария")
+            return
+        }
         let valid = frame.accessValid
         var spoken = ""
         dialogue.speakScreenComment(result, stillRelevant: { [weak self] in
@@ -235,15 +254,18 @@ final class ScreenCommentary: ObservableObject {
         }, onPlayback: { [weak self, weak chat] page in
             guard let self, let chat, self.viewing?.comments === self, self.workspace?.chat === chat else { return }
             // A comment may span multiple sentences. Record just the captions that started.
-            if spoken.isEmpty {
+            let prefix = spoken
+            spoken = prefix.isEmpty ? page : prefix + " " + page
+            if prefix.isEmpty {
                 self.previous = signature
-                self.recent = Array((self.recent + [result]).suffix(3))
+                self.checked("Комментарий озвучен")
                 self.unanswered += 1
                 if self.unanswered >= self.config.unansweredLimit { self.pauseChecks(.waitingForReply) }
             }
-            let prefix = spoken
-            spoken = prefix.isEmpty ? page : prefix + " " + page
             chat.rememberSpokenComment(spoken, replacing: prefix.isEmpty ? nil : prefix)
+        }, onFailure: { [weak self] in
+            guard let self, self.viewing?.comments === self else { return }
+            self.warning = "Не удалось озвучить комментарий"
         })
     }
 

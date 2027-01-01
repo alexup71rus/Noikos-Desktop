@@ -1,8 +1,32 @@
 import Foundation
 
 struct SpokenScreenComments: Codable {
-    let selection: String
-    let lines: [String]
+    var selection: String
+    var remarks: [ScreenRemark]
+
+    init(selection: String, remarks: [ScreenRemark] = []) {
+        self.selection = selection
+        self.remarks = remarks
+    }
+
+    init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        selection = try values.decode(String.self, forKey: .selection)
+        if let saved = try values.decodeIfPresent([ScreenRemark].self, forKey: .remarks) {
+            remarks = saved
+        } else {
+            enum Legacy: CodingKey { case lines }
+            let old = try decoder.container(keyedBy: Legacy.self)
+            remarks = try old.decode([String].self, forKey: .lines).map { ScreenRemark($0) }
+        }
+    }
+
+    func forQuestion(selection: String, limit: Int) -> [ScreenRemark] {
+        var result = remarks
+        let start = selection != self.selection ? result.count : limit == 0 ? 0 : max(0, result.count - limit)
+        for i in 0..<start { result[i].included = false }
+        return result
+    }
 }
 
 struct ChatSnapshot {
@@ -16,7 +40,37 @@ struct ChatSnapshot {
     var configuration: ChatConfiguration?
     var pendingComments: SpokenScreenComments?
 
+    private static func editRemark(_ original: ChatItem, to text: String?, in remarks: inout [ScreenRemark]) throws {
+        guard let i = remarks.firstIndex(where: { $0.id == original.id }),
+              remarks[i].text == original.text, remarks[i].editedAt == original.editedAt else {
+            throw NoikosError("Комментарий уже изменён или удалён. Откройте его заново.")
+        }
+        if let text {
+            guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                throw NoikosError("Введите текст сообщения.")
+            }
+            remarks[i].text = text
+            remarks[i].editedAt = Date()
+        } else {
+            remarks.remove(at: i)
+        }
+    }
+
     mutating func changeMessage(_ original: ChatItem, to text: String?) throws -> Range<Int> {
+        if !generating, original.screenComment == true {
+            if var pending = pendingComments, pending.remarks.contains(where: { $0.id == original.id }) {
+                try Self.editRemark(original, to: text, in: &pending.remarks)
+                pendingComments = pending.remarks.isEmpty ? nil : pending
+                return items.count..<items.count
+            }
+            if let row = items.firstIndex(where: { $0.screenRemarks?.contains(where: { $0.id == original.id }) == true }),
+               var remarks = items[row].screenRemarks {
+                try Self.editRemark(original, to: text, in: &remarks)
+                items[row].screenRemarks = remarks.isEmpty ? nil : remarks
+                return finishChange(start: row)
+            }
+            // Pre-1.2.54 comments were standalone assistant rows.
+        }
         guard !generating, let row = items.firstIndex(where: { $0.id == original.id }),
               items[row].removed != true, items[row].editedAt == original.editedAt,
               items[row].text == original.text else {
@@ -41,7 +95,7 @@ struct ChatSnapshot {
                 items[row].decode = nil
             }
         } else {
-            items[row] = ChatItem(user: items[row].user, removed: true)
+            items[row] = ChatItem(user: items[row].user, removed: true, screenRemarks: items[row].screenRemarks)
         }
 
         // Keep displayed sources, cards and activity on the surviving reply.
@@ -53,7 +107,12 @@ struct ChatSnapshot {
         items[answer].guidanceByStep = nil
         items[answer].toolNamesByStep = nil
         items[answer].modelSHA256 = nil
-        if items[start].removed == true && items[answer].removed == true {
+        return finishChange(start: start)
+    }
+
+    private mutating func finishChange(start: Int) -> Range<Int> {
+        let answer = start + 1
+        if items[start].removed == true && items[answer].removed == true && items[start].screenRemarks == nil {
             items.removeSubrange(start...answer)
             if start < contextStart { contextStart -= 2 }
         }
@@ -63,7 +122,6 @@ struct ChatSnapshot {
         if items.isEmpty {
             currentScope = ""
             configuration = nil
-            pendingComments = nil
         }
         usage = 0
         return start..<(answer + 1)
@@ -98,7 +156,8 @@ final class ChatStore: @unchecked Sendable {
         var pendingComments: SpokenScreenComments?
 
         var valid: Bool {
-            !rows.isEmpty && rows.count.isMultiple(of: 2) && Set(rows).count == rows.count &&
+            (!rows.isEmpty || (!generating && pendingComments?.remarks.isEmpty == false)) &&
+                rows.count.isMultiple(of: 2) && Set(rows).count == rows.count &&
                 (messageIDs.map { $0.count == rows.count && Set($0).count == rows.count } ?? true) &&
                 (0...rows.count).contains(contextStart) && contextStart.isMultiple(of: 2) &&
                 (contextStart...rows.count).contains(memory.start) && memory.start.isMultiple(of: 2)
@@ -246,6 +305,7 @@ final class ChatStore: @unchecked Sendable {
                 damaged[message] = id
                 return ChatItem(id: message, user: user, unavailable: true)
             }
+            row.item.restoreScreenRemarks()
             let ids = Set(row.photos)
             photos.formUnion(ids)
             for i in row.item.attachments.indices {
@@ -269,7 +329,9 @@ final class ChatStore: @unchecked Sendable {
         items.reserveCapacity(count)
         for position in 0..<split { items.append(try readItem(at: position)) }
         items.append(contentsOf: recent)
-        guard damaged.count < items.count else { throw NoikosError("Не удалось прочитать сообщения чата.") }
+        guard damaged.count < items.count || index.pendingComments?.remarks.isEmpty == false else {
+            throw NoikosError("Не удалось прочитать сообщения чата.")
+        }
         manifest = index
         damagedRows = damaged
         recoveredRowID = recoveredAnswer ? index.rows.last : nil
@@ -330,7 +392,7 @@ final class ChatStore: @unchecked Sendable {
     func saveChange(_ snapshot: ChatSnapshot, pair: Range<Int>, previousCount: Int,
                     removedAttachments: Set<UUID>) async throws -> Bool {
         try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Bool, Error>) in
-            if snapshot.items.isEmpty {
+            if snapshot.items.isEmpty && snapshot.pendingComments == nil {
                 clear { continuation.resume(with: $0.map { true }) }
                 return
             }

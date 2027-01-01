@@ -51,7 +51,7 @@ struct ConversationSidebar: View {
         }
         .background(MaterialBackdrop(material: .sidebar))
         .onChange(of: workspace.tab.id) { _, _ in
-            if workspace.chat.items.isEmpty { query = "" }
+            if !workspace.chat.hasTranscript { query = "" }
         }
         .alert("Удалить все чаты?", isPresented: $clearAll) {
             Button("Отмена", role: .cancel) {}

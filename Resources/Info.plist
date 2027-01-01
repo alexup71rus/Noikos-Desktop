@@ -7,8 +7,8 @@
     <key>CFBundleExecutable</key><string>NoikosDesktop</string>
     <key>CFBundleIdentifier</key><string>com.khodyrev.supergemdesktop</string>
     <key>CFBundleIconFile</key><string>AppIcon</string>
-    <key>CFBundleVersion</key><string>93</string>
-    <key>CFBundleShortVersionString</key><string>1.2.54</string>
+    <key>CFBundleVersion</key><string>94</string>
+    <key>CFBundleShortVersionString</key><string>1.2.55</string>
     <key>CFBundlePackageType</key><string>APPL</string>
     <key>CFBundleDevelopmentRegion</key><string>ru</string>
     <key>CFBundleLocalizations</key><array><string>ru</string></array>

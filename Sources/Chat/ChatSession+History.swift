@@ -283,6 +283,7 @@ extension ChatSession {
         } else {
             self[response: items.count - 1].status = "Сжимаю историю…"
         }
+        let retired = ContextMemory.recapTurns(retired, items: items)
         if candidate.compressions != memory.compressions {
             return try await candidate.compressed(history: retired, limit: limit, retainingRecent: false)
         }

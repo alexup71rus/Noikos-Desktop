@@ -26,9 +26,10 @@ struct VoiceSourcePreferences: View {
             Divider()
             Form {
                 Section {
-                    ScreenViewingRow(viewing: dialogue.screenViewing, dialogue: dialogue, models: models, chat: chat)
-                } header: {
-                    if chat.configuration != nil { Text("Новые чаты") }
+                    ScreenViewingSettingsLink {
+                        dismiss()
+                        app.preferences = .screen
+                    }
                 }
                 if !chat.toolsEnabled {
                     Section {

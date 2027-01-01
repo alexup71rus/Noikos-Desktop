@@ -250,8 +250,9 @@ final class ApplicationController: NSObject, NSApplicationDelegate, ObservableOb
                 button.toolTip = state.0 == .idle && !sharing && !comments ? nil : label
                 self.resizePanel()
             }.store(in: &panelObservers)
-        chat.$items.map(\.isEmpty).combineLatest(chat.$historyPreview.map { $0?.isEmpty == false })
-            .map { !$0 || $1 }
+        chat.$items.map(\.isEmpty).combineLatest(chat.$historyPreview.map { $0?.isEmpty == false },
+                                               chat.$spokenComments.map { $0 != nil })
+            .map { !$0 || $1 || $2 }
             .removeDuplicates().receive(on: DispatchQueue.main)
             .sink { [weak self] _ in self?.resizePanel() }.store(in: &panelObservers)
         chat.$skillDraft.compactMap { $0?.id }.receive(on: DispatchQueue.main)

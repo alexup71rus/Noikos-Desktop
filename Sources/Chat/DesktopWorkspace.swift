@@ -137,11 +137,14 @@ final class DesktopWorkspace: ObservableObject {
         roles.$selection.dropFirst().sink { [weak self] selected in
             guard let self, self.chat.configuration == nil, var entry = self.conversations.first(where: { $0.id == self.tab.id }) else { return }
             entry.roleID = selected
-            if self.chat.items.isEmpty {
+            if !self.chat.hasTranscript {
                 if let index = self.conversations.firstIndex(where: { $0.id == entry.id }) { self.conversations[index] = entry }
             } else {
                 self.persist(entry)
             }
+        }.store(in: &observations)
+        chat.commentAdded.sink { [weak self] in
+            self?.indexCurrentConversation()
         }.store(in: &observations)
         chat.$busy.removeDuplicates().sink { [weak self] busy in
             guard let self else { return }
@@ -162,6 +165,7 @@ final class DesktopWorkspace: ObservableObject {
     private var automaticTitle: String {
         let first = chat.items.first { $0.user && $0.removed != true && $0.unavailable != true }
             ?? chat.items.first { $0.removed != true && $0.unavailable != true }
+        if first == nil && chat.hasTranscript { return "Комментарии к экрану" }
         let title = first?.text.split(whereSeparator: \.isWhitespace).joined(separator: " ") ?? ""
         return title.isEmpty ? "Вложение" : String(title.prefix(86))
     }
@@ -180,7 +184,7 @@ final class DesktopWorkspace: ObservableObject {
         defer { changingMessage = false }
         let oldTitle = automaticTitle
         try await chat.changeMessage(item, to: text)
-        if chat.items.isEmpty {
+        if !chat.hasTranscript {
             screenViewing?.endSharing()
             conversations.removeAll { $0.id == tab.id }
         } else if var row = conversations.first(where: { $0.id == tab.id }) {
@@ -194,7 +198,7 @@ final class DesktopWorkspace: ObservableObject {
 
     func newChat() async {
         guard !navigationBlocked else { return }
-        if !chat.loadingHistory && chat.items.isEmpty && !chat.hasUnavailableHistory && chat.draft.isEmpty && chat.attachments.isEmpty {
+        if !chat.loadingHistory && !chat.hasTranscript && !chat.hasUnavailableHistory && chat.draft.isEmpty && chat.attachments.isEmpty {
             screenViewing?.endSharing()
             chat.clearDraftScreenContext()
             conversations.removeAll { $0.id == tab.id }
@@ -222,7 +226,7 @@ final class DesktopWorkspace: ObservableObject {
         catch { message = error.localizedDescription; return }
         let hasDraft = !old.chat.draft.isEmpty || !old.chat.attachments.isEmpty
         let hasToolSelection = old.chat.selectedSkill != nil || old.chat.selectedGroup != nil
-        if hasDraft || (!old.chat.items.isEmpty && hasToolSelection) {
+        if hasDraft || (old.chat.hasTranscript && hasToolSelection) {
             drafts[old.id] = Draft(text: old.chat.draft, attachments: old.chat.attachments,
                                    skill: old.chat.selectedSkill, group: old.chat.selectedGroup)
             if hasDraft && !conversations.contains(where: { $0.id == old.id }) {
@@ -231,7 +235,7 @@ final class DesktopWorkspace: ObservableObject {
                 let title = preview.isEmpty ? "Черновик" : "Черновик · " + preview
                 conversations.insert(.init(id: old.id, title: title, modified: .now, roleID: roles.selection), at: 0)
             }
-        } else if old.chat.items.isEmpty && !old.chat.hasUnavailableHistory {
+        } else if !old.chat.hasTranscript && !old.chat.hasUnavailableHistory {
             conversations.removeAll { $0.id == old.id }
         }
         await activate(id)
@@ -269,7 +273,7 @@ final class DesktopWorkspace: ObservableObject {
         entry.title = String(title.prefix(120))
         entry.customTitle = true
         // A draft-only conversation is session-local, including its title.
-        if (id == tab.id && chat.items.isEmpty || drafts[id] != nil) &&
+        if (id == tab.id && !chat.hasTranscript || drafts[id] != nil) &&
             !FileManager.default.fileExists(atPath: directory.appending(path: id.uuidString + "/Index.plist").path) {
             if let index = conversations.firstIndex(where: { $0.id == id }) { conversations[index] = entry }
         } else { persist(entry) }

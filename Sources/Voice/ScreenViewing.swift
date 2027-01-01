@@ -5,6 +5,13 @@ struct ScreenViewingSettings: Codable, Equatable {
     var enabled = ScreenRequestDefaults.current.settings.enabled
     var highDetailOnMac: Bool?
     var commentPrompt: String?
+    // Zero means all remarks since the previous question.
+    static let commentContextChoices = [1, 3, 5, 10, 0]
+    var contextCount: Int?
+    var commentContextLimit: Int {
+        guard let contextCount, Self.commentContextChoices.contains(contextCount) else { return 0 }
+        return contextCount
+    }
     // Keep the original stored names. Missing bounds use the bundled defaults.
     private var minimum: Int?
     private var maximum: Int?
@@ -46,6 +53,10 @@ final class ScreenViewing: ObservableObject {
     }
 
     private static let key = "companion.screenComments"
+    static func savedCommentLimit(in defaults: UserDefaults) -> Int {
+        guard let data = defaults.data(forKey: key) else { return 0 }
+        return (try? JSONDecoder().decode(ScreenViewingSettings.self, from: data))?.commentContextLimit ?? 0
+    }
     static func savedEnabled(in defaults: UserDefaults) -> Bool {
         guard let data = defaults.data(forKey: key) else { return ScreenRequestDefaults.current.settings.enabled }
         return (try? JSONDecoder().decode(ScreenViewingSettings.self, from: data))?.enabled == true
@@ -83,6 +94,14 @@ final class ScreenViewing: ObservableObject {
     @Published private(set) var comments: ScreenCommentary?
     private var sharingObservers = Set<AnyCancellable>()
     var commentPrompt: String { settings.commentPrompt ?? ScreenRequestDefaults.current.comments.prompt }
+    var commentContextLimit: Int {
+        get { settings.commentContextLimit }
+        set {
+            guard ScreenViewingSettings.commentContextChoices.contains(newValue), newValue != commentContextLimit else { return }
+            settings.contextCount = newValue
+            defaults.set(try? JSONEncoder().encode(settings), forKey: Self.key)
+        }
+    }
     var commentInterval: ClosedRange<Int> {
         get { settings.commentInterval }
         set {
@@ -250,7 +269,7 @@ final class ScreenViewing: ObservableObject {
         settings = saved ?? .init()
         hasAccess = settings.enabled && environment.authorized()
         if let data, let saved, let fields = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-           !fields.keys.allSatisfy({ ["enabled", "onDemand", "highDetailOnMac", "commentPrompt", "minimum", "maximum"].contains($0) }) {
+           !fields.keys.allSatisfy({ ["enabled", "onDemand", "highDetailOnMac", "commentPrompt", "minimum", "maximum", "contextCount"].contains($0) }) {
             defaults.set(try? JSONEncoder().encode(saved), forKey: Self.key)
         }
         defaults.removeObject(forKey: "companion.screenComments.pauseUntil")

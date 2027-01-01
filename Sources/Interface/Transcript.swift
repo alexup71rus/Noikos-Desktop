@@ -537,10 +537,12 @@ struct ScreenReplyLabel: View {
         let area = capture?.scope.title ?? "С экрана"
         let trigger = capture?.alongside == true ? "Побыть рядом" : (automatic ? "автоматически" : "по просьбе")
         let time = capture.map { " · " + $0.capturedAt.formatted(date: .omitted, time: .standard) } ?? ""
-        Label(area + " · " + trigger + time, systemImage: capture?.scope == .window ? "macwindow" : "display")
+        Label(automatic ? "Комментарий к экрану" : area + " · " + trigger + time,
+              systemImage: capture?.scope == .window ? "macwindow" : "display")
             .font(.caption.weight(.medium))
             .foregroundStyle(.secondary)
-            .help("Время снимка может отличаться от времени ответа. В чате сохраняется только текст и отметка о снимке.")
+            .help(automatic ? "В истории сохраняется только текст комментария." :
+                  "Время снимка может отличаться от времени ответа. В чате сохраняется только текст и отметка о снимке.")
     }
 }
 

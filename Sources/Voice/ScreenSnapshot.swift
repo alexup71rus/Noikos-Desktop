@@ -11,10 +11,12 @@ struct ScreenFrameSignature: Sendable {
 
     private let target: Target
     private let luma: [UInt8]
+    private static let width = 64
+    private static let height = 36
 
     init?(image: CGImage, target: Target) {
-        let width = 64
-        let height = 36
+        let width = Self.width
+        let height = Self.height
         guard let context = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8,
                                       bytesPerRow: width, space: CGColorSpaceCreateDeviceGray(),
                                       bitmapInfo: CGImageAlphaInfo.none.rawValue),
@@ -30,12 +32,23 @@ struct ScreenFrameSignature: Sendable {
         guard let previous, target == previous.target else { return true }
         var changed = 0
         var totalDifference = 0
+        let tileWidth = 8, tileHeight = 6
+        let columns = Self.width / tileWidth
+        var localChanges = Array(repeating: 0, count: columns * (Self.height / tileHeight))
         for index in luma.indices {
             let difference = abs(Int(luma[index]) - Int(previous.luma[index]))
             totalDifference += difference
             if difference > 12 { changed += 1 }
+            if difference > 24 {
+                let column = (index % Self.width) / tileWidth
+                let row = index / (Self.width * tileHeight)
+                let tile = row * columns + column
+                localChanges[tile] += 1
+                // A changed region can be meaningful even on a mostly static display.
+                if localChanges[tile] >= 12 { return true }
+            }
         }
-        // Detect both a localized change and a diffuse shift across the frame.
+        // Also detect dispersed changes and diffuse shifts across the frame.
         return Double(changed) / Double(luma.count) >= 0.015 ||
             Double(totalDifference) / Double(luma.count * 255) >= 0.01
     }

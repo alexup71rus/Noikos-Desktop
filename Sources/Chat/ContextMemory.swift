@@ -254,6 +254,28 @@ struct ContextMemory: Codable, Equatable {
         return []
     }
 
+    // At inference time the template requires alternating roles. For the recap
+    // separate what Noikos said from what the person actually asked, otherwise
+    // the verbatim request backup can repeat a remark as a user instruction.
+    static func recapTurns(_ history: [(Int, Turn)], items: [ChatItem]) -> [(Int, Turn)] {
+        var result = [(Int, Turn)]()
+        for (row, original) in history {
+            var turn = original
+            if turn.role == "user", items.indices.contains(row), items[row].user {
+                let question = items[row]
+                let prefix = question.contextualized("")
+                if !prefix.isEmpty && turn.text.hasPrefix(prefix) {
+                    for line in question.spokenContext {
+                        result.append((row, Turn(role: "assistant", text: "Комментарий к экрану — " + LocalPrompt.escape(line))))
+                    }
+                    turn.text.removeFirst(prefix.count)
+                }
+            }
+            result.append((row, turn))
+        }
+        return result
+    }
+
     // Roll forward once per user turn. Further retirement can keep a bounded
     // excerpt without another generation.
     func compressed(history: [(Int, Turn)], limit: Int, retainingRecent: Bool = true,

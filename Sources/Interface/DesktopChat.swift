@@ -102,7 +102,7 @@ private struct ClearChatsButton: View {
     let action: () -> Void
 
     var body: some View {
-        let empty = workspace.conversations.isEmpty && !workspace.hasUnlistedChats && chat.items.isEmpty &&
+        let empty = workspace.conversations.isEmpty && !workspace.hasUnlistedChats && !chat.hasTranscript &&
             !chat.hasUnavailableHistory && chat.draft.isEmpty && chat.attachments.isEmpty
         let disabled = empty || workspace.blocked
         Button(action: action) {

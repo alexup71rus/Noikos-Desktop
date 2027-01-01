@@ -17,6 +17,7 @@ private final class ScreenCaptureFixture {
     var holdRetry = false
     var delays: [Int] = []
     var automaticChecks = 0
+    var controlAutomaticChecks = false
     var expireRequest = false
     var signature: ScreenFrameSignature?
 
@@ -41,6 +42,9 @@ private final class ScreenCaptureFixture {
             }
         }, idleSeconds: { self.idle }, waitForCheck: { delay in
             self.delays.append(delay)
+            while self.controlAutomaticChecks, self.automaticChecks == 0 {
+                try await Task.sleep(for: .milliseconds(10))
+            }
             if self.automaticChecks > 0 { self.automaticChecks -= 1; return }
             try await Task.sleep(for: .seconds(3600))
         }, waitForTimeout: { _ in
@@ -63,7 +67,7 @@ private final class ScreenFixture {
     var viewing: ScreenViewing { voice.screenViewing }
 
     init(_ steps: [ScriptedEngine.Step], vision: Bool = true, engine: (any ChatInference)? = nil,
-         decisions: [String] = []) async throws {
+         decisions: [String] = [], timing: VoiceDialogue.FeedbackTiming = .init()) async throws {
         let data = try ChatFixture()
         self.data = data
         try await data.withModel()
@@ -76,7 +80,8 @@ private final class ScreenFixture {
             XCTAssertTrue(data.models.capabilities.vision)
         }
         workspace = data.workspace(engine ?? ScriptedEngine(steps, decisions: decisions))
-        voice = VoiceDialogue(input: mic, output: speaker, defaults: data.defaults, screenEnvironment: capture.environment)
+        voice = VoiceDialogue(input: mic, output: speaker, defaults: data.defaults, timing: timing,
+                              screenEnvironment: capture.environment)
     }
 
     func enable() {
@@ -102,6 +107,116 @@ private final class ScreenFixture {
 
 @MainActor
 final class ScreenViewingTests: XCTestCase {
+    func testSpokenHistorySurvivesRestartBeforeFirstQuestionAndCompaction() async throws {
+        let f = try await ScreenFixture([])
+        defer { f.close() }
+        let chat = f.workspace.chat
+        let lines = (1...5).map { "Реплика \($0)." }
+        let request = "Про что была первая?"
+        XCTAssertEqual(f.viewing.commentContextLimit, 0)
+        chat.rememberSpokenComment("Реплика")
+        let first = try XCTUnwrap(chat.messages.first)
+        chat.rememberSpokenComment(lines[0], replacing: first.text)
+        for line in lines.dropFirst() { chat.rememberSpokenComment(line) }
+        XCTAssertEqual(chat.messages.map(\.text), lines)
+        XCTAssertEqual(chat.messages.first?.id, first.id)
+        XCTAssertTrue(chat.hasTranscript)
+        XCTAssertEqual(f.workspace.conversations.first?.title, "Комментарии к экрану")
+        let ids = chat.messages.map(\.id)
+        try await chat.saveForTermination()
+
+        let reopened = f.data.workspace(ScriptedEngine([{ messages, _ in
+            let current = try XCTUnwrap(messages.last)
+            for line in lines { XCTAssertEqual(current.text.components(separatedBy: line).count, 2) }
+            XCTAssertTrue(current.text.hasSuffix(request))
+            XCTAssertTrue(current.images.isEmpty)
+            return Reply(text: "Объясняю.")
+        }]))
+        await reopened.chat.waitForHistory()
+        XCTAssertEqual(reopened.tab.id, f.workspace.tab.id)
+        XCTAssertEqual(reopened.chat.messages.map(\.id), ids)
+        XCTAssertTrue(reopened.chat.items.isEmpty)
+        XCTAssertNil(reopened.chat.configuration)
+        reopened.chat.draft = request
+        reopened.submit()
+        try await f.data.wait { !reopened.chat.busy }
+        XCTAssertEqual(reopened.conversations.first?.title, request)
+        XCTAssertEqual(reopened.chat.messages.map(\.text), lines + [request, "Объясняю."])
+        let items = reopened.chat.items
+        XCTAssertEqual(items.count, 2)
+        let memory = ContextMemory()
+        let turns = memory.historicalTurns(items, vision: true, includingLatest: true)
+        let retired = ContextMemory.recapTurns(turns, items: items)
+        let recap = try await memory.compressed(history: retired, limit: 8192, retainingRecent: false) { prompts in
+            let dialogue = try XCTUnwrap(prompts.last?.text)
+            for line in lines { XCTAssertTrue(dialogue.contains("Ассистент: Комментарий к экрану — " + line)) }
+            XCTAssertTrue(dialogue.contains("Пользователь: " + request))
+            return "Пять реплик о тестах."
+        }
+        XCTAssertEqual(recap.earlierRequests, [request])
+        XCTAssertEqual(recap.start, 2)
+        XCTAssertTrue(recap.prompt(system: "", history: [], current: []).first?.text.contains("Пять реплик о тестах.") == true)
+        XCTAssertTrue(recap.historicalTurns(items, vision: true, includingLatest: true).isEmpty)
+        var snapshot = ChatSnapshot(items: items, contextStart: 0, currentScope: "local", memory: recap,
+                                    usage: 100, generating: false)
+        _ = try snapshot.changeMessage(reopened.chat.messages[0], to: nil)
+        XCTAssertTrue(snapshot.memory.summary.isEmpty)
+        XCTAssertEqual(snapshot.items.first?.spokenContext, Array(lines.dropFirst()))
+        try await reopened.chat.saveForTermination()
+    }
+
+    func testCommentEditingDeletionAndContextSelectionStayInSync() async throws {
+        let f = try await ScreenFixture([{ _, _ in Reply(text: "Готово.") }])
+        defer { f.close() }
+        let w = f.workspace
+        let id = w.tab.id
+        w.chat.rememberSpokenComment("Первый")
+        w.chat.rememberSpokenComment("Второй")
+        w.chat.rememberSpokenComment("Третий")
+        f.viewing.commentContextLimit = 1
+        XCTAssertEqual(ScreenViewing(defaults: f.data.defaults).commentContextLimit, 1)
+        XCTAssertEqual(w.chat.pendingCommentLines, ["Третий"])
+        try await w.deleteMessage(w.chat.messages[1])
+        try await w.editMessage(w.chat.messages[1], text: "Последний")
+        XCTAssertEqual(w.chat.recentScreenRemarks, ["Первый", "Последний"])
+        XCTAssertEqual(w.chat.pendingCommentLines, ["Последний"])
+        w.chat.draft = "Поясни"
+        w.submit()
+        try await f.data.wait { !w.chat.busy }
+        f.viewing.commentContextLimit = 0
+        XCTAssertEqual(w.chat.items.first?.spokenContext, ["Последний"])
+        try await w.editMessage(w.chat.messages[1], text: "Уточнение")
+        await w.newChat()
+        await w.select(id)
+        XCTAssertEqual(w.chat.messages.map(\.text), ["Первый", "Уточнение", "Поясни", "Готово."])
+        XCTAssertEqual(w.chat.items.first?.spokenContext, ["Уточнение"])
+        try await w.deleteMessage(w.chat.messages[1])
+        XCTAssertTrue(w.chat.items.first?.spokenContext.isEmpty == true)
+        XCTAssertTrue(w.chat.recentScreenRemarks.isEmpty)
+        try await w.deleteMessage(w.chat.messages[1])
+        try await w.deleteMessage(w.chat.messages[1])
+        XCTAssertEqual(w.chat.messages.map(\.text), ["Первый"])
+        try await w.deleteMessage(w.chat.messages[0])
+        XCTAssertFalse(w.chat.hasTranscript)
+        XCTAssertTrue(w.conversations.isEmpty)
+        w.chat.rememberSpokenComment("Отдельный комментарий")
+        try await w.deleteMessage(try XCTUnwrap(w.chat.messages.first))
+        XCTAssertFalse(w.chat.hasTranscript)
+        XCTAssertTrue(w.conversations.isEmpty)
+    }
+
+    func testCommentMigrationAndProviderBoundary() throws {
+        let data = Data(#"{"selection":"A","lines":["Замечание"]}"#.utf8)
+        let old = try JSONDecoder().decode(SpokenScreenComments.self, from: data)
+        XCTAssertEqual(old.remarks.map(\.text), ["Замечание"])
+        XCTAssertTrue(old.forQuestion(selection: "B", limit: 0).allSatisfy { !$0.included })
+        var item = ChatItem(user: true, text: "Почему?", precedingScreenComments: ["Первое", "Второе"])
+        item.restoreScreenRemarks()
+        XCTAssertEqual(item.screenRemarks?.map(\.text), ["Первое", "Второе"])
+        XCTAssertNil(item.precedingScreenComments)
+        XCTAssertEqual(item.spokenContext, ["Первое", "Второе"])
+    }
+
     private let screenTitle = "Просмотр экрана"
 
     private func select(_ title: String, in menu: NSMenu) throws {
@@ -195,6 +310,10 @@ final class ScreenViewingTests: XCTestCase {
         let app = f.controller()
         let commands = app.makeMenu().items.compactMap(\.submenu).flatMap(\.items)
         let status = app.statusMenu()
+        XCTAssertNotNil(status.item(withTitle: "Настройки экрана…")?.action)
+        let mobile = try XCTUnwrap(status.item(withTitle: "Мобильная версия на GitHub"))
+        XCTAssertEqual(commands.first { $0.title == mobile.title }?.action, mobile.action)
+        XCTAssertEqual(GeneralPreferences.mobileRepository.absoluteString, "https://github.com/alexup71rus/Noikos")
         for key in [",", "n", "q"] {
             let item = try XCTUnwrap(commands.first { $0.keyEquivalent == key })
             let other = try XCTUnwrap(status.items.first { $0.keyEquivalent == key })
@@ -1213,7 +1332,9 @@ extension ScreenViewingTests {
         w.chat.draft = "Начало"
         w.submit()
         try await f.data.wait { !w.chat.busy }
+        f.viewing.commentContextLimit = 3
         for i in 1...4 { w.chat.rememberSpokenComment("Реплика \(i)") }
+        let visible = w.chat.messages.map(\.id)
         await w.newChat()
         XCTAssertTrue(w.chat.pendingCommentLines.isEmpty)
         await w.select(old)
@@ -1225,7 +1346,9 @@ extension ScreenViewingTests {
         await w.newChat()
         await w.select(old)
         XCTAssertTrue(w.chat.pendingCommentLines.isEmpty)
-        XCTAssertEqual(w.chat.items.dropFirst(2).first?.precedingScreenComments, expected)
+        XCTAssertEqual(w.chat.items.dropFirst(2).first?.spokenContext, expected)
+        XCTAssertEqual(Array(w.chat.messages.prefix(visible.count).map(\.id)), visible)
+        XCTAssertEqual(w.chat.messages.filter { $0.screenComment == true }.count, 4)
     }
 
     func testNewChatOnEmptyDraftClearsScreenSessionAndSpokenComments() async throws {
@@ -1274,7 +1397,7 @@ extension ScreenViewingTests {
         try await f.data.wait { !chat.busy }
         let item = try XCTUnwrap(chat.items.first)
         XCTAssertEqual(item.text, "Почему ты так сказала?")
-        XCTAssertEqual(item.precedingScreenComments, [line])
+        XCTAssertEqual(item.spokenContext, [line])
         let saved = try JSONEncoder().encode(item)
         let reopened = try JSONDecoder().decode(ChatItem.self, from: saved)
         XCTAssertTrue(reopened.turn(vision: true).text.contains(line))
@@ -1283,7 +1406,7 @@ extension ScreenViewingTests {
         f.workspace.submit()
         try await f.data.wait { !chat.busy }
         XCTAssertEqual(chat.items.count, 4)
-        XCTAssertNil(chat.items[2].precedingScreenComments)
+        XCTAssertTrue(chat.items[2].spokenContext.isEmpty)
         XCTAssertEqual(f.capture.count, 1)
     }
 
@@ -1321,7 +1444,8 @@ extension ScreenViewingTests {
             let item = try XCTUnwrap(app.statusMenu().item(withTitle: "Комментарии к экрану"))
             XCTAssertEqual(item.state, .on)
             XCTAssertEqual(item.subtitle, "Пауза до вашего сообщения")
-            XCTAssertEqual(f.workspace.chat.pendingCommentLines.count, 3)
+            XCTAssertEqual(f.workspace.chat.pendingCommentLines.count, 5)
+            XCTAssertEqual(f.workspace.chat.messages.count, 5)
             XCTAssertEqual(f.speaker.replies.count, 5)
             f.viewing.commentInterval = 5...5
             f.workspace.chat.draft = "Черновик"
@@ -1475,7 +1599,15 @@ extension ScreenViewingTests {
     func testOnlyStartedPhrasesJoinOneCommentWhenFocusChangesBetweenSentences() async throws {
         let line = "Кажется, тесты забыли. Давай проверим?"
         for switchFocus in [true, false] {
-            let f = try await ScreenFixture([{ _, _ in Reply(text: line) }])
+            let f = try await ScreenFixture([
+                { _, _ in Reply(text: line) },
+                { messages, _ in
+                    let context = messages.last?.text ?? ""
+                    XCTAssertTrue(context.contains("Кажется, тесты забыли."))
+                    XCTAssertEqual(context.contains("Давай проверим?"), !switchFocus)
+                    return Reply(text: "Появился новый результат.")
+                }
+            ])
             defer { f.close() }
             let app = f.controller()
             f.enable()
@@ -1485,6 +1617,12 @@ extension ScreenViewingTests {
             await f.viewing.comments?.check()?.value
             try await f.data.wait { !f.voice.speakingScreenComment }
             XCTAssertEqual(f.workspace.chat.pendingCommentLines, [switchFocus ? "Кажется, тесты забыли." : line])
+            f.capture.sessionActive = true
+            try f.capture.changeFrame(0.1)
+            let check = try XCTUnwrap(f.viewing.comments?.check())
+            await check.value
+            try await f.data.wait { !f.voice.speakingScreenComment }
+            XCTAssertEqual(f.speaker.replies, [line, "Появился новый результат."])
         }
     }
 
@@ -1518,7 +1656,7 @@ extension ScreenViewingTests {
         XCTAssertEqual(f.speaker.replies, [line])
         try select("Побыть рядом", in: app.statusMenu())
         try await f.ask("Какой именно?")
-        XCTAssertEqual(f.workspace.chat.items.first?.precedingScreenComments, [line])
+        XCTAssertEqual(f.workspace.chat.items.first?.spokenContext, [line])
         XCTAssertEqual(f.speaker.replies.last, "Пропущен третий пункт.")
     }
 
@@ -1580,6 +1718,7 @@ extension ScreenViewingTests {
         await comments.check()?.value
         XCTAssertEqual(f.capture.count, 2)
         XCTAssertTrue(f.speaker.replies.isEmpty)
+        XCTAssertTrue(comments.lastCheck?.contains("Кадр без изменений") == true)
         try f.capture.changeFrame(0.75)
         await comments.check()?.value
         try await f.data.wait { !f.voice.speakingScreenComment }
@@ -1592,7 +1731,10 @@ extension ScreenViewingTests {
         let remaining = await engine.steps.count
         XCTAssertEqual(remaining, 0)
         XCTAssertEqual(f.speaker.replies, [comment])
-        XCTAssertTrue(f.workspace.chat.items.isEmpty && f.workspace.conversations.isEmpty)
+        XCTAssertTrue(f.workspace.chat.items.isEmpty)
+        XCTAssertEqual(f.workspace.chat.messages.map(\.text), [comment])
+        XCTAssertTrue(app.statusMenu().item(withTitle: "Комментарии к экрану")?.subtitle?.contains("Без комментария") == true)
+        XCTAssertEqual(f.workspace.conversations.map(\.id), [f.workspace.tab.id])
         XCTAssertTrue(f.mic.events.isEmpty)
         XCTAssertNil(f.workspace.chat.recentScreenFrame)
         try select("Побыть рядом", in: app.statusMenu())
@@ -1603,6 +1745,43 @@ extension ScreenViewingTests {
         XCTAssertNil(comments.check())
         f.viewing.setCommentPrompt("")
         XCTAssertEqual(f.viewing.commentPrompt, ScreenRequestDefaults.current.comments.prompt)
+    }
+
+    func testScheduledCommentsContinueAfterPlaybackNeverFinishes() async throws {
+        let first = "Открылось второе окно."
+        let second = "Появился новый результат."
+        let f = try await ScreenFixture([
+            { _, _ in Reply(text: first) },
+            { _, _ in Reply(text: second) }
+        ], timing: .init(screenSpeechLimit: .milliseconds(200)))
+        defer { f.close() }
+        let app = f.controller()
+        f.enable()
+        f.viewing.commentInterval = 5...5
+        f.capture.controlAutomaticChecks = true
+        f.speaker.hold = true
+        try f.capture.changeFrame(0.1)
+        f.capture.automaticChecks = 1
+        let stops = f.speaker.stops
+        try select("Комментарии к экрану", in: app.statusMenu())
+        let comments = try XCTUnwrap(f.viewing.comments)
+        try await f.data.wait { f.speaker.replies == [first] }
+        try await f.data.wait { !f.voice.speakingScreenComment }
+        XCTAssertEqual(f.speaker.stops, stops + 1)
+        XCTAssertNil(f.voice.speechLevels.value)
+        XCTAssertTrue(f.voice.caption.text.isEmpty)
+        XCTAssertEqual(comments.warning, "Не удалось озвучить комментарий")
+
+        f.speaker.hold = false
+        try f.capture.changeFrame(0.8)
+        f.capture.automaticChecks = 1
+        try await f.data.wait { f.speaker.replies == [first, second] && !f.voice.speakingScreenComment }
+        XCTAssertEqual(f.capture.delays, [5, 5, 5])
+        XCTAssertEqual(f.capture.count, 2)
+        XCTAssertEqual(f.workspace.chat.pendingCommentLines, [first, second])
+        XCTAssertTrue(f.viewing.comments === comments)
+        XCTAssertNil(comments.pause)
+        XCTAssertNil(comments.warning)
     }
 
     func testScreenCommentStopsBeforeManualVoiceAndOnAccessRevocation() async throws {

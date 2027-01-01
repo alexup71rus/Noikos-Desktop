@@ -17,15 +17,27 @@ struct ActionCheckpointFailure: LocalizedError {
 final class ChatSession: ObservableObject {
     @Published private(set) var items: [ChatItem] = []
     // Streaming updates usually need no copy of the full transcript.
-    private var hasEmptySlots = false
+    private var needsTranscriptProjection = false
     // The preview is display-only. Prompts and snapshots always use full pairs.
     @Published private(set) var historyPreview: [ChatItem]?
     private var historyLoad: Task<Void, Never>?
     var loadingHistory: Bool { historyPreview != nil }
-    var hasTranscript: Bool { !items.isEmpty || historyPreview?.isEmpty == false }
+    var hasTranscript: Bool { !items.isEmpty || spokenComments != nil || historyPreview?.isEmpty == false }
     var messages: [ChatItem] {
         if let historyPreview { return historyPreview }
-        return hasEmptySlots ? items.filter { $0.removed != true } : items
+        var result = needsTranscriptProjection ? Self.transcript(items) : items
+        if let spokenComments { result.append(contentsOf: spokenComments.remarks.map(\.message)) }
+        return result
+    }
+
+    private static func transcript(_ items: [ChatItem]) -> [ChatItem] {
+        var result = [ChatItem]()
+        result.reserveCapacity(items.count)
+        for item in items {
+            if let remarks = item.screenRemarks { result.append(contentsOf: remarks.map(\.message)) }
+            if item.removed != true { result.append(item) }
+        }
+        return result
     }
     @Published private(set) var busy = false
     // Only the active generation round can be writing. History loads and tool
@@ -61,29 +73,62 @@ final class ChatSession: ObservableObject {
         let expires: ContinuousClock.Instant
     }
     private(set) var recentScreenFrame: RecentScreenFrame?
-    // Until the next real question there is no user/assistant pair to save.
-    // A draft may change providers without changing the ChatSession object.
-    private var spokenComments: SpokenScreenComments?
+    // The manifest owns the tail until a real question anchors it. Each remark
+    // keeps its identity when it moves, without shifting compaction offsets.
+    @Published private(set) var spokenComments: SpokenScreenComments?
+    let commentAdded = PassthroughSubject<Void, Never>()
     var pendingCommentLines: [String] {
-        guard let spokenComments, spokenComments.selection == conversationSelectionID else { return [] }
-        return spokenComments.lines
+        remarksForQuestion?.compactMap { $0.included ? $0.text : nil } ?? []
+    }
+
+    private var remarksForQuestion: [ScreenRemark]? {
+        spokenComments?.forQuestion(selection: conversationSelectionID, limit: ScreenViewing.savedCommentLimit(in: defaults))
+    }
+
+    // The short, isolated screen check only needs a few lines to avoid repetition.
+    // Read them from history so edits and deletions take effect on the next check.
+    var recentScreenRemarks: [String] {
+        var result = [String]()
+        func collect(_ remarks: [ScreenRemark]) {
+            for remark in remarks.reversed() where remark.included {
+                result.append(String(remark.text.prefix(180)))
+                if result.count == 3 { break }
+            }
+        }
+        if let spokenComments, spokenComments.selection == conversationSelectionID {
+            collect(spokenComments.remarks)
+        }
+        if result.count < 3, currentScope == Self.historyScope(for: conversationRemote) {
+            for index in stride(from: items.count - 2, through: max(contextStart, memory.start), by: -2) {
+                if let remarks = items[index].screenRemarks { collect(remarks) }
+                if result.count == 3 { break }
+            }
+        }
+        return result.reversed()
     }
 
     func rememberSpokenComment(_ text: String, replacing prefix: String? = nil) {
-        var pending = pendingCommentLines
+        guard historyAvailable, !busy, !text.isEmpty else { return }
+        let selection = conversationSelectionID
+        var pending = spokenComments ?? SpokenScreenComments(selection: selection)
         if let prefix {
-            guard pending.last == prefix else { return }
-            pending.removeLast()
+            guard pending.selection == selection, pending.remarks.last?.text == prefix else { return }
+            pending.remarks[pending.remarks.count - 1].text = text
+        } else {
+            if selection != pending.selection {
+                // Changing the provider of an unstarted chat must never forward its old screen context.
+                pending.remarks = pending.forQuestion(selection: selection, limit: 0)
+                pending.selection = selection
+            }
+            pending.remarks.append(ScreenRemark(text))
         }
-        pending.append(text)
-        spokenComments = .init(selection: conversationSelectionID, lines: Array(pending.suffix(3)))
-        // Existing chats only need a manifest update. Never create an empty chat on disk.
-        if !items.isEmpty { saveChat(changedFrom: items.count) }
+        spokenComments = pending
+        saveChat(changedFrom: items.count)
+        if prefix == nil { commentAdded.send() }
     }
 
     func clearDraftScreenContext() {
-        guard items.isEmpty else { return }
-        spokenComments = nil
+        guard !hasTranscript else { return }
         forgetScreenFrame()
     }
 
@@ -187,7 +232,7 @@ final class ChatSession: ObservableObject {
                 do {
                     let restored = try await store.loadInBackground { [weak self] recent in
                         guard self?.loadingHistory == true else { return }
-                        self?.historyPreview = recent.filter { $0.removed != true }
+                        self?.historyPreview = Self.transcript(recent)
                     }
                     let migrated = self?.restore(.success(restored)) == true
                     self?.historyPaused = false
@@ -248,7 +293,7 @@ final class ChatSession: ObservableObject {
     private func restore(_ result: Result<ChatSnapshot?, Error>) -> Bool {
         switch result {
         case .success(let restored?):
-            hasEmptySlots = restored.items.contains { $0.removed == true }
+            needsTranscriptProjection = restored.items.contains { $0.removed == true || $0.screenRemarks != nil }
             items = restored.items
             contextStart = restored.contextStart
             currentScope = restored.currentScope
@@ -334,7 +379,7 @@ final class ChatSession: ObservableObject {
     }
 
     private func clearSession() {
-        hasEmptySlots = false
+        needsTranscriptProjection = false
         spokenComments = nil
         items.removeAll()
         configuration = nil
@@ -362,7 +407,7 @@ final class ChatSession: ObservableObject {
         historyPaused = true
         guard let store else { return }
         do {
-            try await store.finishWrites(recovering: discarding || items.isEmpty ? nil : historySnapshot)
+            try await store.finishWrites(recovering: discarding || !hasTranscript ? nil : historySnapshot)
         } catch {
             historyPaused = false
             throw NoikosError("Не удалось сохранить переписку. Текущий чат остался открыт.")
@@ -393,7 +438,7 @@ final class ChatSession: ObservableObject {
                     throw NoikosError("Не удалось сохранить изменения. Проверьте доступ к папке чатов.")
                 }
             }
-            hasEmptySlots = updated.items.contains { $0.removed == true }
+            needsTranscriptProjection = updated.items.contains { $0.removed == true || $0.screenRemarks != nil }
             spokenComments = updated.pendingComments
             forgetScreenFrame()
             items = updated.items
@@ -436,7 +481,7 @@ final class ChatSession: ObservableObject {
         // Completed turns already queue their own save. Only streaming text
         // needs an extra checkpoint before we drain and retry failed writes.
         if busy { await saveForBackground() }
-        guard let store, !historyPaused, !items.isEmpty else { return }
+        guard let store, !historyPaused, hasTranscript else { return }
         try await store.finishWrites(recovering: historySnapshot)
     }
 
@@ -461,7 +506,7 @@ final class ChatSession: ObservableObject {
     }
 
     func saveChat(changedFrom row: Int, completion: (@Sendable () -> Void)? = nil) {
-        guard let store, !historyPaused, resetTask == nil, !items.isEmpty else { completion?(); return }
+        guard let store, !historyPaused, resetTask == nil, hasTranscript else { completion?(); return }
         store.save(historySnapshot, changedFrom: row) { [weak self] result in
             if case .failure(let failure) = result {
                 let message = (failure as? ChatStore.MirrorFailure)?.errorDescription ?? "Не удалось сохранить историю чата."
@@ -696,7 +741,10 @@ final class ChatSession: ObservableObject {
         }
         forgetScreenFrame()
         prepareContext(for: profile)
-        if !pendingCommentLines.isEmpty { item.precedingScreenComments = pendingCommentLines }
+        if let remarks = remarksForQuestion {
+            item.screenRemarks = remarks
+            needsTranscriptProjection = true
+        }
         spokenComments = nil
         let request = GenerationRequest(model: model, remote: profile, settings: tuning, capabilities: features,
                                         chatMode: spoken ? .voice : .text,

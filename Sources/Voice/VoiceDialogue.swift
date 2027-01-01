@@ -31,6 +31,7 @@ final class VoiceDialogue: ObservableObject {
         var thinking: Duration = .seconds(VoiceDefaults.shared.settings.timingSeconds.thinking)
         var followUp: Duration = .seconds(VoiceDefaults.shared.settings.timingSeconds.followUp)
         var speechLimit: Duration = .seconds(VoiceDefaults.shared.settings.timingSeconds.speechLimit)
+        var screenSpeechLimit: Duration = .seconds(40)
     }
 
     private let preferences: DialoguePreferences
@@ -666,11 +667,12 @@ final class VoiceDialogue: ObservableObject {
 
     @discardableResult
     func speakScreenComment(_ text: String, stillRelevant: @escaping @MainActor () -> Bool = { true },
-                            onPlayback: @escaping @MainActor (String) -> Void = { _ in }) -> Bool {
+                            onPlayback: @escaping @MainActor (String) -> Void = { _ in },
+                            onFailure: @escaping @MainActor () -> Void = {}) -> Bool {
         guard enabled, !usesGPTLive, !active, !previewing, !speakingScreenComment,
               !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return false }
         // Keep the dialogue idle while playing a comment so manual input can start normally.
-        speak(text, kind: .screenComment, stillRelevant: stillRelevant, onPlayback: onPlayback)
+        speak(text, kind: .screenComment, stillRelevant: stillRelevant, onPlayback: onPlayback, onFailure: onFailure)
         return true
     }
 
@@ -695,23 +697,30 @@ final class VoiceDialogue: ObservableObject {
 
     private func speak(_ text: String, kind: Speech,
                        stillRelevant: @escaping @MainActor () -> Bool = { true },
-                       onPlayback: @escaping @MainActor (String) -> Void = { _ in }) {
+                       onPlayback: @escaping @MainActor (String) -> Void = { _ in },
+                       onFailure: @escaping @MainActor () -> Void = {}) {
         if kind == .reply { replyProse.send(text) }
         speechID = UUID()
         let id = speechID
         let source = lookup
         let task = Task { [weak self, output, choice] in
-            guard self?.speechID == id else { return }
+            guard let timing = self?.timing, self?.speechID == id else { return }
             if kind == .progress, self?.session?.busy != true {
                 self?.speechFinished(kind)
                 return
             }
             var timeout: Task<Void, Never>?
-            if kind == .progress, let limit = self?.timing.speechLimit {
-                // A failed synthesizer or missing player callback must never hold the final reply hostage.
+            if kind == .progress || kind == .screenComment {
+                // A missing audio callback must release the dialogue and the next screen check.
+                let limit = kind == .progress ? timing.speechLimit : timing.screenSpeechLimit
                 timeout = Task { [weak self] in
                     do { try await Task.sleep(for: limit) } catch { return }
                     guard let self, self.speechID == id else { return }
+                    if kind == .screenComment {
+                        self.stopScreenComment()
+                        onFailure()
+                        return
+                    }
                     self.operation?.cancel()
                     self.output.stop()
                     self.speechFinished(kind)
@@ -746,7 +755,9 @@ final class VoiceDialogue: ObservableObject {
                 case .preview: self.finishPreview(error: error.localizedDescription)
                 case .progress: self.speechFinished(kind)
                 case .reply, .failure: self.fail(error.localizedDescription)
-                case .screenComment: self.finishScreenComment(keepCaption: false)
+                case .screenComment:
+                    self.finishScreenComment(keepCaption: false)
+                    if !(error is CancellationError) { onFailure() }
                 }
             }
         }
