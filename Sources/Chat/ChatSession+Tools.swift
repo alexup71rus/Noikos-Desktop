@@ -51,11 +51,27 @@ extension ChatSession {
             throw NoikosError("Включите MCP и разрешите серверы навыка в настройках «Серверы MCP».")
         }
         let names = Set(tools.map(\.name))
-        // A memory-backed workflow needs the read capability, never editing in voice.
-        let required = voice != nil && skill.source == .facts
-            ? skill.requestedTools.subtracting(["fact_add", "fact_delete", "fact_update"]) : skill.requestedTools
+        var required = skill.requestedTools
+        if let voice {
+            if skill.source == .facts { required.subtract(["fact_add", "fact_delete", "fact_update"]) }
+            if voice.reminders && skill.id == "reminders" && skills.isBundled(skill.id) {
+                required.remove("reminder_edit")
+            }
+        }
         if let missing = required.sorted().first(where: { !names.contains($0) }) {
             throw NoikosError("Инструмент «\(missing)» недоступен. Проверьте разрешения и включённые навыки.")
+        }
+    }
+
+    // Opening the bundled skill is part of the spoken request. Never treat a
+    // completed write or a lookup from another source as navigation.
+    private func onlyReminderSetup(beforeCurrentCallIn reply: ChatItem) -> Bool {
+        let remindersOnly = active.count == 1 && active["reminders"] != nil
+        let setupIDs = Set(reply.toolTurns.flatMap(\.calls).filter {
+            $0.name == SkillLibrary.listingName || ($0.name == SkillLibrary.activationName && remindersOnly)
+        }.map(\.id))
+        return reply.activities.dropLast().allSatisfy {
+            $0.failed || ($0.writeState == nil && $0.callID.map(setupIDs.contains) == true)
         }
     }
 
@@ -105,7 +121,12 @@ extension ChatSession {
             let searchProvider = toolPreferences.searchProvider
             let voiceWeather = voice?.weather == true && active.values.allSatisfy { skills.isBundled($0.id) } &&
                 binding.map { hub.isBuiltInWeather($0, skills: skills) } == true
-            if mutates || freshURL != nil || (outbound && hasPrivateContext && !voiceWeather) || continuationNotice != nil {
+            // Only a spoken request to the bundled add tool can write hands-free.
+            // Never elevate edits, other skills, or actions based on external content.
+            let handsFree = voice?.reminders == true && reminder != nil && call.name == "reminder_add"
+                && binding?.declaration.native == true && skills.isBundled("reminders") && !hasPrivateContext
+                && onlyReminderSetup(beforeCurrentCallIn: items[row])
+            if (mutates && !handsFree) || freshURL != nil || (outbound && hasPrivateContext && !voiceWeather) || continuationNotice != nil {
                 // The voice workflow has no approval surface.
                 guard voice == nil else { throw ToolApprovalDenied() }
                 var explanation = continuationNotice.map { $0 + "\n\n" } ?? ""

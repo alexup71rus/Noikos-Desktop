@@ -27,12 +27,18 @@ struct GPTLiveScreenInstructions: Decodable {
     }
 }
 
-/// Correlates screen calls with local conversation state. Only the user's timed
-/// input transcript can become a candidate for the separate consent check.
-struct GPTLiveScreenProgress {
+/// Binds delegated actions to the current user turn. Screen inspection also
+/// uses the matched transcript for its separate consent check.
+struct GPTLiveToolProgress {
     struct Call {
+        enum Kind {
+            case screen
+            case reminder(arguments: String)
+            case unavailable
+        }
+
         let id: String
-        let isScreenRequest: Bool
+        let kind: Kind
     }
 
     struct Round {
@@ -42,7 +48,13 @@ struct GPTLiveScreenProgress {
         let currentUtterance: String?
         let target: ScreenSnapshot.Capture?
 
-        func commands(jpeg: Data?) -> [[String: Any]] {
+        var reminder: (id: String, arguments: String)? {
+            guard currentUtterance != nil, calls.count == 1, let call = calls.first,
+                  case .reminder(let arguments) = call.kind else { return nil }
+            return (call.id, arguments)
+        }
+
+        func commands(jpeg: Data? = nil, reminderResult: String? = nil) -> [[String: Any]] {
             let frame = jpeg.flatMap { bytes -> String? in
                 guard bytes.count <= ScreenCaptureDefaults.current.liveMaximumJPEGBytes, bytes.starts(with: [0xff, 0xd8, 0xff]),
                       bytes.suffix(2).elementsEqual([0xff, 0xd9]) else { return nil }
@@ -50,11 +62,13 @@ struct GPTLiveScreenProgress {
             }
             var items: [[String: Any]] = calls.map { call in
                 let output: Any
-                if currentUtterance != nil, calls.count == 1, call.isScreenRequest, let frame {
+                if currentUtterance != nil, calls.count == 1, case .screen = call.kind, let frame {
                     output = [
                         ["type": "input_text", "text": #"{"status":"captured"}"#],
                         ["type": "input_image", "image_url": frame, "detail": "auto"],
                     ]
+                } else if reminder?.id == call.id, let reminderResult {
+                    output = reminderResult
                 } else {
                     output = #"{"status":"unavailable"}"#
                 }
@@ -90,6 +104,16 @@ struct GPTLiveScreenProgress {
         var utterance: String?
         var target: ScreenSnapshot.Capture?
         var searchedWeb = false
+        var attemptedScreen = false
+    }
+
+    private let screenEnabled: Bool
+    private let reminderEnabled: Bool
+    private var seenReminderIDs = Set<String>()
+
+    init(screenEnabled: Bool, reminderEnabled: Bool) {
+        self.screenEnabled = screenEnabled
+        self.reminderEnabled = reminderEnabled
     }
 
     private var input: Input?
@@ -115,6 +139,13 @@ struct GPTLiveScreenProgress {
             }
         case "session.delegation.created":
             receiveDelegation(notice, now: now, display: display)
+        case "session.delegation.cancelled", "session.delegation.failed":
+            if let id = notice.delegation_id ?? notice.delegation?.id {
+                active.removeValue(forKey: id)
+            }
+        case "session.output_audio.interrupted":
+            invalidateUtterances()
+            resetInput(through: notice.offset_ms ?? 0)
         case "response.event":
             if let id = notice.delegation_id, let event = notice.event {
                 return receiveResponse(id: id, event: event)
@@ -131,6 +162,16 @@ struct GPTLiveScreenProgress {
     }
 
     func permitsFrame(for round: Round) -> Bool {
+        guard permitsAction(for: round), round.calls.count == 1, let call = round.calls.first,
+              case .screen = call.kind else { return false }
+        return true
+    }
+
+    func permitsReminder(for round: Round) -> Bool {
+        permitsAction(for: round) && round.reminder != nil && active[round.delegationID]?.attemptedScreen == false
+    }
+
+    private func permitsAction(for round: Round) -> Bool {
         active.count == 1 && awaitsResult(for: round) && active[round.delegationID]?.utterance != nil
             && round.currentUtterance != nil
     }
@@ -198,7 +239,7 @@ struct GPTLiveScreenProgress {
         }
         // During push-to-talk the user may move the pointer while queued audio
         // is sent. Pin at release there, or on first delegation for open-mic Live.
-        let target = utterance == nil ? nil : (heldTarget ?? display())
+        let target = !screenEnabled || utterance == nil ? nil : (heldTarget ?? display())
         invalidateUtterances()
         resetInput(through: notice.offset_ms ?? 0)
         active[delegation.id] = Delegation(responseID: delegation.response_id, utterance: utterance, target: target)
@@ -206,10 +247,21 @@ struct GPTLiveScreenProgress {
 
     private mutating func receiveResponse(id: String, event: GPTLiveServerEvent.ResponseEvent) -> Action {
         guard var delegation = active[id] else { return .pass }
-        // A hosted search is visible both as progress and as an output item.
-        if event.type.hasPrefix("response.web_search_call.") || event.item?.type == "web_search_call" {
+        let responseID = event.response_id ?? event.response?.id
+        if let responseID, let current = delegation.responseID, responseID != current {
+            return .hold
+        }
+
+        // A hosted search is visible as progress and in the output.
+        let output = event.response?.output ?? []
+        if event.type.hasPrefix("response.web_search_call.") || event.item?.type == "web_search_call"
+            || output.contains(where: { $0.type == "web_search_call" }) {
             delegation.searchedWeb = true
             delegation.utterance = nil
+        }
+        let screenTool = GPTLiveScreenInstructions.toolName
+        if event.item?.name == screenTool || output.contains(where: { $0.name == screenTool }) {
+            delegation.attemptedScreen = true
         }
 
         switch event.type {
@@ -219,28 +271,42 @@ struct GPTLiveScreenProgress {
                 delegation.responseID = responseID
             }
         case "response.output_item.done":
-            if let responseID = delegation.responseID, !delegation.awaitingResult,
+            if let responseID = delegation.responseID, !responseID.isEmpty, !delegation.awaitingResult,
                event.response_id == nil || event.response_id == responseID,
                let item = event.item, item.type == "function_call", let callID = item.call_id, !callID.isEmpty,
                delegation.callIDs.insert(callID).inserted {
-                let arguments = item.arguments.flatMap { try? JSONSerialization.jsonObject(with: Data($0.utf8)) }
-                let valid = item.name == GPTLiveScreenInstructions.toolName && item.status != "incomplete"
-                    && item.caller?.type != "program" && (arguments as? [String: Any])?.isEmpty == true
-                delegation.calls.append(Call(id: callID, isScreenRequest: valid))
+                let kind = reminderEnabled && item.name == ReminderSkillTools.addDefinition.spec.name
+                    && !seenReminderIDs.insert(callID).inserted ? .unavailable : callKind(item)
+                delegation.calls.append(Call(id: callID, kind: kind))
             }
         case "response.completed":
             if let responseID = event.response?.id {
-                if delegation.completedIDs.contains(responseID) { return .hold }
+                if delegation.completedIDs.contains(responseID) {
+                    active[id] = delegation
+                    return .hold
+                }
                 if let current = delegation.responseID, responseID != current { return .hold }
             }
             if !delegation.calls.isEmpty, let responseID = delegation.responseID, !delegation.awaitingResult,
                event.response?.id == responseID {
                 delegation.completedIDs.insert(responseID)
                 delegation.awaitingResult = true
-                let call = delegation.calls.first
-                let eligible = !delegation.searchedWeb && delegation.calls.count == 1 && call?.isScreenRequest == true
+                var utterance: String?
+                if !delegation.searchedWeb, delegation.calls.count == 1, let call = delegation.calls.first,
+                   let current = delegation.utterance {
+                    switch call.kind {
+                    case .screen:
+                        utterance = current
+                    case .reminder where !delegation.attemptedScreen
+                        && (event.response?.status == nil || event.response?.status == "completed")
+                        && output.allSatisfy({ $0.type != "function_call" || $0.call_id == call.id }):
+                        utterance = current
+                    case .reminder, .unavailable:
+                        break
+                    }
+                }
                 let round = Round(delegationID: id, responseID: responseID, calls: delegation.calls,
-                                  currentUtterance: eligible ? delegation.utterance : nil, target: delegation.target)
+                                  currentUtterance: utterance, target: delegation.target)
                 active[id] = delegation
                 return .run(round)
             }
@@ -260,5 +326,20 @@ struct GPTLiveScreenProgress {
         }
         active[id] = delegation
         return .pass
+    }
+
+    private func callKind(_ item: GPTLiveServerEvent.ResponseEvent.Item) -> Call.Kind {
+        guard item.caller?.type != "program", let raw = item.arguments,
+              let arguments = try? JSONSerialization.jsonObject(with: Data(raw.utf8)) as? [String: Any] else {
+            return .unavailable
+        }
+        if screenEnabled, item.name == GPTLiveScreenInstructions.toolName,
+           item.status != "incomplete", arguments.isEmpty {
+            return .screen
+        }
+        if reminderEnabled, item.name == ReminderSkillTools.addDefinition.spec.name, item.status == "completed" {
+            return .reminder(arguments: raw)
+        }
+        return .unavailable
     }
 }

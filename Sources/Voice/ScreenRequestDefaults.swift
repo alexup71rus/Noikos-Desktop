@@ -10,7 +10,8 @@ struct ScreenRequestDefaults: Decodable {
             !$0.isEmpty && (try? NSRegularExpression(pattern: $0)) != nil
         }, "Invalid screen exclusions in ScreenViewing.json")
         let intervals = config.comments.intervalSteps
-        precondition(config.comments.unansweredLimit > 0 && config.comments.maximumAttempts > 0 && config.comments.errorRetrySeconds > 0 &&
+        precondition(config.comments.unansweredLimit > 0 && config.comments.skipLimit > 0 &&
+            config.comments.maximumAttempts > 0 && config.comments.errorRetrySeconds > 0 &&
             intervals.count >= 2 && intervals.allSatisfy { $0 > 0 } &&
             zip(intervals, intervals.dropFirst()).allSatisfy { $0 < $1 } &&
             intervals.contains(config.comments.minimumIntervalSeconds) &&
@@ -31,7 +32,7 @@ struct ScreenRequestDefaults: Decodable {
         let promptLimit, outputLimit: Int
         let minimumIntervalSeconds, maximumIntervalSeconds: Int
         let intervalSteps: [Int]
-        let unansweredLimit, maximumAttempts, errorRetrySeconds, idleSeconds, timeoutSeconds: Int
+        let unansweredLimit, skipLimit, maximumAttempts, errorRetrySeconds, idleSeconds, timeoutSeconds: Int
     }
 
     struct Context: Decodable {

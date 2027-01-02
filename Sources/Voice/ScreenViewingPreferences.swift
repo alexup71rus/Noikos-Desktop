@@ -46,6 +46,7 @@ struct ScreenViewingAvailability {
         if !viewing.enabled, let host { summary = "Выкл. · Снимки получит " + host }
         else if !viewing.enabled { summary = "Выкл." }
         else if let issue { summary = issue.title }
+        else if let pause = viewing.comments?.pause { summary = pause.title }
         else if viewing.comments != nil { summary = viewing.alongside == nil ? "С комментариями" : "Побыть рядом и комментировать" }
         else if viewing.alongside != nil { summary = "Побыть рядом" }
         else { summary = "Только по просьбе" }

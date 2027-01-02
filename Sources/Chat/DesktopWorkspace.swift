@@ -21,6 +21,7 @@ final class DesktopWorkspace: ObservableObject {
         let attachments: [Attachment]
         let skill: String?
         let group: ToolGroup?
+        var commentOnly = false
     }
 
     let roles: AssistantRoles
@@ -43,7 +44,10 @@ final class DesktopWorkspace: ObservableObject {
     @Published private(set) var tab: Tab
     let reminderConversation = ReminderConversation()
     @Published private(set) var switching = false {
-        didSet { reminderConversation.bind(switching ? nil : chat) }
+        didSet {
+            reminderConversation.bind(switching ? nil : chat)
+            if !switching { screenViewing?.resumeCommentsIfNeeded() }
+        }
     }
     @Published private(set) var reading = false
     @Published private(set) var generating = false
@@ -198,7 +202,8 @@ final class DesktopWorkspace: ObservableObject {
         let remainingCards = Set(chat.items.flatMap { $0.artifactIDs })
         artifactStateStore.removeCards(oldCards.subtracting(remainingCards), in: tab.id)
         if !chat.hasTranscript {
-            screenViewing?.endSharing()
+            if screenViewing?.comments?.chatID == tab.id { screenViewing?.endComments() }
+            screenViewing?.endAlongside()
             conversations.removeAll { $0.id == tab.id }
         } else if var row = conversations.first(where: { $0.id == tab.id }) {
             // Legacy titles had no flag. Only replace them if they still match the original text.
@@ -217,9 +222,9 @@ final class DesktopWorkspace: ObservableObject {
 
     func newChat() async {
         guard !navigationBlocked else { return }
+        screenViewing?.endSharing()
         if !chat.loadingHistory && !chat.hasTranscript && !chat.hasUnavailableHistory &&
             chat.draft.isEmpty && chat.attachments.isEmpty && chat.chatFolder == nil {
-            screenViewing?.endSharing()
             chat.clearDraftScreenContext()
             chat.updateFolder(nil)
             conversations.removeAll { $0.id == tab.id }
@@ -248,15 +253,17 @@ final class DesktopWorkspace: ObservableObject {
         let hasDraft = !old.chat.draft.isEmpty || !old.chat.attachments.isEmpty ||
             (!old.chat.hasTranscript && old.chat.chatFolder != nil)
         let hasToolSelection = old.chat.selectedSkill != nil || old.chat.selectedGroup != nil
-        if hasDraft || (old.chat.hasTranscript && hasToolSelection) {
+        // Before the first spoken remark there may be no saved chat to return to.
+        let commentOnly = !hasDraft && !old.chat.hasTranscript && screenViewing?.comments?.chatID == old.id
+        if hasDraft || commentOnly || (old.chat.hasTranscript && hasToolSelection) {
             drafts[old.id] = Draft(text: old.chat.draft, attachments: old.chat.attachments,
-                                   skill: old.chat.selectedSkill, group: old.chat.selectedGroup)
-            if hasDraft && !conversations.contains(where: { $0.id == old.id }) {
+                                   skill: old.chat.selectedSkill, group: old.chat.selectedGroup, commentOnly: commentOnly)
+            if (hasDraft || commentOnly) && !conversations.contains(where: { $0.id == old.id }) {
                 let text = old.chat.draft.split(whereSeparator: \.isWhitespace).joined(separator: " ")
                 let preview = text.isEmpty
                     ? old.chat.attachments.first?.name ?? old.chat.chatFolder?.name ?? ""
                     : String(text.prefix(60))
-                let title = preview.isEmpty ? "Черновик" : "Черновик · " + preview
+                let title = commentOnly ? "Комментарии к экрану" : (preview.isEmpty ? "Черновик" : "Черновик · " + preview)
                 conversations.insert(.init(id: old.id, title: title, modified: .now, roleID: roles.selection), at: 0)
             }
         } else if !old.chat.hasTranscript && !old.chat.hasUnavailableHistory {
@@ -264,6 +271,12 @@ final class DesktopWorkspace: ObservableObject {
             conversations.removeAll { $0.id == old.id }
         }
         await activate(id)
+    }
+
+    func discardEmptyCommentDraft(_ id: UUID) {
+        guard drafts[id]?.commentOnly == true else { return }
+        drafts[id] = nil
+        conversations.removeAll { $0.id == id }
     }
 
     private func activate(_ id: UUID) async {
@@ -278,6 +291,7 @@ final class DesktopWorkspace: ObservableObject {
                                   loadInBackground: conversations.contains { $0.id == id })
         session.bindFolder(to: id, defaults: defaults)
         if let draft = drafts.removeValue(forKey: id) {
+            if draft.commentOnly { conversations.removeAll { $0.id == id } }
             session.draft = draft.text
             session.attachments = draft.attachments
             if session.toolsEnabled {

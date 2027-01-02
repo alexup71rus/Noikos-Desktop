@@ -135,17 +135,35 @@ final class ScreenViewing: ObservableObject {
             chat.screenTransportAllowed && requested == target(for: chat)
     }
 
-    private func watchSharing(_ requested: Target, in workspace: DesktopWorkspace) {
+    private func watchSharing(in workspace: DesktopWorkspace) {
         guard sharingObservers.isEmpty else { return }
         workspace.$switching.filter { $0 }.sink { [weak self] _ in
-            self?.endSharing()
+            self?.comments?.suspendForHistory()
+            self?.endAlongside()
         }.store(in: &sharingObservers)
         workspace.models.selectionChanged.merge(with: workspace.models.localModelChanged)
             .merge(with: workspace.models.$providerRevision.dropFirst().map { _ in () })
             .sink { [weak self, weak workspace] in
-                guard let self, let workspace, self.target(for: workspace.chat) != requested else { return }
-                self.endSharing()
+                guard let self, let workspace else { return }
+                let current = self.target(for: workspace.chat)
+                if let alongside = self.alongside, alongside != current { self.endAlongside() }
+                if let comments = self.comments, comments.pause != .browsingHistory,
+                   comments.target != current { self.endComments() }
             }.store(in: &sharingObservers)
+    }
+
+    func resumeCommentsIfNeeded() {
+        guard let comments, comments.pause == .browsingHistory, let workspace else { return }
+        guard workspace.tab.id == comments.chatID else {
+            if !workspace.conversations.contains(where: { $0.id == comments.chatID }) { endComments() }
+            return
+        }
+        let chat = workspace.chat
+        if !chat.loadingHistory { comments.resumeAfterHistory(); return }
+        Task { [weak comments, weak chat] in
+            await chat?.waitForHistory()
+            comments?.resumeAfterHistory()
+        }
     }
 
     func startAlongside(for requested: Target) {
@@ -153,7 +171,7 @@ final class ScreenViewing: ObservableObject {
         stop()
         workspace.chat.forgetScreenFrame()
         alongside = requested
-        watchSharing(requested, in: workspace)
+        watchSharing(in: workspace)
     }
 
     func endAlongside() {
@@ -169,7 +187,7 @@ final class ScreenViewing: ObservableObject {
         let session = ScreenCommentary(viewing: self, workspace: workspace, dialogue: dialogue,
                                        target: requested, environment: environment)
         comments = session
-        watchSharing(requested, in: workspace)
+        watchSharing(in: workspace)
         session.start()
     }
 
@@ -177,6 +195,7 @@ final class ScreenViewing: ObservableObject {
         guard let session = comments else { return }
         comments = nil
         session.stop()
+        workspace?.discardEmptyCommentDraft(session.chatID)
         if alongside == nil { sharingObservers.removeAll() }
     }
 

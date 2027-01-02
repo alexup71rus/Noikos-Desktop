@@ -7,7 +7,9 @@ final class ScreenCommentary: ObservableObject {
     private weak var viewing: ScreenViewing?
     private weak var workspace: DesktopWorkspace?
     private weak var dialogue: VoiceDialogue?
-    let target: ScreenViewing.Target
+    let chatID: UUID
+    private(set) var target: ScreenViewing.Target
+    private var pauseBeforeBrowsing: Pause?
     private let environment: ScreenViewing.Environment
     private let config = ScreenRequestDefaults.current.comments
     private var observers = Set<AnyCancellable>()
@@ -15,18 +17,23 @@ final class ScreenCommentary: ObservableObject {
     private var work: Task<Void, Never>?
     private var previous: ScreenFrameSignature?
     enum Pause: Equatable {
+        case browsingHistory
         case waitingForReply
+        case skipLimit
         case failed(String)
 
         var title: String {
             switch self {
+            case .browsingHistory: "Пауза до возврата в исходный чат"
             case .waitingForReply: "Пауза до вашего сообщения"
+            case .skipLimit: "Лимит пропусков · пауза до вашего сообщения"
             case .failed(let reason): reason
             }
         }
     }
 
     private var unanswered = 0
+    private var skipped = 0
     @Published private(set) var pause: Pause?
     var failure: String? {
         if case .failed(let message) = pause { return message }
@@ -44,11 +51,38 @@ final class ScreenCommentary: ObservableObject {
         self.viewing = viewing
         self.workspace = workspace
         self.dialogue = dialogue
+        self.chatID = workspace.tab.id
         self.target = target
         self.environment = environment
     }
 
-    func start() {
+    func suspendForHistory() {
+        guard pause != .browsingHistory else { return }
+        pauseBeforeBrowsing = pause
+        pauseChecks(.browsingHistory)
+        observers.removeAll()
+        interrupt()
+    }
+
+    func resumeAfterHistory() {
+        guard pause == .browsingHistory, let workspace, let viewing, viewing.comments === self,
+              workspace.tab.id == chatID, !workspace.switching, !workspace.chat.loadingHistory else { return }
+        let current = viewing.target(for: workspace.chat)
+        // Restoring a chat constructs a new ChatSession. Rebind only to its
+        // original model and capture scope, never to the chat just browsed.
+        guard current.selection == target.selection, current.provider == target.provider,
+              current.projector == target.projector, current.scope == target.scope,
+              workspace.chat.historyAvailable, viewing.permitsSharing(with: current) else {
+            viewing.endComments()
+            return
+        }
+        target = current
+        pause = pauseBeforeBrowsing
+        pauseBeforeBrowsing = nil
+        start(preload: false)
+    }
+
+    func start(preload: Bool = true) {
         guard let workspace, let dialogue else { return }
         let chat = workspace.chat
         // Both voice and keyboard submissions emit this event after validation.
@@ -56,7 +90,8 @@ final class ScreenCommentary: ObservableObject {
         chat.messageSent.sink { [weak self] _ in
             guard let self else { return }
             self.unanswered = 0
-            if self.pause == .waitingForReply {
+            self.skipped = 0
+            if self.pause == .waitingForReply || self.pause == .skipLimit {
                 self.pause = nil
                 self.reschedule()
             }
@@ -69,7 +104,7 @@ final class ScreenCommentary: ObservableObject {
             workspace.modelMemory.releasing.sink { [weak self] in self?.viewing?.endComments() }
                 .store(in: &observers)
             // Opting in is a foreground request. Warm once, never reload on a timer.
-            if !workspace.blocked, !dialogue.active, let engine = workspace.engine as? any ModelWeightManaging,
+            if preload, !workspace.blocked, !dialogue.active, let engine = workspace.engine as? any ModelWeightManaging,
                let weights = chat.conversationWeightTarget, !resident(weights, workspace) {
                 work = Task(priority: .utility) { [weak self] in
                     defer { self?.work = nil }
@@ -242,7 +277,11 @@ final class ScreenCommentary: ObservableObject {
         warning = nil
         guard let result else {
             previous = signature
-            checked("Без комментария")
+            // The model answered, even when it chose silence or repeated itself.
+            // Idle, unchanged and failed checks never reach this point.
+            skipped += 1
+            checked("Без комментария · \(skipped)/\(config.skipLimit)")
+            if skipped >= config.skipLimit { pauseChecks(.skipLimit) }
             return
         }
         let valid = frame.accessValid
@@ -258,8 +297,8 @@ final class ScreenCommentary: ObservableObject {
             spoken = prefix.isEmpty ? page : prefix + " " + page
             if prefix.isEmpty {
                 self.previous = signature
-                self.checked("Комментарий озвучен")
                 self.unanswered += 1
+                self.checked("Комментарий озвучен · \(self.unanswered)/\(self.config.unansweredLimit)")
                 if self.unanswered >= self.config.unansweredLimit { self.pauseChecks(.waitingForReply) }
             }
             chat.rememberSpokenComment(spoken, replacing: prefix.isEmpty ? nil : prefix)

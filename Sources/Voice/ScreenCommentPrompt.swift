@@ -39,8 +39,9 @@ struct ScreenCommentPrompt {
         var input = [String]()
         if !recent.isEmpty, room > 90 {
             let lines = recent.suffix(config.comments.unansweredLimit).joined(separator: "\n")
-            let spoken = "Твои реплики вслух:\n" + ScreenDialogueHistory.fit(LocalPrompt.escape(lines),
-                                                                           bytes: min(1_800, room - 48))
+            let label = "Уже сказано вслух:\n"
+            let spoken = label + ScreenDialogueHistory.fit(LocalPrompt.escape(lines),
+                                                           bytes: min(1_800, room - label.utf8.count - 2))
             input.append(spoken)
             room -= spoken.utf8.count + 2
         }
@@ -64,7 +65,9 @@ struct ScreenCommentPrompt {
             value.lowercased().split { !$0.isLetter && !$0.isNumber }.map(String.init)
         }
         let tokens = words(text)
-        guard (1...20).contains(tokens.count), tokens != ["skip"],
+        let silence = ["skip", "пропуск", "нечего добавить", "нечего комментировать", "без комментариев",
+                       "no comment", "nothing to add"]
+        guard (1...20).contains(tokens.count), !silence.contains(tokens.joined(separator: " ")),
               !recent.contains(where: { words($0) == tokens }) else { return nil }
         return text
     }

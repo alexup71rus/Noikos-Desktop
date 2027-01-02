@@ -274,7 +274,7 @@ final class ApplicationController: NSObject, NSApplicationDelegate, ObservableOb
                 let sharing = alongside != nil || (comments && pause == nil)
                 let label = [state.1, alongside != nil ? "Побыть рядом" : nil,
                              comments ? "Комментарии к экрану" : nil,
-                             pause == .waitingForReply ? pause?.title : nil].compactMap { $0 }.joined(separator: " · ")
+                             pause?.title == state.1 ? nil : pause?.title].compactMap { $0 }.joined(separator: " · ")
                 self.menuIcon.display(on: button, state: state.0, label: label, alongside: sharing)
                 button.toolTip = state.0 == .idle && !sharing && !comments ? nil : label
                 self.resizePanel()

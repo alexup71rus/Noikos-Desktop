@@ -258,6 +258,7 @@ final class ReminderSkillTools {
         }
         let receipt = ReminderReceipt(item, target: target, id: id)
         var data = result(item, id: id, target: target)
+        data["next_step"] = "Кратко подтверди место сохранения и срок: \(receipt.destination), \(receipt.when)."
         if target == .noikos && store.notificationsDenied { data["notifications"] = "Отключены в системе" }
         return SkillToolOutput(text: try toolJSON(data), detail: receipt.when, reminder: receipt)
     }

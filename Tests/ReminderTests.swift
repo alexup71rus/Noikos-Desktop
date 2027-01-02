@@ -278,3 +278,137 @@ extension ReminderTests {
         XCTAssertTrue(other.items.isEmpty)
     }
 }
+
+extension ReminderTests {
+    @MainActor func testOldChatRestoresOnlyBundledRemindersAndCreatesByVoice() async throws {
+        let bundle = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+            .appending(path: "Vendor/Noikos/Skills/Bundled")
+        let fixture = try ChatFixture(bundle: bundle)
+        defer { fixture.close() }
+        try await fixture.withModel()
+        let engine = ScriptedEngine([
+            { _, _ in Reply(text: "Старый ответ.") },
+            { messages, tools in
+                XCTAssertTrue(messages.contains { $0.text.contains("Старый ответ.") })
+                XCTAssertEqual(tools.map(\.name).filter { $0.hasPrefix("reminder_") }, ["reminder_add"])
+                return Reply(text: "", calls: [.init(name: "reminder_add", arguments: [
+                    "title": "Позвонить", "after_minutes": 5, "comment": "Самое время набрать номер."
+                ])])
+            },
+            { messages, _ in
+                XCTAssertTrue(messages.contains { $0.role == "tool" && $0.text.contains("noikos") })
+                return Reply(text: "В Noikos, через пять минут.")
+            },
+            { _, tools in
+                XCTAssertEqual(tools.filter { $0.name == "reminder_add" }.count, 1)
+                return Reply(text: "После перезапуска.")
+            }
+        ])
+        let first = fixture.session(engine)
+        first.draft = "Старый вопрос"
+        first.send()
+        try await fixture.wait { !first.busy }
+        await first.saveForBackground()
+        let store = ChatStore(directory: fixture.root.appending(path: "chat"))
+        var history = try XCTUnwrap(store.load())
+        let old = try XCTUnwrap(history.configuration)
+        let reminder = try XCTUnwrap(old.skills["reminders"])
+        history.configuration?.skills["reminders"] = .init(instructions: "Apple only", textOnlyInstructions: nil,
+            definition: "4d5bf942520254d9bb76f295eb5163a34cf372489f792b69442a1b84ef443092", templateDigest: nil)
+        history.configuration?.skills["weather"] = nil
+        let saved = history
+        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+            store.save(saved, changedFrom: saved.items.count) { continuation.resume(with: $0) }
+        }
+        let chat = fixture.session(engine)
+        let id = UUID()
+        chat.bindFolder(to: id, defaults: fixture.defaults)
+        defer { chat.stop() }
+        XCTAssertEqual(chat.configuration?.skills["reminders"]?.definition, reminder.definition)
+        XCTAssertEqual(chat.configuration?.skills["reminders"]?.instructions, reminder.instructions)
+        XCTAssertNil(chat.configuration?.skills["weather"])
+        XCTAssertEqual(chat.configuration?.role, old.role)
+        XCTAssertEqual(chat.configuration?.voiceSources, old.voiceSources)
+        chat.send(spokenText: "Напомни позвонить через пять минут", voiceSources: VoiceSources())
+        try await fixture.wait { !chat.busy || chat.approval != nil }
+        XCTAssertNil(chat.approval)
+        let item = try XCTUnwrap(fixture.hub.reminders.items.first)
+        XCTAssertEqual(chat.items.last?.reminderReceipts?.first?.id, item.id.uuidString)
+        XCTAssertEqual(chat.items.last?.reminderReceipts?.first?.target, .noikos)
+        XCTAssertEqual(chat.items.last?.text, "В Noikos, через пять минут.")
+        await chat.saveForBackground()
+        let reopened = fixture.session(engine)
+        reopened.draft = "Проверка"
+        reopened.send()
+        try await fixture.wait { !reopened.busy }
+        XCTAssertEqual(reopened.items.count, 6)
+        XCTAssertEqual(fixture.hub.reminders.items.count, 1)
+        fixture.hub.reminders.collectDue(at: try XCTUnwrap(item.due))
+        XCTAssertEqual(fixture.hub.reminders.pending(in: id)?.record.id, item.id)
+        XCTAssertNil(fixture.skills.upgradedReminders(nil))
+        XCTAssertNil(fixture.skills.upgradedReminders(reminder))
+    }
+
+    @MainActor func testSpokenReminderAfterOpeningTheSkillDoesNotNeedATap() async throws {
+        let bundle = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+            .appending(path: "Vendor/Noikos/Skills/Bundled")
+        let fixture = try ChatFixture(bundle: bundle)
+        defer { fixture.close() }
+        try await fixture.withModel()
+        var sources = VoiceSources()
+        sources.skills = true
+        sources.save(to: fixture.defaults)
+        let engine = ScriptedEngine([
+            { _, tools in
+                XCTAssertTrue(tools.contains { $0.name == SkillLibrary.activationName })
+                return Reply(text: "", calls: [.init(name: SkillLibrary.activationName, arguments: ["name": "reminders"])])
+            },
+            { _, tools in
+                XCTAssertTrue(tools.contains { $0.name == "reminder_list" })
+                XCTAssertFalse(tools.contains { $0.name == "reminder_edit" })
+                return Reply(text: "", calls: [.init(name: "reminder_add", arguments: ["title": "Сделать чай", "after_minutes": 5])])
+            },
+            { _, _ in Reply(text: "Записано.") }
+        ])
+        let chat = fixture.session(engine)
+        defer { chat.stop() }
+        chat.send(spokenText: "Напомни сделать чай через пять минут", voiceSources: sources)
+        try await fixture.wait { !chat.busy || chat.approval != nil }
+        XCTAssertNil(chat.approval)
+        XCTAssertEqual(chat.items.last?.activities.map(\.failed), [false, false])
+        XCTAssertEqual(fixture.hub.reminders.items.map(\.title), ["Сделать чай"])
+        sources.reminders = false
+        XCTAssertTrue(sources.excludes(try XCTUnwrap(fixture.skills.enabledSkills.first { $0.id == "reminders" })))
+    }
+
+    @MainActor func testLiveReminderUsesStoreAndRechecksAccessAndSchema() async throws {
+        let bundle = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+            .appending(path: "Vendor/Noikos/Skills/Bundled")
+        let fixture = try ChatFixture(bundle: bundle)
+        defer { fixture.close() }
+        let chat = fixture.session(ScriptedEngine([]))
+        let invoke = try XCTUnwrap(chat.liveReminderHandler())
+        let malformed = await invoke("bad", #"{"title":"Test","target":"elsewhere"}"#)
+        XCTAssertTrue(malformed.contains("error"))
+        XCTAssertTrue(fixture.hub.reminders.items.isEmpty)
+        fixture.hub.reminders.defaultDestination = .apple
+        let valid = #"{"title":"Перерыв","target":"noikos","after_minutes":10}"#
+        let result = await invoke("ok", valid)
+        XCTAssertTrue(result.contains("noikos"))
+        XCTAssertEqual(fixture.hub.reminders.items.map(\.title), ["Перерыв"])
+        var options = VoiceSources()
+        options.reminders = false
+        options.save(to: fixture.defaults)
+        XCTAssertNil(chat.liveReminderHandler())
+        let unavailable = await invoke("off", valid)
+        XCTAssertTrue(unavailable.contains("error"))
+        XCTAssertEqual(fixture.hub.reminders.items.count, 1)
+        options.reminders = true
+        options.save(to: fixture.defaults)
+        fixture.skills.setEnabled(false, for: "reminders")
+        XCTAssertNil(chat.liveReminderHandler())
+        fixture.skills.setEnabled(true, for: "reminders")
+        chat.toolsEnabled = false
+        XCTAssertNil(chat.liveReminderHandler())
+    }
+}

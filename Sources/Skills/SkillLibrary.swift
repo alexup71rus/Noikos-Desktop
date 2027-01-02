@@ -86,13 +86,26 @@ final class SkillLibrary: ObservableObject {
 
     func chatSkills() -> [String: ChatSkill] {
         Dictionary(uniqueKeysWithValues: enabledSkills.compactMap { info in
-            guard let definition = definitionFingerprints[info.id],
-                  let skill = try? activate(ToolCall(name: Self.activationName, arguments: ["name": info.id])) else { return nil }
-            let textOnly = info.isAuthored ? try? activateTextOnly(info.id).instructions : nil
-            return (info.id, ChatSkill(instructions: skill.instructions,
-                                       textOnlyInstructions: textOnly, definition: definition,
-                                       templateDigest: skill.template.map(Self.templateDigest)))
+            chatSkill(info).map { (info.id, $0) }
         })
+    }
+
+    private func chatSkill(_ info: SkillInfo) -> ChatSkill? {
+        guard let definition = definitionFingerprints[info.id],
+              let skill = try? activate(ToolCall(name: Self.activationName, arguments: ["name": info.id])) else { return nil }
+        let textOnly = info.isAuthored ? try? activateTextOnly(info.id).instructions : nil
+        return ChatSkill(instructions: skill.instructions, textOnlyInstructions: textOnly,
+                         definition: definition, templateDigest: skill.template.map(Self.templateDigest))
+    }
+
+    // Only upgrade the original Apple-only bundle. Absence means the skill
+    // was disabled when this chat was created. Never rebind a user folder.
+    func upgradedReminders(_ saved: ChatSkill?) -> ChatSkill? {
+        guard let saved, isBundled("reminders"), let info = entries["reminders"]?.info,
+              saved.definition == "4d5bf942520254d9bb76f295eb5163a34cf372489f792b69442a1b84ef443092" ||
+              saved.definition == "4e66faebe245a13b0ad8ff1a37e942bf33acd019b80c35f0e6dd794d392162af",
+              info.tools.contains(where: { $0.native && $0.direct && $0.name == "reminder_add" }) else { return nil }
+        return chatSkill(info)
     }
 
     private static func templateDigest(_ html: String) -> Data {

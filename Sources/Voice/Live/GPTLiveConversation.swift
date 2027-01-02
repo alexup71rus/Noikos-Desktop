@@ -11,6 +11,7 @@ enum LiveConversationEvent {
 @MainActor
 protocol LiveConversation: AnyObject {
     var microphoneUID: String { get set }
+    var addReminder: (@MainActor @Sendable (String, String) async -> String)? { get set }
     func start(key: String, voice: String, language: String, role: String, onEvent: @escaping (LiveConversationEvent) -> Void) async throws
     func startPushToTalk(key: String, voice: String, language: String, role: String, onEvent: @escaping (LiveConversationEvent) -> Void) async throws
     func finishInput()
@@ -18,10 +19,18 @@ protocol LiveConversation: AnyObject {
     func stop()
 }
 
-/// Live handles the conversation. Web search and requested screen inspection run as delegated work.
+extension LiveConversation {
+    var addReminder: (@MainActor @Sendable (String, String) async -> String)? {
+        get { nil }
+        set {}
+    }
+}
+
+/// Live handles the conversation and sends tool requests through its delegation.
 @MainActor
 final class GPTLiveConversation: LiveConversation {
     var microphoneUID = ""
+    var addReminder: (@MainActor @Sendable (String, String) async -> String)?
     private let makeSocket: @MainActor () -> any GPTLiveSocketSession
     private let makeAudio: @MainActor () -> any GPTLiveAudioSession
     private var socket: (any GPTLiveSocketSession)?
@@ -52,6 +61,7 @@ final class GPTLiveConversation: LiveConversation {
         stop()
         try Task.checkCancellation()
         let socket = makeSocket()
+        socket.addReminder = addReminder
         let audio = makeAudio()
         audio.microphoneUID = microphoneUID
         self.socket = socket

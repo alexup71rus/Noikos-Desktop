@@ -247,7 +247,14 @@ extension ChatSession {
         }
         let reply = try await ephemeralReply(messages: messages, limit: ScreenRequestDefaults.current.comments.outputLimit,
                                              screenHistory: request.history, imageProfile: .comment, localTemperature: 0.65)
-        return ScreenCommentPrompt.spokenText(reply, recent: recentScreenRemarks + lastExchange)
+        let recent = recentScreenRemarks
+        guard let line = ScreenCommentPrompt.spokenText(reply, recent: recent + lastExchange) else { return nil }
+        guard !recent.isEmpty else { return line }
+        let repeated = await Task.detached(priority: .utility) {
+            ScreenCommentComparison.repeats(line, recent: recent)
+        }.value
+        try Task.checkCancellation()
+        return repeated ? nil : line
     }
 
     func ephemeralReply(messages: [Turn], limit: Int,

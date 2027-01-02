@@ -91,20 +91,21 @@ final class ChatSession: ObservableObject {
     // The short, isolated screen check only needs a few lines to avoid repetition.
     // Read them from history so edits and deletions take effect on the next check.
     var recentScreenRemarks: [String] {
+        let count = ScreenRequestDefaults.current.comments.unansweredLimit
         var result = [String]()
         func collect(_ remarks: [ScreenRemark]) {
             for remark in remarks.reversed() where remark.included {
                 result.append(String(remark.text.prefix(180)))
-                if result.count == 3 { break }
+                if result.count == count { break }
             }
         }
         if let spokenComments, spokenComments.selection == conversationSelectionID {
             collect(spokenComments.remarks)
         }
-        if result.count < 3, currentScope == Self.historyScope(for: conversationRemote) {
+        if result.count < count, currentScope == Self.historyScope(for: conversationRemote) {
             for index in stride(from: items.count - 2, through: max(contextStart, memory.start), by: -2) {
                 if let remarks = items[index].screenRemarks { collect(remarks) }
-                if result.count == 3 { break }
+                if result.count == count { break }
             }
         }
         return result.reversed()
@@ -305,11 +306,17 @@ final class ChatSession: ObservableObject {
             configuration = restored.configuration ?? migrateConfiguration(from: restored)
             spokenComments = restored.pendingComments
             error = restored.recoveryNotice
+            var migrated = restored.configuration == nil && configuration != nil
             if configuration != nil, configuration?.voiceSources.screen == nil {
                 configuration?.voiceSources.screen = ScreenViewing.savedEnabled(in: defaults)
-                return true
+                migrated = true
             }
-            return restored.configuration == nil && configuration != nil
+            if configuration?.toolsEnabled == true,
+               let reminders = skills.upgradedReminders(configuration?.skills["reminders"]) {
+                configuration?.skills["reminders"] = reminders
+                migrated = true
+            }
+            return migrated
         case .success(nil): return false
         case .failure:
             hasUnavailableHistory = true

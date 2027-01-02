@@ -1572,6 +1572,105 @@ extension ScreenViewingTests {
         XCTAssertEqual(f.capture.count, 1)
     }
 
+    func testBrowsingHistorySuspendsCommentsAndKeepsFiveReplyLimitWhenReturning() async throws {
+        var steps: [ScriptedEngine.Step] = [
+            { _, _ in Reply(text: "Старый ответ.") },
+            { _, _ in Reply(text: "Текущий ответ.") }
+        ]
+        for n in 1...5 {
+            steps.append { messages, _ in
+                XCTAssertFalse(messages.contains { $0.text.contains("Старый ответ.") })
+                return Reply(text: "Мнение \(n).")
+            }
+        }
+        steps.append { _, _ in Reply(text: "Продолжаем.") }
+        let f = try await ScreenFixture(steps)
+        defer { f.close() }
+        let app = f.controller()
+        f.enable()
+        let w = f.workspace
+        let archive = w.tab.id
+        w.chat.draft = "Старое обсуждение"
+        w.submit()
+        try await f.data.wait { !w.blocked }
+        await w.newChat()
+        let active = w.tab.id
+        w.chat.draft = "Текущий вопрос"
+        w.submit()
+        try await f.data.wait { !w.blocked }
+        try select("Побыть рядом", in: app.statusMenu())
+        try select("Комментарии к экрану", in: app.statusMenu())
+        let comments = try XCTUnwrap(f.viewing.comments)
+        for i in 1...5 {
+            try f.capture.changeFrame(i.isMultiple(of: 2) ? 0.1 : 0.8)
+            let check = try XCTUnwrap(comments.check())
+            await check.value
+            try await f.data.wait { !f.voice.speakingScreenComment }
+            if i == 2 || i == 5 {
+                await w.select(archive)
+                XCTAssertEqual(w.tab.id, archive)
+                XCTAssertEqual(comments.pause, .browsingHistory)
+                XCTAssertNil(f.viewing.alongside)
+                XCTAssertNil(comments.check())
+                XCTAssertEqual(f.capture.count, i)
+                XCTAssertEqual(app.statusMenu().item(withTitle: "Комментарии к экрану")?.state, .on)
+                XCTAssertTrue(w.chat.pendingCommentLines.isEmpty)
+                await w.select(active)
+                try await f.data.wait { comments.pause != .browsingHistory }
+                XCTAssertTrue(f.viewing.comments === comments)
+                XCTAssertEqual(w.chat.pendingCommentLines.count, i)
+                XCTAssertEqual(comments.pause, i == 5 ? .waitingForReply : nil)
+            }
+        }
+        XCTAssertNil(comments.check())
+        w.chat.draft = "Да, давай."
+        w.submit()
+        try await f.data.wait { !w.blocked }
+        XCTAssertNil(comments.pause)
+        await w.select(archive)
+        XCTAssertEqual(comments.pause, .browsingHistory)
+        await w.remove(active)
+        XCTAssertNil(f.viewing.comments)
+        XCTAssertEqual(f.capture.count, 5)
+    }
+
+    func testBrowsingBeforeFirstSpokenCommentKeepsOnlyATemporaryDraftAndSkipCount() async throws {
+        let f = try await ScreenFixture([{ _, _ in Reply(text: "Старый ответ.") }] +
+            Array(repeating: { _, _ in Reply(text: "[SKIP]") } as ScriptedEngine.Step, count: 5))
+        defer { f.close() }
+        let app = f.controller()
+        f.enable()
+        let w = f.workspace
+        let archive = w.tab.id
+        w.chat.draft = "Старый вопрос"
+        w.submit()
+        try await f.data.wait { !w.blocked }
+        await w.newChat()
+        let original = w.tab.id
+        try select("Комментарии к экрану", in: app.statusMenu())
+        let session = try XCTUnwrap(f.viewing.comments)
+        for i in 1...4 {
+            try f.capture.changeFrame(CGFloat(i) / 10)
+            await session.check()?.value
+        }
+        XCTAssertTrue(w.chat.messages.isEmpty)
+        await w.select(archive)
+        XCTAssertTrue(f.viewing.comments === session)
+        XCTAssertEqual(session.pause, .browsingHistory)
+        XCTAssertTrue(w.conversations.contains { $0.id == original })
+        XCTAssertNotNil(app.statusMenu().item(withTitle: "Вернуться в исходный чат"))
+        await w.select(original)
+        try await f.data.wait { session.pause != .browsingHistory }
+        XCTAssertNil(session.pause)
+        try f.capture.changeFrame(0.7)
+        await session.check()?.value
+        XCTAssertEqual(session.pause, .skipLimit)
+        await w.select(archive)
+        try select("Комментарии к экрану", in: app.statusMenu())
+        XCTAssertNil(f.viewing.comments)
+        XCTAssertEqual(w.conversations.map(\.id), [archive])
+    }
+
     func testFiveUnansweredCommentsPauseWithoutDisablingAndResumeOnTextOrVoice() async throws {
         for voice in [false, true] {
             var steps: [ScriptedEngine.Step] = [{ _, _ in Reply(text: "[SKIP]") }]
@@ -1630,6 +1729,74 @@ extension ScreenViewingTests {
             XCTAssertEqual(f.speaker.replies.last, "А это уже интересно.")
             XCTAssertNil(session.pause)
         }
+    }
+
+    func testFiveSkipsPauseSeparatelyFromSpeechAndResumeOnUserMessage() async throws {
+        for voice in [false, true] {
+            let first = "Дирижёр снова опередил весь оркестр."
+            let second = "Зато у скрипача отличный свитер."
+            let replies = ["[SKIP]", first, "Опять весь оркестр опередил дирижёр!", "[SKIP]",
+                           second, "[SKIP]", "[SKIP]", "Да, продолжим.", "[SKIP]", "А теперь соло на трубе."]
+            let steps: [ScriptedEngine.Step] = replies.map { line in
+                { _, _ in Reply(text: line) }
+            }
+            let f = try await ScreenFixture(steps)
+            defer { f.close() }
+            let app = f.controller()
+            f.enable()
+            try select("Комментарии к экрану", in: app.statusMenu())
+            let session = try XCTUnwrap(f.viewing.comments)
+            for i in 0..<7 {
+                try f.capture.changeFrame(i.isMultiple(of: 2) ? 0.1 : 0.8)
+                let check = try XCTUnwrap(session.check())
+                await check.value
+                try await f.data.wait { !f.voice.speakingScreenComment }
+                if i < 6 {
+                    XCTAssertNil(session.pause)
+                    // Checking the same frame has no model result to count.
+                    await session.check()?.value
+                    XCTAssertNil(session.pause)
+                }
+            }
+            XCTAssertEqual(session.pause, .skipLimit)
+            XCTAssertTrue(f.viewing.comments === session)
+            XCTAssertEqual(f.speaker.replies, [first, second])
+            XCTAssertEqual(f.workspace.chat.messages.map(\.text), [first, second])
+            XCTAssertEqual(f.capture.count, 13)
+            XCTAssertTrue(f.capture.retries.isEmpty)
+            let item = try XCTUnwrap(app.statusMenu().item(withTitle: "Комментарии к экрану"))
+            XCTAssertEqual(item.state, .on)
+            XCTAssertEqual(item.subtitle, ScreenCommentary.Pause.skipLimit.title)
+            f.viewing.commentInterval = 5...5
+            session.retry()
+            XCTAssertNil(session.check())
+            XCTAssertEqual(f.capture.count, 13)
+            if voice { try await f.ask("Дальше.") }
+            else {
+                f.workspace.chat.draft = "Дальше."
+                f.workspace.submit()
+                try await f.data.wait { !f.workspace.chat.busy }
+            }
+            XCTAssertNil(session.pause)
+            try f.capture.changeFrame(0.5)
+            await session.check()?.value
+            XCTAssertNil(session.pause)
+            try f.capture.changeFrame(0.7)
+            await session.check()?.value
+            try await f.data.wait { !f.voice.speakingScreenComment }
+            XCTAssertEqual(f.speaker.replies.last, "А теперь соло на трубе.")
+        }
+    }
+
+    func testCommentComparisonAllowsNewInformationAboutTheSameTopic() {
+        let recent = ["Первый поезд проехал мимо станции.", "В отчёте пропустили три важных раздела."]
+        XCTAssertTrue(ScreenCommentComparison.repeats("Первый поезд опять проехал мимо станции!", recent: recent))
+        XCTAssertTrue(ScreenCommentComparison.repeats("Три важных раздела пропустили в отчёте.", recent: recent))
+        XCTAssertFalse(ScreenCommentComparison.repeats("На станции заснул единственный пассажир.", recent: recent))
+        XCTAssertFalse(ScreenCommentComparison.repeats("Первый поезд не проехал мимо станции.", recent: recent))
+        XCTAssertFalse(ScreenCommentComparison.repeats("Первый поезд задержали на 40 минут.",
+                                                        recent: ["Первый поезд задержали на 15 минут."]))
+        XCTAssertFalse(ScreenCommentComparison.repeats("Это ещё почему?", recent: []))
     }
 
     func testReplyBeforeFifthCommentStartsANewCount() async throws {
@@ -2102,7 +2269,7 @@ extension ScreenViewingTests {
             XCTAssertFalse(content.contains(unwanted))
         }
         XCTAssertTrue(prompt.turns.first?.text.contains("Своя мысль") == true)
-        for muted in ["[skip]", "SKIP", "", "<think>test</think>", "{\"speak\":false}",
+        for muted in ["[skip]", "SKIP", "Нечего комментировать.", "Без комментариев!", "", "<think>test</think>", "{\"speak\":false}",
                       String(repeating: "текст ", count: 21)] {
             XCTAssertNil(ScreenCommentPrompt.spokenText(Reply(text: muted), recent: []))
         }

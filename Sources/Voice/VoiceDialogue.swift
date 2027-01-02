@@ -24,7 +24,7 @@ final class VoiceDialogue: ObservableObject {
         case off, ready, starting, listening, finishing, waiting, speaking
     }
     enum Activation: Equatable { case shortcut, pointer, live }
-    private enum Speech: Equatable { case preview, reply, progress, failure(resume: Bool), screenComment }
+    private enum Speech: Equatable { case preview, reply, progress, failure(resume: Bool), screenComment, reminder }
 
     struct FeedbackTiming {
         var lookup: Duration = .seconds(VoiceDefaults.shared.settings.timingSeconds.lookup)
@@ -74,6 +74,8 @@ final class VoiceDialogue: ObservableObject {
     private var heldFinal: String?
     private var operation: Task<Void, Never>?
     private var screenSpeech: Task<Void, Never>?
+    private var pendingReminder: (text: String, expires: ContinuousClock.Instant)?
+    private var quietSince: ContinuousClock.Instant?
     private var captionTimeout: Task<Void, Never>?
     private var outputActivity = PlaybackSpeechActivity()
     private var observations = Set<AnyCancellable>()
@@ -299,6 +301,7 @@ final class VoiceDialogue: ObservableObject {
 
     private func beginLive(in workspace: DesktopWorkspace) {
         live.microphoneUID = microphoneUID
+        live.addReminder = workspace.chat.liveReminderHandler()
         stage = .starting
         let id = cycle
         operation = Task { [weak self, live, liveLanguage, liveVoice, liveProviderID] in
@@ -456,7 +459,15 @@ final class VoiceDialogue: ObservableObject {
     private func receive(_ event: TinyASREvent) {
         guard [.starting, .listening, .finishing].contains(stage) else { return }
         switch event {
-        case .level(let value): level = min(1, max(value, 0))
+        case .level(let value):
+            level = min(1, max(value, 0))
+            guard pendingReminder != nil, automatic, stage == .listening else { return }
+            // Finalize (never discard) any buffered audio before switching to the speaker.
+            // If a phrase is underway, let the recognizer finish it as usual.
+            guard partial.isEmpty, value < 0.025 else { quietSince = nil; return }
+            if let quietSince {
+                if ContinuousClock.now - quietSince >= .milliseconds(650) { finishPhrase() }
+            } else { quietSince = .now }
         case .partial(let text):
             partial = text
             showCaption(text)
@@ -549,9 +560,11 @@ final class VoiceDialogue: ObservableObject {
             else { nextPhrase() }
             return
         }
-        guard let session, let last = session.items.last, last.id == turn, !last.user, session.skillDraft == nil,
+        // A due reminder can append a separate pair while the busy update is queued.
+        guard let session, let turn, let last = session.items.last(where: { $0.id == turn }),
+              !last.user, session.skillDraft == nil,
               last.interruption == nil || last.interruption == .outputLimit else { end(); return }
-        turn = nil
+        self.turn = nil
         clearFeedback()
         let truncated = last.interruption == .outputLimit
         var reply = last.text
@@ -569,6 +582,12 @@ final class VoiceDialogue: ObservableObject {
     }
 
     private func nextPhrase() {
+        if let text = takeReminder() {
+            resetCycle()
+            stage = .speaking
+            speak(text, kind: .reminder)
+            return
+        }
         guard automatic else { completeReply(); return }
         fadeCaption(after: 1.5)
         stage = .ready
@@ -676,11 +695,22 @@ final class VoiceDialogue: ObservableObject {
         return true
     }
 
-    // Local playback is independent of the microphone and the Live provider.
-    // Share the interruptible audio path so a conversation always has priority.
     func speakReminder(_ text: String) {
-        guard !active, !previewing, !speakingScreenComment, !text.isEmpty else { return }
+        guard !text.isEmpty else { return }
+        if active {
+            // Voice input and replies have priority. Never feed an announcement
+            // to a microphone or forward a private reminder to the GPT Live socket.
+            pendingReminder = (text, .now.advanced(by: .seconds(90)))
+            return
+        }
+        guard !previewing, !speakingScreenComment else { return }
         speak(text, kind: .screenComment)
+    }
+
+    private func takeReminder() -> String? {
+        defer { pendingReminder = nil; quietSince = nil }
+        guard let pendingReminder, pendingReminder.expires > .now else { return nil }
+        return pendingReminder.text
     }
 
     func stopScreenComment() {
@@ -717,7 +747,7 @@ final class VoiceDialogue: ObservableObject {
                 return
             }
             var timeout: Task<Void, Never>?
-            if kind == .progress || kind == .screenComment {
+            if kind == .progress || kind == .screenComment || kind == .reminder {
                 // A missing audio callback must release the dialogue and the next screen check.
                 let limit = kind == .progress ? timing.speechLimit : timing.screenSpeechLimit
                 timeout = Task { [weak self] in
@@ -760,7 +790,7 @@ final class VoiceDialogue: ObservableObject {
                 guard let self, self.speechID == id else { return }
                 switch kind {
                 case .preview: self.finishPreview(error: error.localizedDescription)
-                case .progress: self.speechFinished(kind)
+                case .progress, .reminder: self.speechFinished(kind)
                 case .reply, .failure: self.fail(error.localizedDescription)
                 case .screenComment:
                     self.finishScreenComment(keepCaption: false)
@@ -838,15 +868,18 @@ final class VoiceDialogue: ObservableObject {
         publishSpeechLevel(nil)
         level = 0
         partial = ""
+        quietSince = nil
     }
 
     private func completeReply() {
+        let reminder = takeReminder()
         let answered = caption.reply || stage == .speaking
         if caption.reply { fadeCaption(after: 2) }
         else { showCaption("") }
         cleanUp()
         if answered { replyCompleted.send() }
         screenViewing.stop()
+        if let reminder { speakReminder(reminder) }
     }
 
     func end() {
@@ -858,10 +891,12 @@ final class VoiceDialogue: ObservableObject {
 
     private func cleanUp() {
         observations.removeAll()
+        pendingReminder = nil
         if let turn, let session, session.busy, session.items.last?.id == turn { session.stop() }
         turn = nil
         resetCycle()
         live.stop()
+        live.addReminder = nil
         previewing = false
         stage = .off
         session = nil

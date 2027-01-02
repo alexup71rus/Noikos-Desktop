@@ -304,6 +304,7 @@ final class GPTLiveHeldConversationTests: XCTestCase {
         let audio = TestAudio()
         let live = GPTLiveConversation(makeSocket: { socket }, makeAudio: { audio })
         live.microphoneUID = "builtin-test"
+        live.addReminder = { id, arguments in "\(id) \(arguments)" }
         let connecting = expectation(description: "socket connection suspended")
         let closed = expectation(description: "reply playback ends")
         socket.onConnect = { connecting.fulfill() }
@@ -314,6 +315,9 @@ final class GPTLiveHeldConversationTests: XCTestCase {
         }
         await fulfillment(of: [connecting], timeout: 1)
         XCTAssertEqual(audio.microphoneUID, "builtin-test")
+        let addReminder = try XCTUnwrap(socket.reminderWhenPrepared)
+        let result = await addReminder("fixture-call", #"{"title":"Test"}"#)
+        XCTAssertEqual(result, #"fixture-call {"title":"Test"}"#)
         let spoken = Data(repeating: 39, count: 9_600)
         let tail = Data([13, 26])
         audio.onInput?(.init(data: spoken, level: 0.8))
@@ -403,6 +407,8 @@ final class GPTLiveHeldConversationTests: XCTestCase {
 
 @MainActor
 private final class TestSocket: GPTLiveSocketSession {
+    var addReminder: (@MainActor @Sendable (String, String) async -> String)?
+    private(set) var reminderWhenPrepared: (@MainActor @Sendable (String, String) async -> String)?
     var hasPendingInput = false
     var onConnect: (() -> Void)?
     var onAppend: ((Data) -> Void)?
@@ -412,6 +418,7 @@ private final class TestSocket: GPTLiveSocketSession {
 
     func prepare(key: String, voice: String, language: String, role: String,
                  onEvent: @escaping (GPTLiveEvent) -> Void) throws {
+        reminderWhenPrepared = addReminder
         event = onEvent
     }
 

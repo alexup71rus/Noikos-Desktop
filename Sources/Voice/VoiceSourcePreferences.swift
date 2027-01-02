@@ -53,6 +53,9 @@ struct VoiceSourcePreferences: View {
                     source("Знания Kiwix", "books.vertical", $dialogue.sources.knowledge, id: "Knowledge",
                            available: hub.kiwixEnabled && hub.kiwix.enabledCount > 0,
                            page: hub.kiwixEnabled ? .kiwix : .tools)
+                    source("Напоминания", "bell", $dialogue.sources.reminders, id: "Reminders",
+                           available: skills.isEnabled("reminders") && skills.isBundled("reminders"),
+                           hint: "Создавать голосом", page: .skills)
                     source("Память", "brain.head.profile", $dialogue.sources.memory, id: "Memory",
                            available: hub.factsEnabled)
                     source("Документы", "folder", $dialogue.sources.documents, id: "Documents",
@@ -69,7 +72,7 @@ struct VoiceSourcePreferences: View {
             .formStyle(.grouped)
             .disabled(dialogue.active)
         }
-        .frame(width: 498, height: supported && chat.toolsEnabled ? 492 : 548)
+        .frame(width: 498, height: supported && chat.toolsEnabled ? 536 : 592)
     }
 
     private func source(_ label: String, _ symbol: String, _ selection: Binding<Bool>, id: String,

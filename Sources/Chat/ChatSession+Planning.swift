@@ -110,7 +110,7 @@ extension ChatSession {
         } else if plan.pinnedSkill != nil {
             throw NoikosError("Выбранный навык больше недоступен.")
         } else if let voice = plan.voice {
-            // Voice has a small, read-only menu. Expose document tools directly.
+            // Voice exposes reads and the bundled reminder creation tool.
             if voice.skills { tools += withConversationSkills { skills.specs(excluding: excludedSkillIDs(voice: voice)) } }
         } else {
             tools += withConversationSkills { skills.specs(excluding: runtime.directIDs) }

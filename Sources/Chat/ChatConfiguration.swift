@@ -29,7 +29,7 @@ struct ChatConfiguration: Codable {
     let threads: Int
     let toolsEnabled: Bool
     let toolPreferences: ToolHub.ChatPreferences
-    let skills: [String: SkillLibrary.ChatSkill]
+    var skills: [String: SkillLibrary.ChatSkill]
     let approvedSkillEndpoints: Set<String>
     let pinnedSkill: String?
     let pinnedGroup: ToolGroup?

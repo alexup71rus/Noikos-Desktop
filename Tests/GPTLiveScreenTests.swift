@@ -226,11 +226,11 @@ final class GPTLiveScreenTests: XCTestCase {
     nonisolated private static let completed = #"{"type":"response.event","delegation_id":"d1","event":{"type":"response.completed","response":{"id":"r1","output":[]}}}"#
 
     private struct Stream {
-        var progress = GPTLiveScreenProgress()
+        var progress = GPTLiveToolProgress(screenEnabled: true, reminderEnabled: false)
         var now: TimeInterval = 10
 
         @discardableResult
-        mutating func receive(_ json: String) throws -> GPTLiveScreenProgress.Action {
+        mutating func receive(_ json: String) throws -> GPTLiveToolProgress.Action {
             let event = try JSONDecoder().decode(GPTLiveServerEvent.self, from: Data(json.utf8))
             return progress.receive(event, now: now)
         }
@@ -251,7 +251,7 @@ final class GPTLiveScreenTests: XCTestCase {
             try receive(#"{"type":"response.event","delegation_id":"d1","event":{"type":"response.output_item.done","item":{"type":"function_call","call_id":"call1","name":"inspect_current_screen","arguments":"{}","status":"completed"}}}"#)
         }
 
-        mutating func complete() throws -> GPTLiveScreenProgress.Round {
+        mutating func complete() throws -> GPTLiveToolProgress.Round {
             guard case .run(let round) = try receive(GPTLiveScreenTests.completed) else {
                 throw NSError(domain: "Expected pending function call", code: 1)
             }

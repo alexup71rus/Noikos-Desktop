@@ -173,19 +173,27 @@ extension ApplicationController {
         viewing.refreshAccess()
         let availability = ScreenViewingAvailability(viewing: viewing, dialogue: dialogue, models: workspace.models,
                                                      chat: workspace.chat)
-        if viewing.alongside != nil || viewing.comments != nil || (viewing.enabled && availability.issue == nil) {
-            let target = viewing.target(for: workspace.chat)
+        let canStart = viewing.enabled && availability.issue == nil
+        let target = viewing.target(for: workspace.chat)
+        if viewing.alongside != nil || canStart {
             let nearby = action("Побыть рядом", #selector(setAlongside(_:)), "")
             nearby.state = viewing.alongside == nil ? .off : .on
             nearby.toolTip = "Автоскриншот на каждую голосовую реплику"
             nearby.representedObject = target
             menu.addItem(nearby)
+        }
+        if viewing.comments != nil || canStart {
             let comments = action("Комментарии к экрану", #selector(setScreenComments(_:)), "")
             comments.state = viewing.comments == nil ? .off : .on
             comments.representedObject = target
             comments.toolTip = "Иногда комментировать увиденное вслух"
             comments.subtitle = viewing.comments?.pause?.title ?? viewing.comments?.warning ?? viewing.comments?.lastCheck
             menu.addItem(comments)
+            if let session = viewing.comments, session.pause == .browsingHistory, !workspace.navigationBlocked {
+                let resume = action("Вернуться в исходный чат", #selector(returnToCommentChat(_:)), "")
+                resume.representedObject = session
+                menu.addItem(resume)
+            }
             if let session = viewing.comments, session.failure != nil {
                 let retry = action("Повторить проверку", #selector(retryComments(_:)), "")
                 retry.representedObject = session
@@ -200,6 +208,15 @@ extension ApplicationController {
         if sender.state == .on { dialogue.screenViewing.endAlongside() }
         else if let target = sender.representedObject as? ScreenViewing.Target {
             dialogue.screenViewing.startAlongside(for: target)
+        }
+    }
+
+    @objc private func returnToCommentChat(_ sender: NSMenuItem) {
+        guard let session = sender.representedObject as? ScreenCommentary else { return }
+        Task {
+            guard dialogue.screenViewing.comments === session, session.pause == .browsingHistory else { return }
+            await workspace.select(session.chatID)
+            if workspace.tab.id == session.chatID { showMain() }
         }
     }
 

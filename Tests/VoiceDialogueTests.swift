@@ -1368,3 +1368,43 @@ final class ComposerDictationTests: XCTestCase {
         XCTAssertEqual(microphone.languages, ["auto", "ru"])
     }
 }
+
+extension VoiceDialogueTests {
+    @MainActor func testReminderWaitsForUtteranceAndReplyThenReturnsToListening() async throws {
+        let data = try ChatFixture()
+        defer { data.close() }
+        try await data.withModel()
+        let workspace = data.workspace(ScriptedEngine([
+            { messages, _ in
+                XCTAssertTrue(messages.last?.text.contains("говорю") == true)
+                return Reply(text: "Слушаю.")
+            }
+        ]))
+        let mic = TestMicrophone(), speaker = TestSpeaker()
+        let call = VoiceDialogue(input: mic, output: speaker, defaults: data.defaults)
+        defer { call.end() }
+        speaker.onPlay = { [weak mic] in XCTAssertEqual(mic?.recording, false) }
+        call.begin(in: workspace)
+        try await data.wait { mic.recording }
+        mic.events[0](.partial("Ещё говорю"))
+        call.speakReminder("Пора размяться.")
+        mic.events[0](.level(0))
+        XCTAssertTrue(mic.recording)
+        XCTAssertTrue(speaker.replies.isEmpty)
+        mic.events[0](.final("Ещё говорю."))
+        try await data.wait { mic.events.count == 2 && mic.recording }
+        XCTAssertEqual(speaker.replies, ["Слушаю.", "Пора размяться."])
+        XCTAssertEqual(workspace.chat.items.count, 2)
+
+        call.speakReminder("Можно пройтись.")
+        mic.events[1](.level(0))
+        try await Task.sleep(for: .milliseconds(700))
+        mic.events[1](.level(0))
+        XCTAssertTrue(mic.finalized)
+        mic.events[1](.final(""))
+        try await data.wait { mic.events.count == 3 && mic.recording }
+        XCTAssertEqual(speaker.replies, ["Слушаю.", "Пора размяться.", "Можно пройтись."])
+        XCTAssertEqual(workspace.chat.items.count, 2)
+        XCTAssertTrue(call.active)
+    }
+}
