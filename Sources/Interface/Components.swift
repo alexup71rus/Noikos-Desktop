@@ -267,15 +267,44 @@ struct ModelMenu: View {
     @ObservedObject var chat: ChatSession
     @ObservedObject var memory: ModelMemory
     var quick = false
+    @State private var renaming: Conversation?
+    @State private var title = ""
+
+    private var toolsLabel: String {
+        guard chat.conversationToolsEnabled else { return "Выключены для чата" }
+        if chat.conversationRemote?.tools == false { return "Выключены у модели" }
+        return chat.conversationSupportsTools ? "Включены" : "Недоступны для модели"
+    }
 
     var body: some View {
         if chat.configuration != nil {
-            Label(chat.conversationModelName, systemImage: chat.conversationRemote == nil ? "macbook" : "cloud")
-                .font(.system(size: quick ? 13 : 15, weight: .semibold))
-                .lineLimit(1).truncationMode(.middle)
-                .help("Модель этого чата · " + chat.conversationModelName)
-                .accessibilityLabel("Модель")
-                .accessibilityValue(chat.conversationModelName)
+            Menu {
+                let host = chat.conversationRemote?.endpoint?.host
+                Text(chat.conversationModelName)
+                Text(host ?? (chat.conversationModel == nil ? "Модель недоступна" : "На Mac"))
+                Text("Инструменты · " + toolsLabel)
+                if let entry = app.workspace.conversations.first(where: { $0.id == app.workspace.tab.id }) {
+                    Divider()
+                    Button("Переименовать чат…", systemImage: "pencil") {
+                        title = entry.title
+                        renaming = entry
+                    }
+                }
+            } label: {
+                modelLabel(name: chat.conversationModelName, icon: chat.conversationRemote == nil ? "macbook" : "cloud")
+            }
+            .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden)
+            .fixedSize(horizontal: false, vertical: true)
+            .help("Модель этого чата · " + chat.conversationModelName)
+            .accessibilityLabel("Модель")
+            .accessibilityValue(chat.conversationModelName)
+            .alert("Название чата", isPresented: Binding(get: { renaming != nil }, set: { if !$0 { renaming = nil } }),
+                   presenting: renaming) { row in
+                TextField("Название", text: $title)
+                Button("Отмена", role: .cancel) {}
+                Button("Сохранить") { app.workspace.rename(row.id, to: title) }
+                    .disabled(title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            }
         } else {
             picker
         }
@@ -349,26 +378,35 @@ struct ModelMenu: View {
             Button("Управление моделями…") { app.openSettings(.models) }
             Button("Параметры ответа…") { app.openSettings(.generation) }
         } label: {
-            HStack(spacing: 6) {
-                if models.hasSelection {
-                    Image(systemName: models.isRemote ? "cloud" : "macbook").foregroundStyle(Color.accentForeground)
-                }
-                Text(models.compactName)
-                    .font(.system(size: quick ? 13 : 15, weight: .semibold))
-                    .truncationMode(.middle).lineLimit(1)
-                if models.checkingModel || memory.isLoading {
-                    ProgressView().controlSize(.mini)
-                } else if memory.loadError != nil {
-                    Image(systemName: "exclamationmark.triangle").foregroundStyle(Color.warningText)
-                }
-            }.contentShape(Rectangle())
+            modelLabel(name: models.compactName, icon: models.hasSelection ? (models.isRemote ? "cloud" : "macbook") : nil)
         }
-        .menuStyle(.borderlessButton)
-        .tint(.accentForeground)
-        .menuIndicator(.visible)
+        .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden)
         .fixedSize(horizontal: false, vertical: true)
         .help(memory.loadError ?? models.activeName)
         .accessibilityLabel("Модель")
         .accessibilityValue(models.activeName)
+    }
+
+    // The title bar already supplies its own glass background.
+    private func modelLabel(name: String, icon: String?) -> some View {
+        HStack(spacing: 6) {
+            if let icon {
+                Image(systemName: icon)
+                    .font(.system(size: quick ? 13 : 15, weight: .medium))
+                    .foregroundStyle(Color.accentForeground)
+            }
+            Text(verbatim: name)
+                .font(.system(size: quick ? 13 : 15, weight: .semibold))
+                .truncationMode(.middle).lineLimit(1)
+            if chat.configuration == nil, models.checkingModel || memory.isLoading {
+                ProgressView().controlSize(.mini)
+            } else if chat.configuration == nil && memory.loadError != nil {
+                Image(systemName: "exclamationmark.triangle").foregroundStyle(Color.warningText)
+            }
+            Image(systemName: "chevron.down")
+                .font(.system(size: 10, weight: .semibold)).foregroundStyle(.secondary)
+        }
+        .frame(minHeight: 28)
+        .contentShape(Rectangle())
     }
 }

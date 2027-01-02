@@ -36,6 +36,7 @@ struct ChatSnapshot {
     var memory: ContextMemory
     var usage: Int
     var generating: Bool
+    var usageIsEstimate: Bool?
     var recoveryNotice: String?
     var configuration: ChatConfiguration?
     var pendingComments: SpokenScreenComments?
@@ -152,6 +153,7 @@ final class ChatStore: @unchecked Sendable {
         var memory: ContextMemory
         var usage: Int
         var generating: Bool
+        var usageIsEstimate: Bool?
         var configuration: ChatConfiguration?
         var pendingComments: SpokenScreenComments?
 
@@ -337,7 +339,8 @@ final class ChatStore: @unchecked Sendable {
         recoveredRowID = recoveredAnswer ? index.rows.last : nil
         var result = ChatSnapshot(items: items, contextStart: index.contextStart, currentScope: index.currentScope,
                                   memory: index.memory, usage: index.usage, generating: index.generating,
-                                  configuration: index.configuration, pendingComments: index.pendingComments)
+                                  usageIsEstimate: index.usageIsEstimate, configuration: index.configuration,
+                                  pendingComments: index.pendingComments)
         var notices: [String] = []
         if recoveredAnswer || items.contains(where: { !$0.user && $0.unavailable == true && !$0.text.isEmpty }) {
             notices.append("Начало прерванного ответа восстановлено из копии. Проверьте последние действия перед повтором.")
@@ -589,7 +592,8 @@ final class ChatStore: @unchecked Sendable {
             let index = Manifest(rows: rows, messageIDs: snapshot.items.map(\.id),
                                  contextStart: snapshot.contextStart, currentScope: snapshot.currentScope,
                                  memory: snapshot.memory, usage: snapshot.usage, generating: snapshot.generating,
-                                 configuration: snapshot.configuration, pendingComments: snapshot.pendingComments)
+                                 usageIsEstimate: snapshot.usageIsEstimate, configuration: snapshot.configuration,
+                                  pendingComments: snapshot.pendingComments)
             data = try encodeIndex(index)
             if editing, try read(backupURL) != nil {
                 // Never fall back to a revision that still contains edited/deleted

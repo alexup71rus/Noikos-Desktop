@@ -1,91 +1,176 @@
 import SwiftUI
 import WebKit
 
-struct ArtifactCard: View {
+struct ChatArtifactCard: View {
     @EnvironmentObject private var app: ApplicationController
-    @StateObject private var placement = ArtifactCardPlacement(
-        content: NSHostingView(rootView: AnyView(EmptyView()))
-    )
     let card: Artifact
-    let expanded: Bool
+    let chatID: UUID
+    var photo: Data? = nil
+    let quick: Bool
 
     var body: some View {
-        VStack(spacing: 0) {
-            if expanded {
-                content.frame(maxWidth: .infinity, maxHeight: .infinity)
-            } else {
-                HStack {
-                    Text(card.title).font(.headline)
-                    Spacer()
-                    RoundButton("arrow.up.left.and.arrow.down.right", "Открыть в отдельном окне") {
-                        placement.show { app.present(card, transferring: $0) }
-                    }
-                }.padding(.horizontal, 12).padding(.vertical, 4)
-                Divider()
-                ArtifactCardDock(placement: placement, card: card, photo: photo)
-                    .frame(height: min(510, max(180, card.height)))
-                    .overlay {
-                        if placement.detached {
-                            Button("Перейти к открытому окну") { placement.focus() }
-                        }
-                    }
+        if quick {
+            Button { app.openChatCard(card, in: chatID, photo: photo) } label: {
+                Label(card.title, systemImage: "arrow.up.right.square")
             }
+        } else {
+            InlineArtifactCard(card: card, chatID: chatID, photo: photo, cards: app.chatArtifactCards)
+                .id(ArtifactStateScope.chat(chatID).key(for: card.id))
         }
-        .desktopPalette()
-        .clipShape(RoundedRectangle(cornerRadius: expanded ? 0 : 17))
-        .overlay {
-            if !expanded { RoundedRectangle(cornerRadius: 17).strokeBorder(.primary.opacity(0.10)) }
-        }
-    }
-
-    private var content: some View { ArtifactCardContents(card: card, photo: photo) }
-
-    private var photo: Data? {
-        let items = app.workspace.chat.items
-        guard let index = items.firstIndex(where: { $0.artifacts.contains(where: { $0.id == card.id }) }),
-              index > 0, items[index - 1].localQR == true else { return nil }
-        return items[index - 1].attachments.compactMap(\.jpeg).first
     }
 }
 
-private struct ArtifactCardContents: View {
+private struct InlineArtifactCard: View {
+    @EnvironmentObject private var app: ApplicationController
+    @StateObject private var placement: ChatArtifactCards.Placement
+    let card: Artifact
+    let chatID: UUID
+    let photo: Data?
+    let cards: ChatArtifactCards
+
+    init(card: Artifact, chatID: UUID, photo: Data?, cards: ChatArtifactCards) {
+        self.card = card
+        self.chatID = chatID
+        self.photo = photo
+        self.cards = cards
+        _placement = StateObject(wrappedValue: cards.placement(for: card, in: chatID, photo: photo))
+    }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            HStack {
+                Text(card.title).font(.headline)
+                Spacer()
+                RoundButton("arrow.up.left.and.arrow.down.right", "Открыть в отдельном окне") {
+                    app.openChatCard(card, in: chatID, photo: photo)
+                }
+            }.padding(.horizontal, 12).padding(.vertical, 4)
+            Divider()
+            ArtifactCardDock(placement: placement, card: card, chatID: chatID, photo: photo, cards: cards)
+                .frame(height: min(510, max(180, card.height)))
+                .overlay {
+                    if placement.detached {
+                        Button("Перейти к открытому окну") { app.openChatCard(card, in: chatID, photo: photo) }
+                    }
+                }
+        }
+        .desktopPalette()
+        .clipShape(RoundedRectangle(cornerRadius: 17))
+        .overlay { RoundedRectangle(cornerRadius: 17).strokeBorder(.primary.opacity(0.10)) }
+    }
+}
+
+struct ArtifactCardContents: View {
     let card: Artifact
     let photo: Data?
+    let scope: ArtifactStateScope?
+    let stateStore: ArtifactStateStore
     @State private var unavailable = false
 
     var body: some View {
         if let seed = card.qr {
-            QRForm(seed: seed, photo: photo)
+            QRForm(seed: seed, photo: photo, stateKey: scope?.key(for: card.id), stateStore: stateStore)
         } else if unavailable {
             ContentUnavailableView("Не удалось открыть карточку", systemImage: "doc")
         } else {
-            LocalArtifactPage(artifact: card) { unavailable = true }
+            LocalArtifactPage(artifact: card, scope: scope, stateStore: stateStore) { unavailable = true }
         }
     }
 }
 
 private struct ArtifactCardDock: NSViewRepresentable {
-    let placement: ArtifactCardPlacement<NSHostingView<AnyView>>
+    let placement: ChatArtifactCards.Placement
     let card: Artifact
+    let chatID: UUID
     let photo: Data?
+    let cards: ChatArtifactCards
 
-    final class Coordinator {
-        var cardID: UUID?
-        var photo: Data?
-    }
-
-    func makeCoordinator() -> Coordinator { Coordinator() }
+    func makeCoordinator() -> ChatArtifactCards.Placement { placement }
     func makeNSView(context: Context) -> NSView { NSView() }
 
     func updateNSView(_ dock: NSView, context: Context) {
-        let coordinator = context.coordinator
-        if coordinator.cardID != card.id || coordinator.photo != photo {
-            coordinator.cardID = card.id
-            coordinator.photo = photo
-            placement.content.rootView = AnyView(ArtifactCardContents(card: card, photo: photo).desktopPalette())
-            placement.content.sizingOptions = []
-        }
+        cards.updatePhoto(photo, for: card, in: chatID)
         placement.attach(to: dock)
+    }
+
+    static func dismantleNSView(_ dock: NSView, coordinator: ChatArtifactCards.Placement) {
+        coordinator.detach(from: dock)
+    }
+}
+
+/// One live card per conversation and revision. An open window keeps that card
+/// alive when SwiftUI releases the old chat's transcript.
+@MainActor
+final class ChatArtifactCards {
+    typealias Placement = ArtifactCardPlacement<NSHostingView<AnyView>>
+
+    private struct Entry {
+        weak var placement: Placement?
+        var photo: Data?
+    }
+
+    private let stateStore: ArtifactStateStore
+    private var entries: [ArtifactStateStore.Key: Entry] = [:]
+    private var opened: [ArtifactStateStore.Key: Placement] = [:]
+    private var removalObserver: NSObjectProtocol?
+
+    init(stateStore: ArtifactStateStore) {
+        self.stateStore = stateStore
+        removalObserver = NotificationCenter.default.addObserver(
+            forName: ArtifactStateStore.didRemoveChatState, object: stateStore, queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated { self?.discardRemovedCards() }
+        }
+    }
+
+    deinit {
+        if let removalObserver { NotificationCenter.default.removeObserver(removalObserver) }
+    }
+
+    func placement(for card: Artifact, in chatID: UUID, photo: Data? = nil) -> Placement {
+        let scope = ArtifactStateScope.chat(chatID)
+        let key = scope.key(for: card.id)
+        if let existing = entries[key]?.placement { return existing }
+        entries = entries.filter { $0.value.placement != nil }
+        let host = NSHostingView(rootView: contents(card, photo: photo, scope: scope))
+        host.sizingOptions = []
+        let placement = Placement(content: host)
+        entries[key] = Entry(placement: placement, photo: photo)
+        return placement
+    }
+
+    func updatePhoto(_ photo: Data?, for card: Artifact, in chatID: UUID) {
+        let scope = ArtifactStateScope.chat(chatID)
+        let key = scope.key(for: card.id)
+        guard var entry = entries[key], let placement = entry.placement, entry.photo != photo else { return }
+        entry.photo = photo
+        entries[key] = entry
+        placement.content.rootView = contents(card, photo: photo, scope: scope)
+    }
+
+    func open(_ card: Artifact, in chatID: UUID, photo: Data? = nil,
+              present: (NSView) -> NSWindow, focus: (NSWindow) -> Void) {
+        let key = ArtifactStateScope.chat(chatID).key(for: card.id)
+        guard !stateStore.isDeleted(key) else { return }
+        let placement = placement(for: card, in: chatID, photo: photo)
+        updatePhoto(photo, for: card, in: chatID)
+        if let window = placement.window {
+            focus(window)
+            return
+        }
+        opened[key] = placement
+        placement.show(onClose: { [weak self] in self?.opened[key] = nil }) { present($0) }
+    }
+
+    private func contents(_ card: Artifact, photo: Data?, scope: ArtifactStateScope) -> AnyView {
+        AnyView(ArtifactCardContents(card: card, photo: photo, scope: scope, stateStore: stateStore)
+            .id(scope.key(for: card.id)).desktopPalette())
+    }
+
+    private func discardRemovedCards() {
+        for key in entries.keys.filter(stateStore.isDeleted) {
+            entries.removeValue(forKey: key)?.placement?.discard()
+        }
     }
 }
 
@@ -95,8 +180,9 @@ final class ArtifactCardPlacement<Content: NSView>: ObservableObject {
     let content: Content
     @Published private(set) var detached = false
     private weak var dock: NSView?
-    private weak var detachedWindow: NSWindow?
+    private(set) weak var window: NSWindow?
     private var closeObserver: NSObjectProtocol?
+    private var discarded = false
 
     init(content: Content) { self.content = content }
 
@@ -105,6 +191,7 @@ final class ArtifactCardPlacement<Content: NSView>: ObservableObject {
     }
 
     func attach(to dock: NSView) {
+        guard !discarded else { return }
         self.dock = dock
         guard !detached, content.superview !== dock else { return }
         content.removeFromSuperview()
@@ -113,26 +200,41 @@ final class ArtifactCardPlacement<Content: NSView>: ObservableObject {
         dock.addSubview(content)
     }
 
-    func show(_ open: (Content) -> NSWindow) {
-        if detached { focus(); return }
+    func detach(from dock: NSView) {
+        guard self.dock === dock else { return }
+        self.dock = nil
+        if content.superview === dock { content.removeFromSuperview() }
+    }
+
+    func show(onClose: @escaping @MainActor @Sendable () -> Void = {}, _ open: (Content) -> NSWindow) {
+        guard !discarded else { return }
+        if detached { window?.makeKeyAndOrderFront(nil); return }
         detached = true
         content.removeFromSuperview()
         let window = open(content)
-        detachedWindow = window
+        self.window = window
         closeObserver = NotificationCenter.default.addObserver(
             forName: NSWindow.willCloseNotification, object: window, queue: .main
         ) { [weak self] _ in
-            MainActor.assumeIsolated { self?.restore() }
+            MainActor.assumeIsolated {
+                self?.restore()
+                onClose()
+            }
         }
     }
 
-    func focus() { detachedWindow?.makeKeyAndOrderFront(nil) }
+    func discard() {
+        discarded = true
+        dock = nil
+        window?.close()
+        content.removeFromSuperview()
+    }
 
     private func restore() {
         if let closeObserver { NotificationCenter.default.removeObserver(closeObserver) }
         closeObserver = nil
-        detachedWindow?.contentView = nil
-        detachedWindow = nil
+        window?.contentView = nil
+        window = nil
         detached = false
         if let dock { attach(to: dock) }
     }
@@ -140,6 +242,8 @@ final class ArtifactCardPlacement<Content: NSView>: ObservableObject {
 
 private struct LocalArtifactPage: NSViewRepresentable {
     let artifact: Artifact
+    let scope: ArtifactStateScope?
+    let stateStore: ArtifactStateStore
     let onError: () -> Void
 
     func makeCoordinator() -> Coordinator { Coordinator() }
@@ -157,11 +261,12 @@ private struct LocalArtifactPage: NSViewRepresentable {
     }
 
     func updateNSView(_ webView: ArtifactWebView, context: Context) {
-        context.coordinator.load(artifact, in: webView, onError: onError)
+        context.coordinator.load(artifact, scope: scope, stateStore: stateStore, in: webView, onError: onError)
     }
 
     static func dismantleNSView(_ webView: ArtifactWebView, coordinator: Coordinator) {
         coordinator.loading?.cancel()
+        ArtifactWebState.uninstall(from: webView.configuration.userContentController)
         webView.stopLoading()
         webView.navigationDelegate = nil
         webView.uiDelegate = nil
@@ -181,6 +286,9 @@ private struct LocalArtifactPage: NSViewRepresentable {
         }
 
         private var artifactID: UUID?
+        private var stateScope: ArtifactStateScope?
+        private var state: ArtifactWebState?
+        private var snapshot: String?
         private var authorizedLoad: WKNavigation?
         private var expectsDocument = false
         private var onError: (() -> Void)?
@@ -203,11 +311,22 @@ private struct LocalArtifactPage: NSViewRepresentable {
             return list
         }
 
-        func load(_ artifact: Artifact, in webView: ArtifactWebView, onError: @escaping () -> Void) {
+        func load(_ artifact: Artifact, scope: ArtifactStateScope?, stateStore: ArtifactStateStore,
+                  in webView: ArtifactWebView, onError: @escaping () -> Void) {
             self.onError = onError
-            guard artifactID != artifact.id else { return }
+            guard artifactID != artifact.id || stateScope != scope else { return }
             artifactID = artifact.id
-            let html = artifact.presentationHTML
+            stateScope = scope
+            let originalHTML = artifact.presentationHTML
+            let html = ArtifactStateAdapters.prepare(originalHTML)
+            let revision = ArtifactStateAdapters.revision(of: originalHTML, in: scope)
+            let key = scope?.key(for: artifact.id)
+            snapshot = key.flatMap { stateStore.read($0, revision: revision) }
+            let state = ArtifactWebState { snapshot in
+                if let key { stateStore.save(snapshot, for: key, revision: revision) }
+            }
+            self.state = state
+            if snapshot != nil { webView.alphaValue = 0 }
             loading?.cancel()
             loading = Task { [weak self, weak webView] in
                 do {
@@ -216,6 +335,9 @@ private struct LocalArtifactPage: NSViewRepresentable {
                     webView.configuration.userContentController.removeAllContentRuleLists()
                     webView.configuration.userContentController.add(ruleList)
                     webView.prepare(for: html)
+                    let controller = webView.configuration.userContentController
+                    ArtifactWebState.uninstall(from: controller)
+                    state.install(in: controller)
                     self.expectsDocument = true
                     self.authorizedLoad = webView.loadHTMLString(html, baseURL: nil)
                 } catch {
@@ -231,6 +353,16 @@ private struct LocalArtifactPage: NSViewRepresentable {
             }
             expectsDocument = false
             return .allow
+        }
+
+        func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+            guard navigation === authorizedLoad, let state else { return }
+            let snapshot = self.snapshot
+            loading = Task { [weak webView] in
+                guard let webView, !Task.isCancelled else { return }
+                await state.restore(snapshot, in: webView)
+                if !Task.isCancelled { webView.alphaValue = 1 }
+            }
         }
 
         func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: any Error) {
@@ -297,8 +429,14 @@ final class ArtifactWebView: WKWebView {
         guard hasNativeDiagramZoom, factor.isFinite, factor >= 0 else { completion?(false); return }
         let x = anchor.map { String(Double($0.x)) } ?? "null"
         let y = anchor.map { String(Double($0.y)) } ?? "null"
-        evaluateJavaScript("window.noikosDiagramZoom?.(\(factor), \(x), \(y)) === true") { value, _ in
-            completion?(value as? Bool == true)
+        evaluateJavaScript("window.noikosDiagramZoom?.(\(factor), \(x), \(y)) === true") { [weak self] value, _ in
+            let handled = value as? Bool == true
+            if handled {
+                Task { @MainActor [weak self] in
+                    if let self { await ArtifactWebState.capture(in: self) }
+                }
+            }
+            completion?(handled)
         }
     }
 

@@ -1,7 +1,69 @@
 import XCTest
+import ZIPFoundation
 @testable import NoikosDesktop
 
 final class DocumentTests: XCTestCase {
+    func testWorkbookUsesSheetNamesAndKeepsEmptyColumns() throws {
+        let directory = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: directory) }
+
+        let workbook = """
+        <workbook xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
+          <sheets>
+            <sheet name="Регистрация" sheetId="2" r:id="registration"/>
+            <sheet name="Транспорт" sheetId="1" r:id="transport"/>
+          </sheets>
+        </workbook>
+        """
+        let relationship = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet"
+        let transport = """
+        <Relationship Id="transport" Type="\(relationship)" Target="/xl/worksheets/sheet1.xml"/>
+        """
+        let registration = """
+        <Relationship Id="registration" Type="\(relationship)" Target="./worksheets/sheet2.xml"/>
+        """
+        let sheets = [
+            "xl/worksheets/sheet1.xml": """
+                <worksheet><sheetData><row>
+                  <c r="A1" t="inlineStr"><is><t>Полярники</t></is></c><c r="B1"><v>74</v></c>
+                </row></sheetData></worksheet>
+                """,
+            "xl/worksheets/sheet2.xml": """
+                <worksheet><sheetData><row>
+                  <c r="A1" t="inlineStr"><is><t>Тула</t></is></c><c r="C1"><v>42</v></c>
+                </row></sheetData></worksheet>
+                """
+        ]
+
+        func make(_ name: String, workbookParts: [String: String]) throws -> URL {
+            let url = directory.appending(path: name + ".xlsx")
+            let archive = try Archive(url: url, accessMode: .create)
+            for (path, xml) in sheets.merging(workbookParts, uniquingKeysWith: { first, _ in first }) {
+                let bytes = Data(xml.utf8)
+                try archive.addEntry(with: path, type: .file, uncompressedSize: Int64(bytes.count)) { position, size in
+                    let start = Int(position)
+                    return bytes.subdata(in: start..<(start + size))
+                }
+            }
+            return url
+        }
+
+        let full = try make("full", workbookParts: [
+            "xl/workbook.xml": workbook, "xl/_rels/workbook.xml.rels": "<Relationships>\(transport)\(registration)</Relationships>"
+        ])
+        let partial = try make("partial", workbookParts: [
+            "xl/workbook.xml": workbook, "xl/_rels/workbook.xml.rels": "<Relationships>\(registration)</Relationships>"
+        ])
+        let legacy = try make("legacy", workbookParts: [:])
+
+        let named = "[Регистрация]\nТула |  | 42\n\n[Транспорт]\nПолярники | 74"
+        XCTAssertEqual(try Attachment.read(full).text, named)
+        XCTAssertEqual(try Attachment.libraryText(full, recognizeScannedPDF: false).contents, named)
+        XCTAssertEqual(try Attachment.read(partial).text, "[Регистрация]\nТула |  | 42\n\n[sheet1.xml]\nПолярники | 74")
+        XCTAssertEqual(try Attachment.read(legacy).text, "[sheet1.xml]\nПолярники | 74\n\n[sheet2.xml]\nТула |  | 42")
+    }
+
     func testArticleWithPageLayoutClasses() throws {
         let html = """
         <html><body class="theme-has-breadcrumb-mobile-hidden">

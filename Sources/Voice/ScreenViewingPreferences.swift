@@ -99,7 +99,7 @@ struct ScreenViewingPreferences: View {
     private var destination: String {
         if let profile = chat.conversationRemote {
             let target = profile.endpoint?.host ?? profile.displayName
-            return "Снимок и недавние реплики получает \(target). Запросы могут быть платными."
+            return "Снимок и историю чата получает \(target). Запросы могут быть платными."
         }
         return "Снимки обрабатываются на этом Mac."
     }
@@ -150,7 +150,7 @@ struct ScreenViewingPreferences: View {
                     .accessibilityIdentifier("EditScreenCommentPrompt")
             }
             CommentIntervalSlider(interval: $viewing.commentInterval)
-            Picker("В контексте чата", selection: $viewing.commentContextLimit) {
+            Picker("Передавать в чат", selection: $viewing.commentContextLimit) {
                 ForEach(ScreenViewingSettings.commentContextChoices, id: \.self) { limit in
                     Text(contextChoiceTitle(limit)).tag(limit)
                 }

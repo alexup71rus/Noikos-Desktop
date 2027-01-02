@@ -95,6 +95,11 @@ enum ToolGroup: String, CaseIterable, Codable, Sendable {
 
 struct ToolSpec {
     static let activationName = "activate_skill"
+    // A folder or a draft can appear midway through a conversation. Reserve
+    // these names even while the corresponding capabilities are unavailable.
+    static let workspaceActions: Set<String> = [
+        "write_files", "edit_file", "create_chat_creation", "read_chat_creation", "edit_chat_creation"
+    ]
     static let loaderName = "load_tools"
 
     let name: String
@@ -117,21 +122,36 @@ struct ToolCallBudget {
         usesByName[name] = uses
         unattendedCalls += 1
         if uses > Self.automaticUsesPerTool {
-            return "Вызов инструмента «\(name)» в этом ответе: \(uses). Продолжить?"
+            return "Уже было четыре таких действия. Продолжить?"
         }
         if unattendedCalls > Self.automaticCallsBeforeCheck {
-            return "В этом ответе уже было \(unattendedCalls - 1) вызовов инструментов без подтверждения. Продолжить?"
+            return "Уже выполнено \(unattendedCalls - 1) действий. Продолжить?"
         }
         return nil
     }
 
-    mutating func recordApproval() { unattendedCalls = 0 }
+    mutating func recordApproval(for name: String) {
+        unattendedCalls = 0
+        // Resume this lookup in batches. Other tools keep their own counters.
+        usesByName[name] = 0
+    }
 }
 
 struct ToolCall {
     var id: String = UUID().uuidString
     let name: String
     let arguments: [String: Any]
+
+    /// Use the actual search terms for repeat checks. Unknown or sensitive
+    /// actions still show all the arguments, including their destination.
+    func approvalDetail(fallback: String) -> String {
+        switch name {
+        case "fact_search", "kiwix_search", "library_search", "library_read", "library_list", "web_search":
+            let terms = ["query", "path", "url"].compactMap { arguments[$0] as? String }.filter { !$0.isEmpty }
+            return terms.isEmpty ? fallback : terms.joined(separator: "\n")
+        default: return fallback
+        }
+    }
 }
 
 extension ToolCall: Codable {
@@ -220,6 +240,8 @@ struct LocalOptions: Sendable {
     var projector: URL? = nil
     // Captured JPEGs already have a bounded profile. Ordinary attachments keep their own limit.
     var imagePixelLimit = 1280
+    // Only one-shot screen observations can adapt to the measured image cost.
+    var screenHistory: ScreenDialogueHistory?
     var onReasoning: @Sendable (String) -> Void = { _ in }
     var onUsage: @Sendable (Int) -> Void = { _ in }
     var onOutputTokens: @Sendable (Int) -> Void = { _ in }

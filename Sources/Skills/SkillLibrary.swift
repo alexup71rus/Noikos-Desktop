@@ -22,7 +22,12 @@ final class SkillLibrary: ObservableObject {
     nonisolated static let listingName = SkillCatalogSpecs.listingName
     typealias ImportPreview = SkillTransfer.Preview
 
+    private static let hiddenCardsKey = "noikos.cards.hidden"
+    @Published private(set) var hiddenCardIDs: Set<String>
     @Published private(set) var disabledSkillIDs: Set<String>
+    private(set) lazy var savedCards = ChatCreationLibrary(
+        root: defaultDirectory.deletingLastPathComponent().appending(path: "SavedCards", directoryHint: .isDirectory)
+    )
     @Published private(set) var skills: [SkillInfo] = []
     @Published private(set) var errors: [String] = []
     @Published private(set) var directory: URL
@@ -51,7 +56,15 @@ final class SkillLibrary: ObservableObject {
         self.directory = selected
         self.bundledDirectory = bundledDirectory
         self.preferences = preferences
-        self.disabledSkillIDs = preferences.disabledIDs(in: selected)
+        let disabled = preferences.disabledIDs(in: selected)
+        self.disabledSkillIDs = disabled
+        if let hidden = defaults.stringArray(forKey: Self.hiddenCardsKey) {
+            hiddenCardIDs = Set(hidden)
+        } else {
+            // Preserve the visible list on upgrade, then allow an independent choice.
+            hiddenCardIDs = disabled
+            defaults.set(disabled.sorted(), forKey: Self.hiddenCardsKey)
+        }
         reload()
     }
 
@@ -343,8 +356,25 @@ final class SkillLibrary: ObservableObject {
         return lines.joined(separator: "\n")
     }
 
+    var standaloneCards: [SkillInfo] {
+        skills.filter { supportsStandaloneCard($0.id) }
+            .sorted { $0.title.localizedStandardCompare($1.title) == .orderedAscending }
+    }
+
+    var visibleCards: [SkillInfo] { standaloneCards.filter { !hiddenCardIDs.contains($0.id) } }
+
+    func setCardVisible(_ visible: Bool, for id: String) {
+        guard supportsStandaloneCard(id) else { return }
+        if visible { hiddenCardIDs.remove(id) } else { hiddenCardIDs.insert(id) }
+        preferences.defaults.set(hiddenCardIDs.sorted(), forKey: Self.hiddenCardsKey)
+    }
+
     func canOpenCard(_ id: String) -> Bool {
-        guard let entry = entries[id], isEnabled(id), !entry.info.isAuthored,
+        !hiddenCardIDs.contains(id) && supportsStandaloneCard(id)
+    }
+
+    private func supportsStandaloneCard(_ id: String) -> Bool {
+        guard let entry = entries[id], !entry.info.isAuthored,
               entry.info.servers.isEmpty, !entry.info.tools.contains(where: { $0.render == "self" }),
               let tool = entry.tool else { return false }
         return (try? SkillSchema.validate([String: Any](), against: tool.schema)) != nil
@@ -358,13 +388,22 @@ final class SkillLibrary: ObservableObject {
         }
     }
 
+    func standaloneCard(_ id: String) throws -> Artifact {
+        guard canOpenCard(id), let entry = entries[id] else { throw NoikosError("Карточка недоступна.") }
+        return try load(entry, standalone: true).render([:])
+    }
+
     func activate(_ call: ToolCall) throws -> ActiveSkill {
         guard call.name == Self.activationName, let name = call.arguments["name"] as? String,
               let entry = entries[name] ?? titleIDs[name].flatMap({ entries[$0] }) else {
             throw NoikosError("Неизвестный навык. Уточни имя через \(Self.listingName).")
         }
+        guard isEnabled(entry.info.id) else { throw NoikosError("Навык «\(entry.info.title)» выключен.") }
+        return try load(entry, standalone: false)
+    }
+
+    private func load(_ entry: SkillEntry, standalone: Bool) throws -> ActiveSkill {
         let id = entry.info.id
-        guard isEnabled(id) else { throw NoikosError("Навык «\(entry.info.title)» выключен.") }
         switch entry.source {
         case .folder(let folder):
             // Validate the same opened folder and HTML that will supply this activation.
@@ -378,7 +417,7 @@ final class SkillLibrary: ObservableObject {
             return ActiveSkill(
                 id: id, instructions: instructions ?? "", isAuthored: false, source: nil, servers: entry.info.servers, tool: entry.tool,
                 instant: entry.info.instant, cardSkillID: nil, tools: entry.info.tools, uses: entry.info.uses,
-                checkRenderAvailability: renderAvailability(for: entry.info),
+                checkRenderAvailability: renderAvailability(for: entry.info, standalone: standalone),
                 title: entry.info.title, cardTitle: nil, template: template, height: entry.height
             )
         case .authored:
@@ -432,12 +471,12 @@ final class SkillLibrary: ObservableObject {
         )
     }
 
-    private func renderAvailability(for info: SkillInfo, card: SkillInfo? = nil) -> @MainActor () throws -> Void {
+    private func renderAvailability(for info: SkillInfo, card: SkillInfo? = nil, standalone: Bool = false) -> @MainActor () throws -> Void {
         let revision = catalogRevision
         let scope = conversationSkills
         return { [weak self] in
             guard let self, self.catalogRevision == revision,
-                  self.withConversationSkills(scope, { self.isEnabled(info.id) }) else {
+                  standalone ? self.canOpenCard(info.id) : self.withConversationSkills(scope, { self.isEnabled(info.id) }) else {
                 throw NoikosError("Навык «\(info.title)» больше не активен.")
             }
             if let card {

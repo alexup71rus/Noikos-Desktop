@@ -58,7 +58,7 @@ struct FolderSkills {
     private static let reservedToolNames = Set(
         [ToolSpec.activationName, SkillCatalogSpecs.listingName, SkillDraft.creationTool.name, ToolSpec.loaderName]
             + ToolGroup.allCases.flatMap(\.toolNames)
-    )
+    ).union(ToolSpec.workspaceActions)
 
     let directory: URL
     let bundledDirectory: URL?

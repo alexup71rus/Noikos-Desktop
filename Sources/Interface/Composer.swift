@@ -24,6 +24,7 @@ struct Composer: View {
     var quick = false
     @State private var height: CGFloat = 23
     @State private var adding = false
+    @State private var choosingFolder = false
     @State private var showingPrompt = false
 
     private var needsModelSelection: Bool {
@@ -61,15 +62,18 @@ struct Composer: View {
         .overlay(alignment: .top) {
             if dialogue.active { DialogueMeter(dialogue: dialogue, quick: quick) }
         }
-        .fileImporter(isPresented: $adding, allowedContentTypes: [.item], allowsMultipleSelection: true) { result in
+        .fileImporter(isPresented: $adding, allowedContentTypes: choosingFolder ? [.folder] : [.item], allowsMultipleSelection: !choosingFolder) { result in
             switch result {
-            case .success(let urls): workspace.attach(urls)
+            case .success(let urls):
+                if choosingFolder, let folder = urls.first { workspace.attachFolder(folder) }
+                else { workspace.attach(urls) }
             case .failure(let error): workspace.message = error.localizedDescription
             }
         }
     }
 
     @ViewBuilder private var regularControls: some View {
+        ChatFolderBadge(chat: chat, documents: chat.hub.documents, choose: chooseFolder, remote: chat.conversationRemote != nil)
         if !chat.attachments.isEmpty {
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 6) {
@@ -90,10 +94,11 @@ struct Composer: View {
             .padding(.horizontal, 4)
         }
         if quick {
-            HStack(alignment: .center, spacing: 6) {
+            HStack(alignment: .center, spacing: 4) {
                 options
                 editor.padding(.vertical, 5)
                 thinkingControl
+                shortcuts
                 contextStatus
                 control
             }
@@ -102,6 +107,7 @@ struct Composer: View {
             HStack(spacing: 6) {
                 options
                 thinkingControl
+                shortcuts
                 Spacer(minLength: 2)
                 contextStatus
                 control
@@ -109,12 +115,21 @@ struct Composer: View {
         }
     }
 
+    @ViewBuilder private var shortcuts: some View {
+        #if canImport(NoikosSearchKit) && NOIKOS_DOCUMENT_INDEX
+        LocalSearchButton(hub: workspace.hub)
+        #endif
+        DesktopCardsMenu(library: workspace.skills, saved: workspace.skills.savedCards)
+    }
+
     @ViewBuilder private var contextStatus: some View {
         if chat.compactingHistory {
             ProgressView().controlSize(.small).frame(width: 23, height: 23)
                 .help("Сжимаю историю…").accessibilityLabel("Сжимаю историю")
         } else if let usage = chat.contextUsage {
-            ContextGauge(usage: usage, compactions: chat.memory.compressions)
+            ContextGauge(usage: usage, compactions: chat.memory.compressions,
+                         autoCompact: chat.conversationModel?.family == .joyCaption ? nil : chat.conversationSettings.autoCompact,
+                         estimated: chat.usageIsEstimate)
         }
     }
 
@@ -184,9 +199,15 @@ struct Composer: View {
             .accessibilityHint("Return — отправить, Shift + Return — новая строка")
     }
 
+    private func chooseFolder() {
+        choosingFolder = true
+        adding = true
+    }
+
     private var options: some View {
         Menu {
-            Button { adding = true } label: { Label("Прикрепить файл…", systemImage: "paperclip") }
+            Button { choosingFolder = false; adding = true } label: { Label("Прикрепить файл…", systemImage: "paperclip") }
+            ChatFolderMenu(chat: chat, documents: chat.hub.documents, choose: chooseFolder)
             if workspace.skills.canOpenCard("qr") {
                 Button {
                     app.present(Artifact(title: "Сканер QR", height: 448, html: "", qr: .init(kind: .scan, value: "")))
@@ -359,36 +380,133 @@ extension ContextUsage {
         else { value = "100" }
         return value + "%"
     }
+
+    var remaining: Int { max(0, limit - max(0, tokens)) }
+
+    var compressionThreshold: String {
+        guard limit > 0 else { return "—" }
+        return "\(Int((Double(softInputLimit) / Double(limit) * 100).rounded()))%"
+    }
+}
+
+struct ContextDetails: View {
+    let usage: ContextUsage
+    let compactions: Int
+    let autoCompact: Bool?
+    let estimated: Bool
+
+    private var tint: Color { usage.tokens >= usage.softInputLimit ? .orange : Color.accentForeground }
+
+    private func count(_ n: Int) -> String {
+        n.formatted(.number.locale(Locale(identifier: "ru_RU")))
+    }
+
+    private func row(_ title: String, _ value: String) -> some View {
+        HStack(spacing: 8) {
+            Text(title).foregroundStyle(.secondary)
+            Spacer(minLength: 0)
+            Text(value)
+        }
+        .accessibilityElement(children: .combine)
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 9) {
+            HStack(spacing: 8) {
+                Text("Контекст").font(.headline)
+                if estimated { Text("Оценка").font(.caption).foregroundStyle(.secondary) }
+                Spacer(minLength: 4)
+                Text(usage.percentage).font(.headline).foregroundStyle(tint)
+            }
+            Capsule().fill(.secondary.opacity(0.18))
+                .overlay(alignment: .leading) {
+                    GeometryReader { proxy in
+                        Capsule().fill(tint).frame(width: proxy.size.width * usage.fraction)
+                    }
+                }
+                .frame(height: 5)
+                .accessibilityHidden(true)
+            Text("\(count(usage.tokens)) из \(count(usage.limit)) токенов").font(.subheadline)
+            Divider()
+            row("Свободно", count(usage.remaining))
+            if let autoCompact {
+                row("Автосжатие", autoCompact ? "От " + usage.compressionThreshold : "Выкл.")
+            }
+            if compactions > 0 { row("Сжатий", count(compactions)) }
+        }
+        .font(.callout)
+        .monospacedDigit()
+        .accessibilityIdentifier("contextDetails")
+    }
 }
 
 private struct ContextGauge: View {
     let usage: ContextUsage
     let compactions: Int
+    let autoCompact: Bool?
+    let estimated: Bool
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var hovering = false
+    @State private var showing = false
 
     var body: some View {
         let color = usage.reachedCompactionThreshold ? Color.warningText : .secondary
-        let detail = "\(usage.percentage), \(usage.tokens) из \(usage.limit) токенов. Сжатий \(compactions)"
-        HStack(spacing: 4) {
-            Circle()
-                .stroke(Color.secondary.opacity(0.22), lineWidth: 2)
-                .overlay {
-                    Circle()
-                        .trim(from: 0, to: usage.fraction)
-                        .stroke(color, style: StrokeStyle(lineWidth: 2, lineCap: .round))
-                        .rotationEffect(.degrees(-90))
-                }
-                .frame(width: 13, height: 13)
-            Text(usage.percentage)
-                .font(.system(size: 11, weight: .medium, design: .monospaced))
-                .foregroundStyle(color)
-                .lineLimit(1)
+        Button {
+            showing = true
+        } label: {
+            HStack(spacing: 4) {
+                Circle()
+                    .stroke(Color.secondary.opacity(0.22), lineWidth: 2)
+                    .overlay {
+                        Circle()
+                            .trim(from: 0, to: usage.fraction)
+                            .stroke(color, style: StrokeStyle(lineWidth: 2, lineCap: .round))
+                            .rotationEffect(.degrees(-90))
+                    }
+                    .frame(width: 13, height: 13)
+                Text(usage.percentage)
+                    .font(.system(size: 11, weight: .medium, design: .monospaced))
+                    .foregroundStyle(color)
+                    .lineLimit(1)
+            }
+            .fixedSize(horizontal: true, vertical: false)
+            .padding(.horizontal, 4)
+            .frame(height: 32)
+            .contentShape(Rectangle())
         }
-        .fixedSize(horizontal: true, vertical: false)
-        .padding(.horizontal, 3)
-        .frame(height: 23)
-        .help("Заполнение контекста: \(detail)")
+        .buttonStyle(.plain)
+        .onHover { inside in
+            hovering = inside
+            if !inside { showing = false }
+        }
+        .task(id: hovering) {
+            guard hovering else { return }
+            do { try await Task.sleep(for: .milliseconds(260)) } catch { return }
+            showing = true
+        }
+        .task(id: showing) {
+            guard showing, !hovering else { return }
+            do { try await Task.sleep(for: .seconds(5)) } catch { return }
+            if !hovering { showing = false }
+        }
+        // No key window or modal presentation on hover. The editor retains focus.
+        .overlay(alignment: .bottomTrailing) {
+            if showing {
+                ContextDetails(usage: usage, compactions: compactions, autoCompact: autoCompact, estimated: estimated)
+                    .padding(14).frame(width: 228)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .background(.regularMaterial, in: .rect(cornerRadius: 16))
+                    .overlay { RoundedRectangle(cornerRadius: 16).strokeBorder(.primary.opacity(0.1)) }
+                    .shadow(color: .black.opacity(0.16), radius: 10, y: 3)
+                    .offset(x: 24, y: -38)
+                    .allowsHitTesting(false)
+                    .transition(.opacity)
+            }
+        }
+        .animation(reduceMotion ? nil : .easeOut(duration: 0.13), value: showing)
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel("Заполнение контекста")
-        .accessibilityValue(detail)
+        .accessibilityLabel(estimated ? "Контекст, оценка" : "Контекст")
+        .accessibilityValue("\(usage.percentage), \(usage.tokens) из \(usage.limit) токенов. Свободно \(usage.remaining). Сжатий \(compactions)")
+        .accessibilityIdentifier("contextUsage")
     }
 }

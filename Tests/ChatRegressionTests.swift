@@ -38,7 +38,63 @@ actor OutputLimitEngine: ChatInference {
     }
 }
 
+private actor ReasoningLimitEngine: ChatInference {
+    private(set) var modes: [Bool] = []
+    func unload() {}
+
+    func generate(file: URL, family: ModelFamily, messages: [Turn], tools: [ToolSpec], thinking: Bool,
+                  forceTool: Bool, options: LocalOptions, onText: @escaping @Sendable (String) -> Void) async throws -> Reply {
+        modes.append(thinking)
+        if modes.count == 1 {
+            options.onReasoning("…")
+            throw LocalEngineError.outputLimitReached
+        }
+        let text = modes.count == 2 ? "Готово" : "Дальше"
+        onText(text)
+        return Reply(text: text)
+    }
+}
+
 final class ChatRegressionTests: XCTestCase {
+    @MainActor func testEmptyLocalThoughtAllowsAnExplicitSingleTurnRetry() async throws {
+        let fixture = try ChatFixture()
+        defer { fixture.close() }
+        let weights = fixture.root.appending(path: "Thinking.gguf")
+        try modelFixture(strings: ["general.architecture": "qwen35moe", "general.name": "Fixture",
+                                   "tokenizer.chat_template": "enable_thinking <think>"],
+                         integers: ["qwen35moe.context_length": 8192]).write(to: weights)
+        try await fixture.models.importModel(weights)
+        try await fixture.wait { !fixture.models.checkingModel }
+        let engine = ReasoningLimitEngine()
+        let chat = fixture.session(engine)
+        chat.settings.thinking = true
+        chat.draft = "Найди встречу"
+        chat.send()
+        try await fixture.wait { !chat.busy }
+        let questionID = chat.items.first?.id
+        XCTAssertTrue(chat.canRetryWithoutThinking)
+        chat.draft = "Не потеряй"
+        chat.retryWithoutThinking()
+        XCTAssertFalse(chat.busy)
+        XCTAssertEqual(chat.draft, "Не потеряй")
+        chat.draft = ""
+        chat.retryWithoutThinking()
+        try await fixture.wait { !chat.busy }
+        XCTAssertEqual(chat.items.first?.id, questionID)
+        XCTAssertFalse(chat.canRetryWithoutThinking)
+        chat.draft = "Следующий вопрос"
+        chat.send()
+        try await fixture.wait { !chat.busy }
+        let modes = await engine.modes
+        XCTAssertEqual(modes, [true, false, true])
+        XCTAssertEqual(chat.items.filter(\.user).map(\.text), ["Найди встречу", "Следующий вопрос"])
+        XCTAssertEqual(chat.items.filter { !$0.user }.map(\.text), ["Готово", "Дальше"])
+        await chat.saveForBackground()
+        let restored = fixture.session(engine)
+        XCTAssertEqual(restored.items.count, 4)
+        XCTAssertEqual(restored.items.first(where: { !$0.user })?.text, "Готово")
+    }
+
     @MainActor func testCutOffReplyIsSavedAndAvailableForFollowUpWithoutAnotherGeneration() async throws {
         let fixture = try ChatFixture()
         defer { fixture.close() }

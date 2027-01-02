@@ -77,12 +77,12 @@ struct LocalServerSettings: View {
             .disabled(server.enabled)
 
             if let base = server.base {
-                Section(server.address?.isLoopback == true ? "Подключение на Mac" : "Подключить iPhone") {
+                Section(server.address?.isLoopback == true ? "Подключение на Mac" : "Использовать модель Mac на iPhone") {
                     if server.address?.isLoopback == false {
-                        Text("На iPhone откройте «Модели» → «Облако» → «Подключить Mac». Отсканируйте код или вставьте подключение.")
+                        Text("На iPhone откройте «Модели» → «Облако» → «Использовать модель Mac» и отсканируйте код или вставьте подключение.")
                             .fixedSize(horizontal: false, vertical: true)
                         HStack(spacing: 10) {
-                            Button { showCode = true } label: { Label("Показать QR-код", systemImage: "qrcode") }
+                            Button { showCode = true } label: { Label("QR для модели Mac", systemImage: "qrcode") }
                                 .accessibilityIdentifier("ServerQRCode")
                             Button("Скопировать подключение") { copy(server.connectionCode(), title: "Подключение") }
                                 .accessibilityIdentifier("CopyServerConnection")
@@ -115,7 +115,7 @@ struct LocalServerSettings: View {
         } message: { Text("Текущие запросы остановятся. На подключённых устройствах потребуется ввести новый ключ.") }
         .sheet(isPresented: $showCode) {
             VStack(spacing: 17) {
-                Text("Подключить iPhone").font(.title2.weight(.semibold))
+                Text("Использовать модель Mac").font(.title2.weight(.semibold))
                 if let payload = server.connectionCode(), let image = Self.qrCode(payload) {
                     Image(decorative: image, scale: 1)
                         .interpolation(.none).resizable().frame(width: 260, height: 260)

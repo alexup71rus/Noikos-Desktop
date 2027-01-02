@@ -801,7 +801,9 @@ final class ScreenViewingTests: XCTestCase {
         XCTAssertEqual(f.capture.captures.first?.1, .request)
         XCTAssertEqual(f.speaker.replies.last, "Выход 23.")
         let decisions = await engine.decisionInputs
-        XCTAssertEqual(decisions.map { $0.last?.text }, ["Ты видишь мой экран?", "Посмотри ещё раз"])
+        XCTAssertEqual(decisions.count, 2)
+        XCTAssertEqual(decisions.first?.last?.text, "Ты видишь мой экран?")
+        XCTAssertTrue(decisions.last?.last?.text.contains("Посмотри ещё раз") == true)
         XCTAssertTrue(decisions.flatMap { $0 }.allSatisfy { $0.images.isEmpty })
     }
 
@@ -834,7 +836,7 @@ final class ScreenViewingTests: XCTestCase {
             XCTAssertNil(chat.recentScreenFrame, reason)
             try await f.ask("Что мы обсуждали?")
             let checks = await engine.decisionInputs
-            XCTAssertEqual(checks.compactMap { $0.last?.text }, reason == "unrelated" ? ["Спасибо"] : [], reason)
+            XCTAssertTrue(checks.isEmpty, "A thank-you needs no screen decision — " + reason)
             XCTAssertTrue(f.capture.captures.isEmpty, reason)
         }
     }
@@ -870,7 +872,10 @@ final class ScreenViewingTests: XCTestCase {
         XCTAssertEqual(checks.first?.last?.text, "Какой выход на экране?")
         let verification = try XCTUnwrap(checks.last)
         XCTAssertEqual(verification.map(\.role), ["system", "user"])
-        XCTAssertEqual(verification.last?.text, "Посмотри ещё раз")
+        let context = try XCTUnwrap(verification.last?.text)
+        XCTAssertTrue(context.contains("Какой выход на экране?"))
+        XCTAssertTrue(context.contains(#"Ассистент: "9""#))
+        XCTAssertTrue(context.hasSuffix(#"Пользователь: "Посмотри ещё раз""#))
         XCTAssertTrue(verification.first?.text.contains(ScreenRequestDefaults.current.look.followUp) == true)
         XCTAssertTrue(verification.allSatisfy { $0.images.isEmpty })
         XCTAssertEqual(f.capture.captures.map { $0.0 }, [.display, .display])
@@ -1041,6 +1046,163 @@ final class ScreenViewingTests: XCTestCase {
         try await f.ask("Посмотри")
         XCTAssertEqual(f.capture.count, 0)
         XCTAssertTrue(f.speaker.replies.last?.contains("доступ к экрану") == true)
+    }
+
+    func testBareAcceptanceWithoutAnOfferCannotInitiateScreenSharing() {
+        for answer in ["Конечно.", "Да.", "Давай", "Go ahead."] {
+            XCTAssertTrue(ScreenRequestControl.verificationPrompt(answer).isEmpty)
+        }
+        let unrelated = [Turn(role: "assistant", text: "Ты упомянул монитор. Хочешь узнать время?")]
+        XCTAssertTrue(ScreenRequestControl.verificationPrompt("Да.", preceding: unrelated).isEmpty)
+        let changedTopic = [Turn(role: "assistant", text: "Я вижу экран. Хочешь, я поищу погоду?")]
+        XCTAssertTrue(ScreenRequestControl.verificationPrompt("Да.", preceding: changedTopic).isEmpty)
+        let forecast = [Turn(role: "assistant", text: "Хочешь, я посмотрю прогноз погоды?")]
+        XCTAssertFalse(ScreenRequestControl.needsConsentCheck("Ну, посмотри.", after: forecast))
+        XCTAssertTrue(ScreenRequestControl.verificationPrompt("Ну, посмотри.", preceding: forecast).isEmpty)
+        let offer = [Turn(role: "assistant", text: "Могу посмотреть экран. Хочешь?")]
+        XCTAssertTrue(ScreenRequestControl.needsConsentCheck("Если можешь, то да.", after: offer))
+        XCTAssertFalse(ScreenRequestControl.verificationPrompt("Да.", preceding: offer).isEmpty)
+        XCTAssertFalse(ScreenRequestControl.verificationPrompt("Посмотри экран.").isEmpty)
+        XCTAssertFalse(ScreenRequestControl.verificationPrompt("Глянь ещё раз.", followUp: true).isEmpty)
+    }
+
+    func testScreenApprovalUnderstandsShortConsentOnlyInTheCurrentConversation() async throws {
+        for allowTools in [true, false] {
+            let offer = "Могу посмотреть на экран. Хочешь, я помогу?"
+            var steps: [ScriptedEngine.Step] = [
+                { _, _ in Reply(text: offer) }
+            ]
+            steps.append { messages, tools in
+                XCTAssertTrue(tools.isEmpty)
+                XCTAssertEqual(messages.flatMap(\.images).count, 1)
+                return Reply(text: "Вижу открытый документ.")
+            }
+            steps.append { messages, tools in
+                XCTAssertFalse(tools.contains { $0.name == "look_at_screen" })
+                XCTAssertTrue(messages.flatMap(\.images).isEmpty)
+                return Reply(text: "Открою документ из папки.")
+            }
+            let engine = ScriptedEngine(steps, decisions: ["LOOK", "NONE"])
+            let f = try await ScreenFixture([], engine: engine)
+            defer { f.close() }
+            f.workspace.chat.toolsEnabled = allowTools
+            f.enable()
+            let chat = f.workspace.chat
+            chat.draft = "Не могу разобраться в том, что вижу."
+            f.workspace.submit()
+            try await f.data.wait { !chat.busy }
+            try await f.ask("Ну, посмотри.")
+            XCTAssertEqual(f.capture.count, 1)
+            XCTAssertTrue(chat.items.last?.screenInspection == true)
+            try await f.ask("Посмотри договор в папке.")
+            let checks = await engine.decisionInputs
+            XCTAssertEqual(checks.count, 1, "An unrelated folder request does not need another visual decision")
+            let prompt = try XCTUnwrap(checks.first)
+            XCTAssertEqual(prompt.map(\.role), ["system", "user"])
+            let quoted = try XCTUnwrap(prompt.last?.text)
+            XCTAssertTrue(quoted.contains("Не могу разобраться в том, что вижу."))
+            XCTAssertTrue(quoted.contains("Ассистент: \"\(offer)\""))
+            XCTAssertTrue(quoted.hasSuffix(#"Пользователь: "Ну, посмотри.""#))
+            XCTAssertTrue(checks.flatMap { $0 }.allSatisfy { $0.images.isEmpty && $0.calls.isEmpty && $0.reasoning.isEmpty })
+            XCTAssertEqual(f.capture.count, 1)
+        }
+    }
+
+    func testFreshScreenFollowUpReadsTheVisibleDocument() async throws {
+        let first = Data("document header".utf8)
+        let second = Data("current document".utf8)
+        let engine = ScriptedEngine([
+            { messages, _ in
+                XCTAssertEqual(messages.flatMap(\.images), [first])
+                return Reply(text: "На экране открыт договор.")
+            },
+            { messages, _ in
+                XCTAssertEqual(messages.flatMap(\.images), [second])
+                return Reply(text: "Вот полный текст договора.")
+            }
+        ], decisions: ["LOOK", "LOOK"])
+        let f = try await ScreenFixture([], engine: engine)
+        defer { f.close() }
+        f.workspace.chat.toolsEnabled = false
+        f.enable()
+        f.capture.payload = first
+        try await f.ask("Какой документ открыт на экране?")
+        f.capture.payload = second
+        try await f.ask("Прочитай весь документ.")
+
+        let checks = await engine.decisionInputs
+        XCTAssertEqual(checks.count, 2)
+        XCTAssertTrue(checks.last?.last?.text.contains("На экране открыт договор.") == true)
+        XCTAssertEqual(f.capture.count, 2)
+        XCTAssertEqual(f.speaker.replies.last, "Вот полный текст договора.")
+
+        let preceding = [Turn(role: "assistant", text: "На экране открыт договор.")]
+        XCTAssertFalse(ScreenRequestControl.verificationPrompt("Прочитай весь текст.", followUp: true, preceding: preceding).isEmpty)
+        for request in ["Открой следующий файл.", "Открой файл и прочитай его.", "Прочитай документ в папке."] {
+            XCTAssertTrue(ScreenRequestControl.verificationPrompt(request, followUp: true, preceding: preceding).isEmpty, request)
+        }
+    }
+
+    func testConsentToNewSpokenFileOfferDoesNotUseTheRecentScreenFrame() async throws {
+        let engine = ScriptedEngine([
+            { messages, _ in
+                XCTAssertEqual(messages.flatMap(\.images).count, 1)
+                return Reply(text: "Вижу открытый документ.")
+            },
+            { messages, tools in
+                XCTAssertTrue(messages.flatMap(\.images).isEmpty)
+                XCTAssertFalse(tools.contains { ScreenRequestControl.reserved($0.name) })
+                return Reply(text: "Уточни, какой файл открыть.")
+            }
+        ], decisions: ["LOOK", "LOOK"])
+        let f = try await ScreenFixture([], engine: engine)
+        defer { f.close() }
+        f.workspace.chat.toolsEnabled = false
+        f.enable()
+        try await f.ask("Что на экране?")
+        XCTAssertNotNil(f.workspace.chat.recentScreenFrame)
+        f.workspace.chat.rememberSpokenComment("Могу открыть файл.")
+        try await f.ask("Да.")
+
+        let checks = await engine.decisionInputs
+        XCTAssertEqual(checks.count, 1)
+        XCTAssertEqual(f.capture.count, 1)
+        XCTAssertEqual(f.speaker.replies.last, "Уточни, какой файл открыть.")
+    }
+
+    func testShortAnswerRefersToLatestSpokenCommentRatherThanPriorChatOffer() async throws {
+        for offeredScreen in [true, false] {
+            var steps: [ScriptedEngine.Step] = [
+                { _, _ in Reply(text: offeredScreen ? "Прочесть файл?" : "Посмотреть на экран?") }
+            ]
+            if !offeredScreen {
+                steps.append { _, _ in Reply(text: "", calls: [.init(name: "look_at_screen", arguments: [:])]) }
+            }
+            steps.append { messages, _ in
+                XCTAssertEqual(messages.flatMap(\.images).count, offeredScreen ? 1 : 0)
+                return Reply(text: offeredScreen ? "Вижу окно." : "Нужен файл.")
+            }
+            let engine = ScriptedEngine(steps, decisions: ["LOOK"])
+            let f = try await ScreenFixture([], engine: engine)
+            defer { f.close() }
+            f.enable()
+            let chat = f.workspace.chat
+            chat.draft = "С чего начнём?"
+            f.workspace.submit()
+            try await f.data.wait { !chat.busy }
+            let comment = offeredScreen ? "Могу посмотреть на экран." : "Могу открыть файл."
+            chat.rememberSpokenComment(comment)
+            try await f.ask("Давай.")
+            let checks = await engine.decisionInputs
+            XCTAssertEqual(f.capture.count, offeredScreen ? 1 : 0)
+            XCTAssertEqual(checks.count, offeredScreen ? 1 : 0)
+            if offeredScreen {
+                let input = try XCTUnwrap(checks.first?.last?.text)
+                XCTAssertTrue(input.contains(comment))
+                XCTAssertFalse(input.contains("Прочесть файл?"))
+                XCTAssertTrue(input.hasSuffix(#"Пользователь: "Давай.""#))
+            }
+        }
     }
 
     func testRejectedLookCannotCaptureDuringRepair() async throws {
@@ -1815,7 +1977,112 @@ extension ScreenViewingTests {
         XCTAssertNil(f.viewing.comments)
     }
 
-    func testCommentContextFiltersToolsFailuresRecapsAndOldImages() {
+    func testCommentUsesCurrentDialogueAcrossWindowsAndKeepsOnlyTheActiveChat() async throws {
+        let engine = ScriptedEngine([
+            { _, _ in Reply(text: "Встретимся у беседки.") },
+            { _, _ in Reply(text: "Возьмём лодку.") },
+            { _, _ in Reply(text: "К двум часам.") },
+            { messages, _ in
+                XCTAssertTrue(messages.last?.text.contains(ScreenRequestDefaults.current.comments.dialogueRequest) == true)
+                return Reply(text: "Во сколько!")
+            },
+            { messages, tools in
+                XCTAssertTrue(tools.isEmpty)
+                XCTAssertEqual(messages.map(\.role), ["system", "user", "assistant", "user", "assistant", "user", "assistant", "user"])
+                XCTAssertTrue(messages[1].text.contains("Ольха"))
+                XCTAssertTrue(messages[6].text.contains("двум часам"))
+                XCTAssertEqual(messages.flatMap(\.images).count, 1)
+                return Reply(text: "Похоже, на воду лучше выйти пораньше.")
+            },
+            { messages, tools in
+                XCTAssertTrue(tools.isEmpty)
+                XCTAssertEqual(messages.map(\.role), ["system", "user"])
+                XCTAssertFalse(messages.contains { $0.text.contains("Ольха") })
+                XCTAssertTrue(messages.last?.text.contains(ScreenRequestDefaults.current.comments.request) == true)
+                return Reply(text: "[SKIP]")
+            }
+        ])
+        let f = try await ScreenFixture([], engine: engine)
+        defer { f.close() }
+        let workspace = f.workspace
+        f.enable()
+        workspace.chat.settings.contextLimit = 16_384
+        for question in ["Едем на пристань Ольха", "А потом?", "Во сколько?"] {
+            workspace.chat.draft = question
+            workspace.submit()
+            try await f.data.wait { !workspace.chat.busy }
+        }
+        let first = workspace.tab.id
+        workspace.chat.settings.contextLimit = 4_096
+        XCTAssertEqual(workspace.chat.contextLimit, 16_384)
+        let echo = try await workspace.chat.screenComment(jpeg: Data([1]), prompt: "Присмотрись", language: "ru", recognizedText: [])
+        XCTAssertNil(echo, "Do not voice the user's last sentence as a new thought")
+        let app = f.controller()
+        try select("Комментарии к экрану", in: app.companionMenu())
+        try f.capture.changeFrame(0.65)
+        await f.viewing.comments?.check()?.value
+        try await f.data.wait { !f.voice.speakingScreenComment }
+        XCTAssertEqual(workspace.chat.messages.last?.text, "Похоже, на воду лучше выйти пораньше.")
+        await workspace.newChat()
+        XCTAssertNil(f.viewing.comments)
+        workspace.chat.settings.contextLimit = 4_096
+        XCTAssertEqual(workspace.chat.contextLimit, 4_096)
+        try select("Комментарии к экрану", in: app.companionMenu())
+        try f.capture.changeFrame(0.72)
+        await f.viewing.comments?.check()?.value
+        XCTAssertTrue(workspace.chat.messages.isEmpty)
+        await workspace.select(first)
+        XCTAssertEqual(workspace.chat.contextLimit, 16_384)
+        XCTAssertEqual(workspace.chat.messages.last?.text, "Похоже, на воду лучше выйти пораньше.")
+        let remaining = await engine.steps.count
+        XCTAssertEqual(remaining, 0)
+    }
+
+    func testCommentReusesRecapAndBoundsLargeTurnsEvenWithASmallWindow() {
+        let config = ScreenRequestDefaults.current.comments
+        let question = ChatItem(user: true, text: "Старт " + String(repeating: "текст ", count: 3000) + " финиш")
+        let answer = ChatItem(user: false, text: "Последний ответ")
+        let rows = Array(repeating: [question, answer], count: 8).flatMap { $0 }
+        for window in [3072, 4096, 8192, 32_768, 65_536] {
+            let prompt = ScreenCommentPrompt(items: rows[...], jpeg: Data([1]), role: "Собеседница", prompt: config.prompt,
+                language: "ru", recent: [], recognizedText: [], summary: "Контакт — Артём", contextLimit: window)
+            let combined = prompt.turns.map(\.text).joined(separator: "\n")
+            XCTAssertTrue(combined.contains("Контакт — Артём"), "\(window)")
+            XCTAssertTrue(combined.contains("Старт") && combined.contains("финиш"), "\(window)")
+            XCTAssertTrue(combined.contains("Последний ответ"), "\(window)")
+            XCTAssertLessThanOrEqual(ContextMemory.estimatedTokens(prompt.turns) + config.outputLimit, window)
+        }
+    }
+
+    func testLongRoleOCRAndCommentInstructionsShareOneWindowWithHistory() throws {
+        let config = ScreenRequestDefaults.current
+        let image = Data([1, 2, 3])
+        let old = [ChatItem(user: true, text: "Проект называется Зефир."), ChatItem(user: false, text: "Запомнила.")]
+        let long = String(repeating: "абвгд 🚣‍♀️ ", count: 800)
+        for limit in [3072, 4096, 8192, 65_536] {
+            let comment = ScreenCommentPrompt(items: old[...], jpeg: image, role: long, prompt: "Спорь. " + long,
+                language: "ru", recent: Array(repeating: long, count: 5), recognizedText: [long],
+                summary: long, contextLimit: limit)
+            let request = ScreenRequestPrompt(items: old[...], jpeg: image, role: long, language: "ru",
+                question: "С чего начать?" + long + "А сейчас?", recognizedText: [long],
+                windowContext: long, alongside: true, summary: long, contextLimit: limit)
+            for (list, output) in [(comment.turns, config.comments.outputLimit), (request.turns, config.look.outputLimit)] {
+                XCTAssertEqual(list.flatMap(\.images), [image])
+                XCTAssertLessThanOrEqual(ContextMemory.estimatedTokens(list) + output, limit, "window \(limit)")
+                XCTAssertTrue(list.contains { $0.text.contains("Зефир") }, "window \(limit)")
+                XCTAssertFalse(list.contains { $0.text.contains("�") })
+            }
+            XCTAssertTrue(comment.turns.first?.text.contains("Спорь") == true)
+            XCTAssertTrue(comment.turns.last?.text.contains(config.comments.dialogueRequest) == true)
+            let input = try XCTUnwrap(request.turns.last?.text)
+            XCTAssertTrue(input.contains("С чего начать?") && input.contains("А сейчас?"))
+        }
+        for limit in 0...64 {
+            XCTAssertLessThanOrEqual(ScreenDialogueHistory.fit(long, bytes: limit).utf8.count, limit)
+        }
+    }
+
+    func testCommentContextFiltersToolsFailuresAndOldImages() {
         let pixels = Data("only new pixels".utf8)
         var prior = ChatItem(user: false, text: "Ответ второй")
         prior.toolTurns = [Turn(role: "tool", text: "tool secret")]
@@ -1825,13 +2092,13 @@ extension ScreenViewingTests {
             ChatItem(user: true, text: "Удалено", removed: true), ChatItem(user: false, text: "Старая реплика", screenComment: true)
         ]
         let prompt = ScreenCommentPrompt(items: items[...], jpeg: pixels, role: "Собеседница", prompt: "Своя мысль",
-                                         language: "ru", recent: [], recognizedText: ["Проверка"])
+                                         language: "ru", recent: [], recognizedText: ["Проверка"], contextLimit: 4_096)
         XCTAssertEqual(prompt.turns.flatMap(\.images), [pixels])
-        let content = prompt.turns.last?.text ?? ""
-        for wanted in ["Ответ первый", "Вопрос второй", "Ответ второй", "Проверка"] {
+        let content = prompt.turns.map(\.text).joined(separator: "\n")
+        for wanted in ["Вопрос первый", "Ответ первый", "Вопрос второй", "Ответ второй", "Проверка"] {
             XCTAssertTrue(content.contains(wanted))
         }
-        for unwanted in ["Вопрос первый", "Удалено", "Старая реплика", "tool secret"] {
+        for unwanted in ["Удалено", "Старая реплика", "tool secret"] {
             XCTAssertFalse(content.contains(unwanted))
         }
         XCTAssertTrue(prompt.turns.first?.text.contains("Своя мысль") == true)

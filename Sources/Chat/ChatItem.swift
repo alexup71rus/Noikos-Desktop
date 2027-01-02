@@ -1,4 +1,7 @@
 import Foundation
+#if canImport(NoikosSearchKit) && NOIKOS_DOCUMENT_INDEX
+import NoikosSearchKit
+#endif
 
 struct ToolActivity: Identifiable, Codable {
     private(set) var id = UUID()
@@ -27,7 +30,7 @@ struct ToolActivity: Identifiable, Codable {
         switch writeState {
         case .awaitingApproval: "Ждёт подтверждения"
         case .executing: "Выполняется"
-        case .completed: "Готово"
+        case .completed: failed ? "Частично" : "Готово"
         case .declined: "Отменено"
         case .failed: "Ошибка"
         case .unknown: "Результат неизвестен"
@@ -36,7 +39,8 @@ struct ToolActivity: Identifiable, Codable {
     }
 
     static func label(_ name: String) -> String {
-        ChatDefaults.current.activityLabels[name] ?? name
+        if let title = ToolSpec.workspaceTitle(name) { return title }
+        return ChatDefaults.current.activityLabels[name] ?? name
     }
 }
 
@@ -50,6 +54,8 @@ struct SearchPage: Codable, Identifiable {
     var startOffset: Int?
     var revision: String?
     var match: String?
+    // For the interface only. SearchExcerpt builds the model's much smaller payload.
+    var images: [String]?
     var matchLabel: String {
         switch match {
         case "title": " · заголовок"
@@ -85,6 +91,27 @@ struct SearchEvidence: Codable {
     var pages: [SearchPage] = []
     var articles: [KiwixResult] = []
     var unavailable: [String] = []
+    var articlesFirst: Bool?
+
+    var isLocalSearch: Bool {
+        provider == SearchProvider.noikos.rawValue || provider == SearchProvider.noikos.rawValue + " + Kiwix"
+    }
+
+    /// Finalize the order before assigning source numbers in the tool result.
+    /// The transcript can then restore it without persisting an extra query.
+    mutating func rankLocalResults(query: String) {
+#if canImport(NoikosSearchKit) && NOIKOS_DOCUMENT_INDEX
+        guard isLocalSearch, !query.isEmpty else { return }
+        let ranking = NoikosSearchRanking(query: query)
+        let web = pages.map { ($0, ranking.priority(title: $0.title, excerpt: $0.snippet ?? "", match: $0.match)) }
+            .sorted { $0.1 > $1.1 }
+        let books = articles.map { ($0, ranking.priority(title: $0.title, excerpt: $0.text)) }
+            .sorted { $0.1 > $1.1 }
+        pages = web.map { $0.0 }
+        articles = books.map { $0.0 }
+        articlesFirst = books.first.map { $0.1 > (web.first?.1 ?? -1) }
+#endif
+    }
 
     static func web(_ response: String) throws -> Self {
         struct Payload: Decodable {
@@ -156,6 +183,10 @@ struct ChatItem: Identifiable, Codable {
     var attachments: [Attachment] = []
     var activities: [ToolActivity] = []
     var artifacts: [Artifact] = []
+    var creations: [ChatCreation]?
+    var fileReceipts: [String]?
+    var fileEvidence: [FileEvidence]?
+    var fileSearchNote: String?
     var sources: [SearchPage] = []
     var references: [KiwixResult] = []
     var problem: String?
@@ -206,6 +237,16 @@ struct ChatItem: Identifiable, Codable {
             if let payload = try? JSONSerialization.jsonObject(with: Data(turn.text.utf8)) as? [String: Any],
                payload["error"] != nil || payload["isError"] as? Bool == true { return nil }
             return id
+        })
+    }
+
+    /// Only a subsequent successful tool result can supersede a validation error.
+    /// Preserve the original events for inspection and replay.
+    func correctedChecks(before end: Int) -> Set<UUID> {
+        let visible = activities.prefix(end)
+        guard let lastSuccess = visible.lastIndex(where: { !$0.failed && !$0.result.isEmpty }) else { return [] }
+        return Set(visible.prefix(upTo: lastSuccess).compactMap {
+            $0.failed && $0.name == "Проверка вызова" && $0.writeState == nil ? $0.id : nil
         })
     }
 
@@ -265,6 +306,12 @@ struct ToolApproval: Identifiable {
     let id = UUID()
     let title: String
     let detail: String
+    var files: [FolderChanges.File] = []
+    var continuesSearch = false
+    var actionTitle: String {
+        if !files.isEmpty { return files[0].before == nil ? "Создать" : "Изменить" }
+        return continuesSearch ? "Продолжить" : "Разрешить один раз"
+    }
 }
 
 

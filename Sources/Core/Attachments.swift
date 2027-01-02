@@ -49,7 +49,10 @@ struct Attachment: Identifiable, Codable {
         var omittedPDFPages = 0
         switch ext {
         case "xlsx": content = try Workbook.read(url)
-        case "pdf": (content, omittedPDFPages) = try pdf(url, recognizeScans: recognizeScannedPDF)
+        case "pdf":
+            let extracted = try pdf(url, recognizeScans: recognizeScannedPDF)
+            content = extracted.text
+            omittedPDFPages = extracted.omittedPages
         case "rtf": content = try NSAttributedString(url: url, options: [.documentType: NSAttributedString.DocumentType.rtf], documentAttributes: nil).string
         default:
             guard info.contentType?.conforms(to: .text) == true || ["md","txt","csv","tsv","json","yml","yaml","log","xml","swift","py","js","ts","html","css","sql"].contains(ext) else {
@@ -104,13 +107,36 @@ struct Attachment: Identifiable, Codable {
         return (request.results ?? []).compactMap { $0.topCandidates(1).first?.string }.joined(separator: "\n")
     }
 
-    private static func pdf(_ url: URL, recognizeScans: Bool) throws -> (text: String, omittedPages: Int) {
-        guard let document = PDFDocument(url: url), !document.isLocked, document.pageCount <= 60 else {
+    static let workbookTextRevision = "xlsx-2"
+
+    static func libraryText(_ url: URL, recognizeScannedPDF: Bool) throws
+        -> (contents: String, omittedPDFPages: Int, truncated: Bool) {
+        let metadata = try url.resourceValues(forKeys: [.fileSizeKey, .isRegularFileKey])
+        guard metadata.isRegularFile == true, (metadata.fileSize ?? Int.max) <= 32_000_000 else {
+            throw NoikosError("Выберите файл размером до 32 МБ.")
+        }
+        let limit = 2 * 1_024 * 1_024
+        if url.pathExtension.lowercased() == "pdf" {
+            let extracted = try pdf(url, recognizeScans: recognizeScannedPDF, libraryLimit: limit)
+            return (extracted.text.trimmingCharacters(in: .whitespacesAndNewlines),
+                    extracted.omittedPages, extracted.truncated)
+        }
+        guard url.pathExtension.lowercased() == "xlsx" else { throw NoikosError("Поддерживаются PDF и XLSX.") }
+        let extracted = try Workbook.extract(url, textLimit: limit)
+        return (extracted.text.trimmingCharacters(in: .whitespacesAndNewlines), 0, extracted.truncated)
+    }
+
+    private static func pdf(_ url: URL, recognizeScans: Bool, libraryLimit: Int? = nil) throws
+        -> (text: String, omittedPages: Int, truncated: Bool) {
+        guard let document = PDFDocument(url: url), !document.isLocked,
+              libraryLimit != nil || document.pageCount <= 60 else {
             throw NoikosError("Нужен PDF без пароля объёмом до 60 страниц.")
         }
+        let maximumPages = recognizeScans ? 60 : 2_000
+        let pageLimit = libraryLimit == nil ? document.pageCount : min(document.pageCount, maximumPages)
         var result = ""
         var omittedPages = 0
-        for index in 0..<document.pageCount {
+        for index in 0..<pageLimit {
             try Task.checkCancellation()
             guard let page = document.page(at: index) else { continue }
             let text = try autoreleasepool { () throws -> String in
@@ -124,10 +150,22 @@ struct Attachment: Identifiable, Codable {
                 return try recognize(image)
             }
             if !text.isEmpty { result += "\n[Страница \(index + 1)]\n" + text }
-            if result.utf8.count > 400_000 { throw NoikosError("Слишком много текста в PDF.") }
+            let limit = libraryLimit ?? 400_000
+            if result.utf8.count > limit {
+                guard libraryLimit != nil else { throw NoikosError("Слишком много текста в PDF.") }
+                return (prefixDocumentText(result, bytes: limit), omittedPages, true)
+            }
         }
-        return (result, omittedPages)
+        return (result, omittedPages, pageLimit < document.pageCount)
     }
+}
+
+private func prefixDocumentText(_ text: String, bytes: Int) -> String {
+    let utf8 = text.utf8
+    guard utf8.count > bytes else { return text }
+    var end = utf8.index(utf8.startIndex, offsetBy: bytes)
+    while utf8[end] & 0b1100_0000 == 0b1000_0000 { utf8.formIndex(before: &end) }
+    return String(decoding: utf8[..<end], as: UTF8.self)
 }
 
 // Read only cell content. Formulas use Excel's cached value and are never evaluated.
@@ -141,38 +179,78 @@ private final class Workbook: NSObject, XMLParserDelegate {
     private var column = 0
     private var currentColumn = 0
     private var didOverflow = false
+    private var reachedTextLimit = false
+    private var textLimit = 400_000
 
     static func read(_ url: URL) throws -> String {
+        try extract(url, textLimit: nil).text
+    }
+
+    static func extract(_ url: URL, textLimit: Int?) throws -> (text: String, truncated: Bool) {
         let archive = try Archive(url: url, accessMode: .read)
         let workbook = Workbook()
+        workbook.textLimit = textLimit ?? 400_000
         var budget = 32_000_000
-        func parse(_ entry: Entry) throws {
+        func makeParser(_ entry: Entry) throws -> XMLParser {
             guard entry.uncompressedSize <= UInt64(budget) else { throw NoikosError("Слишком большая таблица.") }
             var buffer = Data()
             _ = try archive.extract(entry) { part in
+                guard part.count <= budget else { throw NoikosError("Слишком большая таблица.") }
                 budget -= part.count
-                guard budget >= 0 else { throw NoikosError("Слишком большая таблица.") }
                 buffer.append(part)
             }
             let parser = XMLParser(data: buffer)
-            parser.delegate = workbook
+            parser.shouldProcessNamespaces = true
             parser.shouldResolveExternalEntities = false
-            guard parser.parse(), !workbook.didOverflow else { throw NoikosError("Не удалось прочитать лист XLSX или в нём слишком много ячеек.") }
+            return parser
+        }
+        func parse(_ entry: Entry) throws {
+            let parser = try makeParser(entry)
+            parser.delegate = workbook
+            let parsed = parser.parse()
+            try Task.checkCancellation()
+            let finished = parsed && !workbook.reachedTextLimit
+            let canUsePrefix = textLimit != nil && workbook.reachedTextLimit
+            guard !workbook.didOverflow, finished || canUsePrefix else {
+                throw NoikosError("Не удалось прочитать лист XLSX или в нём слишком много ячеек.")
+            }
         }
         if let strings = archive["xl/sharedStrings.xml"] {
             workbook.stringTable = true
             try parse(strings)
             workbook.stringTable = false
         }
-        let sheets = archive.filter { $0.path.hasPrefix("xl/worksheets/sheet") && $0.path.hasSuffix(".xml") }
-            .sorted { $0.path.localizedStandardCompare($1.path) == .orderedAscending }
-        guard !sheets.isEmpty else { throw NoikosError("Листы XLSX не найдены.") }
-        for sheet in sheets {
+        let metadata = WorkbookSheets()
+        func readMetadata(_ path: String) throws -> Bool {
+            guard let entry = archive[path], entry.uncompressedSize <= 1_048_576,
+                  let parser = try? makeParser(entry) else { try Task.checkCancellation(); return false }
+            parser.delegate = metadata
+            let parsed = parser.parse()
             try Task.checkCancellation()
-            workbook.rows += "\n[\((sheet.path as NSString).lastPathComponent)]\n"
-            try parse(sheet)
+            return parsed
         }
-        return workbook.rows
+        let namedSheets = try readMetadata("xl/workbook.xml") && readMetadata("xl/_rels/workbook.xml.rels")
+            ? metadata.namedSheets : []
+        let namedPaths = Set(namedSheets.map(\.path))
+        let entries = archive.filter { entry in
+            entry.type == .file && (namedPaths.contains(entry.path) ||
+                (entry.path.hasPrefix("xl/worksheets/sheet") && entry.path.hasSuffix(".xml")))
+        }
+        var remaining = Dictionary(entries.map { ($0.path, $0) }, uniquingKeysWith: { first, _ in first })
+        let ordered = namedSheets.compactMap { sheet in
+            remaining.removeValue(forKey: sheet.path).map { (entry: $0, name: sheet.name) }
+        }
+        let fallback = remaining.values
+            .sorted { $0.path.localizedStandardCompare($1.path) == .orderedAscending }
+            .map { (entry: $0, name: ($0.path as NSString).lastPathComponent) }
+        guard !ordered.isEmpty || !fallback.isEmpty else { throw NoikosError("Листы XLSX не найдены.") }
+        for sheet in ordered + fallback {
+            try Task.checkCancellation()
+            workbook.rows += "\n[\(sheet.name)]\n"
+            try parse(sheet.entry)
+            if workbook.reachedTextLimit { return (prefixDocumentText(workbook.rows, bytes: workbook.textLimit), true) }
+        }
+        return (workbook.rows, false)
     }
 
     func parser(_ parser: XMLParser, didStartElement name: String, namespaceURI: String?, qualifiedName: String?,
@@ -198,12 +276,56 @@ private final class Workbook: NSObject, XMLParserDelegate {
         case "row": rows += "\n"
         case "c" where !stringTable:
             let position = max(column + 1, currentColumn)
-            rows += String(repeating: "\t", count: max(0, position - max(1, column)))
+            rows += String(repeating: " | ", count: max(0, position - max(1, column)))
             column = position
             if kind == "s", let index = Int(value), shared.indices.contains(index) { rows += shared[index] }
             else { rows += value }
         default: break
         }
-        if rows.utf8.count > 400_000 || shared.count > 200_000 { didOverflow = true; parser.abortParsing() }
+        if shared.count > 200_000 { didOverflow = true }
+        if rows.utf8.count > textLimit { reachedTextLimit = true }
+        if didOverflow || reachedTextLimit || Task.isCancelled { parser.abortParsing() }
+    }
+}
+
+private final class WorkbookSheets: NSObject, XMLParserDelegate {
+    private var sheets: [(name: String, relationship: String)] = []
+    private var paths: [String: String] = [:]
+
+    var namedSheets: [(name: String, path: String)] {
+        sheets.compactMap { sheet in paths[sheet.relationship].map { (sheet.name, $0) } }
+    }
+
+    func parser(_ parser: XMLParser, didStartElement name: String, namespaceURI: String?, qualifiedName: String?,
+                attributes attr: [String: String] = [:]) {
+        switch name {
+        case "sheet":
+            guard let title = attr["name"], !title.isEmpty,
+                  let relationship = attr.first(where: { $0.key.hasSuffix(":id") })?.value else { return }
+            sheets.append((title, relationship))
+        case "Relationship":
+            guard attr["TargetMode"]?.caseInsensitiveCompare("External") != .orderedSame,
+                  attr["Type"]?.hasSuffix("/worksheet") == true, let id = attr["Id"],
+                  let target = attr["Target"], let path = Self.packagePath(target) else { return }
+            paths[id] = path
+        default: break
+        }
+    }
+
+    private static func packagePath(_ target: String) -> String? {
+        guard let url = URLComponents(string: target), url.scheme == nil, url.host == nil,
+              url.query == nil, url.fragment == nil, !url.path.isEmpty,
+              !url.path.contains("\\"), !url.path.contains("\0") else { return nil }
+        var components = url.path.hasPrefix("/") ? [] : ["xl"]
+        for component in url.path.split(separator: "/") {
+            switch component {
+            case ".": continue
+            case "..":
+                guard !components.isEmpty else { return nil }
+                components.removeLast()
+            default: components.append(String(component))
+            }
+        }
+        return components.isEmpty ? nil : components.joined(separator: "/")
     }
 }

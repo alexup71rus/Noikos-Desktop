@@ -48,6 +48,7 @@ enum NoikosDesktopApplication {
 @MainActor
 final class ApplicationController: NSObject, NSApplicationDelegate, ObservableObject, NSWindowDelegate {
     private(set) lazy var workspace = DesktopWorkspace(models: ModelCatalog(), skills: SkillLibrary(), hub: ToolHub())
+    private(set) lazy var chatArtifactCards = ChatArtifactCards(stateStore: workspace.artifactStateStore)
     private(set) lazy var localServer = LocalModelServer(workspace: workspace)
     private let menuIcon = MenuBarIcon()
     private var statusItem: NSStatusItem!
@@ -410,6 +411,11 @@ final class ApplicationController: NSObject, NSApplicationDelegate, ObservableOb
         if window === settingsWindow, window.isVisible, !window.isOnActiveSpace, window.attachedSheet == nil {
             window.orderOut(nil)
         }
+        // Lower Settings before ordering a card or chat forward. AppKit
+        // does not reorder windows from different levels against each other.
+        if window !== settingsWindow && settingsWindow?.attachedSheet == nil {
+            settingsWindow?.level = .normal
+        }
         window.makeKeyAndOrderFront(nil)
         updateSettingsLevel()
         var top = window
@@ -422,7 +428,8 @@ final class ApplicationController: NSObject, NSApplicationDelegate, ObservableOb
     // Elevate it only inside the active app, leaving sheets of the chat accessible.
     private func updateSettingsLevel() {
         guard let settingsWindow else { return }
-        let aboveChat = NSApp.isActive && chatWindow?.isVisible == true && chatWindow?.attachedSheet == nil
+        let focusInSettings = settingsWindow.isKeyWindow || settingsWindow.attachedSheet?.isKeyWindow == true
+        let aboveChat = NSApp.isActive && focusInSettings && chatWindow?.isVisible == true && chatWindow?.attachedSheet == nil
         let level = aboveChat ? NSWindow.Level(rawValue: NSWindow.Level.normal.rawValue + 1) : .normal
         if settingsWindow.level != level { settingsWindow.level = level }
     }
@@ -447,6 +454,7 @@ final class ApplicationController: NSObject, NSApplicationDelegate, ObservableOb
         guard let window = notification.object as? NSWindow, let index = desktopWindows.firstIndex(of: window) else { return }
         desktopWindows.remove(at: index)
         desktopWindows.append(window)
+        updateSettingsLevel()
     }
 
     func windowWillClose(_ notification: Notification) {
@@ -496,6 +504,7 @@ final class ApplicationController: NSObject, NSApplicationDelegate, ObservableOb
             let window = NSWindow(contentRect: .init(x: 0, y: 0, width: 858, height: 632),
                                   styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView], backing: .buffered, defer: false)
             window.title = "Настройки Noikos"
+            window.tabbingMode = .disallowed
             window.delegate = self
             window.toolbarStyle = .unified
             window.isReleasedWhenClosed = false
@@ -515,23 +524,66 @@ final class ApplicationController: NSObject, NSApplicationDelegate, ObservableOb
 
     func openCard(_ id: String) {
         Task {
-            do { present(try await workspace.chat.openCard(id)) }
+            do { present(try await workspace.chat.openCard(id), standaloneSkillID: id) }
             catch { workspace.message = error.localizedDescription }
         }
     }
 
-    @discardableResult
-    func present(_ card: Artifact, transferring contents: NSView? = nil) -> NSWindow {
+    func openSavedCard(_ id: UUID) {
+        do {
+            let item = try workspace.skills.savedCards.open(id)
+            guard let card = item.artifact else { return }
+            present(card, standaloneSkillID: item.standaloneID)
+        } catch {
+            workspace.message = error.localizedDescription
+        }
+    }
+
+    private func standaloneWindow(_ id: String) -> NSWindow? {
+        desktopWindows.first { $0.identifier?.rawValue == "Noikos.Card." + id }
+    }
+
+    func closeSavedCard(_ item: ChatCreation) {
+        standaloneWindow(item.standaloneID)?.close()
+    }
+
+    func openChatCard(_ card: Artifact, in chatID: UUID, photo: Data? = nil) {
         hidePanel()
+        chatArtifactCards.open(card, in: chatID, photo: photo, present: { present(card, transferring: $0) },
+                               focus: bringForward)
+    }
+
+    func removeSavedCard(_ item: ChatCreation) {
+        do {
+            try workspace.skills.savedCards.delete(item.id)
+            closeSavedCard(item)
+            workspace.artifactStateStore.removeStandalone(item.standaloneID)
+        } catch {
+            workspace.message = error.localizedDescription
+        }
+    }
+
+    @discardableResult
+    func present(_ card: Artifact, transferring contents: NSView? = nil, standaloneSkillID: String? = nil) -> NSWindow {
+        hidePanel()
+        if let standaloneSkillID, let window = standaloneWindow(standaloneSkillID) {
+            bringForward(window)
+            return window
+        }
         let window = NSWindow(contentRect: .init(x: 0, y: 0, width: 540, height: min(660, max(490, card.height))),
                               styleMask: [.titled, .closable, .resizable], backing: .buffered, defer: false)
+        if let standaloneSkillID { window.identifier = NSUserInterfaceItemIdentifier("Noikos.Card." + standaloneSkillID) }
         window.title = card.title
+        window.tabbingMode = .disallowed
         window.minSize = .init(width: 402, height: 385)
         window.isReleasedWhenClosed = false
         if let contents {
             window.contentView = contents
         } else {
-            let host = NSHostingView(rootView: ArtifactCard(card: card, expanded: true).environmentObject(self))
+            let host = NSHostingView(rootView: ArtifactCardContents(
+                card: card, photo: nil, scope: standaloneSkillID.map(ArtifactStateScope.standalone),
+                stateStore: workspace.artifactStateStore
+            ).frame(maxWidth: .infinity, maxHeight: .infinity).desktopPalette())
             host.sizingOptions = []
             window.contentView = host
         }

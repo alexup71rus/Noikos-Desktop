@@ -44,24 +44,39 @@ enum LocalGeneration {
         guard contextLimit >= minimumNativeContext else { throw LocalEngineError.context }
         let system = messages.filter { $0.role == "system" }
         let conversation = messages.filter { $0.role != "system" }
-        let formatted = try history == nil
-            ? prompt.render(system: system, conversation: conversation, tools: tools)
-            : prompt.historyPrefix(system: system, conversation: conversation, tools: tools)
+        let formatted: String
+        let requestedOutput = options.maxOutputTokens.map { max(1, $0) } ?? contextLimit
+        let minimumOutput = min(ContextUsage.reserve(in: contextLimit), requestedOutput)
+        let media: VisionInput?
+        if let projector, history == nil, options.contextUse == .oneShot, tools.isEmpty,
+           imageData.count == 1, let screen = options.screenHistory {
+            // The projector knows the exact cost of this frame and template.
+            // Only the chosen input goes through vision inference and decoding.
+            (formatted, media) = try fitScreen(screen, limit: contextLimit - min(requestedOutput, contextLimit / 4)) { turns in
+                try cancellation.check()
+                let rendered = try prompt.render(system: system, conversation: turns, tools: [])
+                let input = try VisionInput(prompt: rendered, images: imageData, projector: projector,
+                                            pixelLimit: options.imagePixelLimit, cancellation: cancellation)
+                return (rendered, input)
+            }
+        } else {
+            formatted = try history == nil
+                ? prompt.render(system: system, conversation: conversation, tools: tools)
+                : prompt.historyPrefix(system: system, conversation: conversation, tools: tools)
+            media = try projector.map {
+                try VisionInput(prompt: formatted, images: imageData, projector: $0,
+                                pixelLimit: options.imagePixelLimit, cancellation: cancellation)
+            }
+        }
         if model.family == .template {
             prompt.templateStartsInThought = formatted.suffix(128).trimmingCharacters(in: .whitespacesAndNewlines)
                 .hasSuffix(prompt.thoughtMarkers.0)
         }
         prompt.continuesToolTurn = model.family == .gemma4 && formatted.hasSuffix(LocalGemma4.thoughtPrefix)
-        let requestedOutput = options.maxOutputTokens.map { max(1, $0) } ?? contextLimit
-        let minimumOutput = min(ContextUsage.reserve(in: contextLimit), requestedOutput)
         let tokens: [llama_token]
-        let media: VisionInput?
-        if let projector {
-            media = try VisionInput(prompt: formatted, images: imageData, projector: projector,
-                                    pixelLimit: options.imagePixelLimit, cancellation: cancellation)
+        if media != nil {
             tokens = []
         } else {
-            media = nil
             var requiredTokens: Int?
             do {
                 tokens = try Self.promptTokens(formatted, vocab: model.vocab, maxTokens: contextLimit - minimumOutput) { count in
@@ -290,6 +305,29 @@ enum LocalGeneration {
         }
         try cancellation.check()
         return .reply(try output.finish(reachedOutputLimit: reachedOutputLimit, emit: onText))
+    }
+
+    /// Normally the whole conversation fits. Otherwise measure the fixed
+    /// part and interpolate between actual token counts. Bound the number
+    /// of tokenizations for uneven text (e.g. a long log after a short chat).
+    private static func fitScreen(_ history: ScreenDialogueHistory, limit: Int,
+                                  encode: ([Turn]) throws -> (String, VisionInput)) throws -> (String, VisionInput) {
+        func measure(_ bytes: Int) throws -> (bytes: Int, cost: Int, input: (String, VisionInput)) {
+            let input = try encode(history.conversation(bytes: bytes))
+            return (bytes, max(input.1.tokens, input.1.positions), input)
+        }
+        let full = try measure(history.maximumBytes)
+        if full.cost <= limit || full.bytes == 0 { return full.input }
+        var high = (bytes: full.bytes, cost: full.cost)
+        var low = try measure(0)
+        for _ in 0..<4 {
+            guard limit - low.cost > 32, high.bytes - low.bytes > 32 else { break }
+            let fraction = Double(limit - low.cost) / Double(high.cost - low.cost)
+            let next = try measure(low.bytes + Int(Double(high.bytes - low.bytes) * fraction * 0.97))
+            if next.cost <= limit { low = next }
+            else { high = (next.bytes, next.cost) }
+        }
+        return low.input
     }
 
     private static func promptTokens(

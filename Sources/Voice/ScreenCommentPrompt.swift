@@ -1,38 +1,58 @@
 import Foundation
 
-/// A background observation is independent of the conversation transcript.
-/// Only the three most recent visible messages and one fresh frame can enter it.
+/// Preserve the speakers and chronology of the active conversation. There is
+/// just one frame, with no tool transcripts, reasoning or historical attachments.
 struct ScreenCommentPrompt {
-    let turns: [Turn]
+    let history: ScreenDialogueHistory
+    var turns: [Turn] { history.turns }
 
     init(items: ArraySlice<ChatItem>, jpeg: Data, role: String, prompt: String,
-         language: String, recent: [String], recognizedText: [String]) {
+         language: String, recent: [String], recognizedText: [String],
+         summary: String = "", contextLimit: Int, family: ModelFamily? = nil) {
         let config = ScreenRequestDefaults.current
-        let instructions = DefaultResources.render(config.comments.system.joined(separator: "\n"), [
-            "role": LocalPrompt.escape(String(role.prefix(480))),
-            "language": VoiceDefaults.shared.language(language).name,
-            "prompt": LocalPrompt.escape(String(prompt.prefix(config.comments.promptLimit)))
-        ])
-        var context = [String]()
-        var end = items.endIndex
-        while end - 2 >= items.startIndex && context.count < 3 {
-            end -= 2
-            let question = items[end], answer = items[end + 1]
-            guard question.user, !answer.user, question.removed != true, answer.removed != true,
-                  !answer.isLegacyScreenEvent, answer.problem == nil, !answer.failedToolResponse,
-                  answer.interruption == nil, !answer.text.isEmpty, !question.text.isEmpty else { continue }
-            context.append("Ты: " + String(answer.text.suffix(300)))
-            if context.count < 3 { context.append("Собеседник: " + String(question.text.suffix(300))) }
+        let language = VoiceDefaults.shared.language(language).name
+        func system(role: String, instruction: String) -> String {
+            DefaultResources.render(config.comments.system.joined(separator: "\n"),
+                                    ["role": role, "language": language, "prompt": instruction])
         }
+        // Keep the editable instruction and the final task even when every
+        // optional field is full. Recent speech is more useful than OCR.
+        let hasHistory = !items.isEmpty || !summary.isEmpty
+        // The small local vision model tends to skip specific requests when
+        // asked only for a general impression. Keep casual comments unchanged.
+        let request: String
+        if !hasHistory {
+            request = config.comments.request
+        } else if family == .lfm3, prompt != config.comments.prompt {
+            request = config.comments.focusedDialogueRequest
+        } else {
+            request = config.comments.dialogueRequest
+        }
+        var room = ScreenDialogueHistory.textRoom(limit: contextLimit, output: config.comments.outputLimit,
+                                                   hasHistory: hasHistory)
+        room = max(0, room - system(role: "", instruction: "").utf8.count - request.utf8.count)
+        let instruction = ScreenDialogueHistory.fit(LocalPrompt.escape(String(prompt.prefix(config.comments.promptLimit))),
+                                                     bytes: room * 2 / 3)
+        room -= instruction.utf8.count
+        let role = ScreenDialogueHistory.fit(LocalPrompt.escape(role), bytes: min(1_800, recent.isEmpty ? room : room / 2))
+        room -= role.utf8.count
         var input = [String]()
-        if !context.isEmpty { input.append("Недавний разговор:\n" + context.reversed().joined(separator: "\n")) }
-        if !recent.isEmpty { input.append("Твои предыдущие комментарии:\n" + recent.suffix(3).joined(separator: "\n")) }
-        if !recognizedText.isEmpty {
-            input.append(config.look.recognizedTextLabel + ": " + String(recognizedText.joined(separator: " ").prefix(480)))
+        if !recent.isEmpty, room > 90 {
+            let lines = recent.suffix(config.comments.unansweredLimit).joined(separator: "\n")
+            let spoken = "Твои реплики вслух:\n" + ScreenDialogueHistory.fit(LocalPrompt.escape(lines),
+                                                                           bytes: min(1_800, room - 48))
+            input.append(spoken)
+            room -= spoken.utf8.count + 2
         }
-        input.append(config.comments.request)
-        turns = [Turn(role: "system", text: instructions),
-                 Turn(role: "user", text: LocalPrompt.escape(input.joined(separator: "\n\n")), images: [jpeg])]
+        let label = config.look.recognizedTextLabel + ": "
+        if !recognizedText.isEmpty, room > label.utf8.count + 60 {
+            input.append(label + ScreenDialogueHistory.fit(LocalPrompt.escape(recognizedText.joined(separator: " ")),
+                                                           bytes: min(960, room - label.utf8.count - 2)))
+        }
+        input.append(request)
+        history = ScreenDialogueHistory(items: items, summary: summary, instructions: system(role: role, instruction: instruction),
+                                        frame: input.joined(separator: "\n\n"), jpeg: jpeg,
+                                        contextLimit: contextLimit, outputLimit: config.comments.outputLimit)
     }
 
     static func spokenText(_ reply: Reply, recent: [String]) -> String? {

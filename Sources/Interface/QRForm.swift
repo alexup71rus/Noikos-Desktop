@@ -4,15 +4,22 @@ struct QRForm: View {
     private enum ContactField { case phone, email }
 
     private let photo: Data?
-    @State private var mode: QRSeed.Kind
-    @State private var fields: [QRSeed.Kind: String]
-    @State private var phone = ""
-    @State private var email = ""
+    @StateObject private var editing: QRCardEditingState
+    private var mode: QRSeed.Kind {
+        get { editing.mode }
+        nonmutating set { editing.mode = newValue }
+    }
+    private var fields: [QRSeed.Kind: String] {
+        get { editing.fields }
+        nonmutating set { editing.fields = newValue }
+    }
+    private var phone: String { editing.phone }
+    private var email: String { editing.email }
     @State private var showsPhone = false
     @State private var showsEmail = false
     @FocusState private var contactFocus: ContactField?
     @State private var password = ""
-    @State private var open = false
+    private var open: Bool { editing.open }
     @State private var result = ""
     @State private var problem: String?
     @State private var importing = false
@@ -20,10 +27,9 @@ struct QRForm: View {
     @State private var copied: String?
     @Environment(\.colorScheme) private var scheme
 
-    init(seed: QRSeed, photo: Data?) {
+    init(seed: QRSeed, photo: Data?, stateKey: ArtifactStateStore.Key? = nil, stateStore: ArtifactStateStore = .shared) {
         self.photo = photo
-        _mode = State(initialValue: photo == nil ? seed.kind : .scan)
-        _fields = State(initialValue: [seed.kind: seed.value])
+        _editing = StateObject(wrappedValue: QRCardEditingState(seed: seed, mode: photo == nil ? seed.kind : .scan, key: stateKey, store: stateStore))
     }
 
     private var code: String {
@@ -47,7 +53,7 @@ struct QRForm: View {
 
     var body: some View {
         VStack(spacing: 12) {
-            ChoiceBar(title: "Тип", choices: QRSeed.Kind.allCases, selection: $mode, compact: true) { kind in
+            ChoiceBar(title: "Тип", choices: QRSeed.Kind.allCases, selection: $editing.mode, compact: true) { kind in
                 switch kind {
                 case .url: Text("Ссылка")
                 case .text: Text("Текст")
@@ -83,7 +89,7 @@ struct QRForm: View {
                     TextField("Сеть Wi-Fi", text: field)
                     HStack {
                         if !open { SecureField("Пароль", text: $password) }
-                        Toggle("Без пароля", isOn: $open)
+                        Toggle("Без пароля", isOn: $editing.open)
                     }
                     Text("Пароль остаётся в карточке.").font(.caption).foregroundStyle(.secondary)
                 case .contact:
@@ -136,11 +142,11 @@ struct QRForm: View {
         let phoneVisible = showsPhone || !phone.isEmpty
         let emailVisible = showsEmail || !email.isEmpty
         if phoneVisible {
-            TextField("Телефон", text: $phone)
+            TextField("Телефон", text: $editing.phone)
                 .focused($contactFocus, equals: .phone)
         }
         if emailVisible {
-            TextField("Почта", text: $email)
+            TextField("Почта", text: $editing.email)
                 .autocorrectionDisabled()
                 .focused($contactFocus, equals: .email)
         }

@@ -29,6 +29,7 @@ final class DesktopWorkspace: ObservableObject {
     let hub: ToolHub
     let engine: any ChatInference
     private let directory: URL
+    let artifactStateStore: ArtifactStateStore
     private let adapters: URL?
     private let defaults: UserDefaults
     private let selectionKey = "conversation.selected"
@@ -61,6 +62,9 @@ final class DesktopWorkspace: ObservableObject {
         self.hub = hub
         self.engine = engine
         self.directory = directory
+        let defaultHistory = DesktopPaths.root.appending(path: "Conversations")
+        self.artifactStateStore = directory.standardizedFileURL.path == defaultHistory.standardizedFileURL.path
+            ? .shared : ArtifactStateStore(root: directory.appending(path: ".ArtifactState", directoryHint: .isDirectory))
         self.adapters = adapters
         self.defaults = defaults
         roles = AssistantRoles(defaults: defaults)
@@ -78,6 +82,7 @@ final class DesktopWorkspace: ObservableObject {
         let chat = ChatSession(catalog: models, skills: skills, hub: hub, engine: engine,
                                defaults: defaults, store: store, studioAdapterDirectory: adapters, roles: roles,
                                loadInBackground: current != nil)
+        chat.bindFolder(to: id, defaults: defaults)
         tab = Tab(id: id, chat: chat)
         modelMemory = ModelMemory(models: models, engine: engine, defaults: defaults, chat: chat)
         observeChat()
@@ -183,7 +188,10 @@ final class DesktopWorkspace: ObservableObject {
         changingMessage = true
         defer { changingMessage = false }
         let oldTitle = automaticTitle
+        let oldCards = Set(chat.items.flatMap { $0.artifactIDs })
         try await chat.changeMessage(item, to: text)
+        let remainingCards = Set(chat.items.flatMap { $0.artifactIDs })
+        artifactStateStore.removeCards(oldCards.subtracting(remainingCards), in: tab.id)
         if !chat.hasTranscript {
             screenViewing?.endSharing()
             conversations.removeAll { $0.id == tab.id }
@@ -196,11 +204,18 @@ final class DesktopWorkspace: ObservableObject {
         }
     }
 
+    private func forgetChat(_ id: UUID) {
+        ChatFolder.remove(id, in: defaults, documents: chat.hub.documents)
+        artifactStateStore.removeChat(id)
+    }
+
     func newChat() async {
         guard !navigationBlocked else { return }
-        if !chat.loadingHistory && !chat.hasTranscript && !chat.hasUnavailableHistory && chat.draft.isEmpty && chat.attachments.isEmpty {
+        if !chat.loadingHistory && !chat.hasTranscript && !chat.hasUnavailableHistory &&
+            chat.draft.isEmpty && chat.attachments.isEmpty && chat.chatFolder == nil {
             screenViewing?.endSharing()
             chat.clearDraftScreenContext()
+            chat.updateFolder(nil)
             conversations.removeAll { $0.id == tab.id }
             roles.select(nil)
             chat.selectedSkill = nil
@@ -224,18 +239,22 @@ final class DesktopWorkspace: ObservableObject {
         let old = tab
         do { try await old.chat.pauseHistory(discarding: false) }
         catch { message = error.localizedDescription; return }
-        let hasDraft = !old.chat.draft.isEmpty || !old.chat.attachments.isEmpty
+        let hasDraft = !old.chat.draft.isEmpty || !old.chat.attachments.isEmpty ||
+            (!old.chat.hasTranscript && old.chat.chatFolder != nil)
         let hasToolSelection = old.chat.selectedSkill != nil || old.chat.selectedGroup != nil
         if hasDraft || (old.chat.hasTranscript && hasToolSelection) {
             drafts[old.id] = Draft(text: old.chat.draft, attachments: old.chat.attachments,
                                    skill: old.chat.selectedSkill, group: old.chat.selectedGroup)
             if hasDraft && !conversations.contains(where: { $0.id == old.id }) {
                 let text = old.chat.draft.split(whereSeparator: \.isWhitespace).joined(separator: " ")
-                let preview = text.isEmpty ? old.chat.attachments.first?.name ?? "" : String(text.prefix(60))
+                let preview = text.isEmpty
+                    ? old.chat.attachments.first?.name ?? old.chat.chatFolder?.name ?? ""
+                    : String(text.prefix(60))
                 let title = preview.isEmpty ? "Черновик" : "Черновик · " + preview
                 conversations.insert(.init(id: old.id, title: title, modified: .now, roleID: roles.selection), at: 0)
             }
         } else if !old.chat.hasTranscript && !old.chat.hasUnavailableHistory {
+            old.chat.updateFolder(nil)
             conversations.removeAll { $0.id == old.id }
         }
         await activate(id)
@@ -251,6 +270,7 @@ final class DesktopWorkspace: ObservableObject {
         let session = ChatSession(catalog: models, skills: skills, hub: hub, engine: engine, defaults: defaults,
                                   store: store, studioAdapterDirectory: adapters, roles: roles,
                                   loadInBackground: conversations.contains { $0.id == id })
+        session.bindFolder(to: id, defaults: defaults)
         if let draft = drafts.removeValue(forKey: id) {
             session.draft = draft.text
             session.attachments = draft.attachments
@@ -311,6 +331,8 @@ final class DesktopWorkspace: ObservableObject {
             return
         }
         let removed = ids.subtracting(failed)
+        for id in removed { forgetChat(id) }
+        if all { artifactStateStore.removeChats(keeping: failed) }
         conversations.removeAll { removed.contains($0.id) }
         for id in removed { drafts[id] = nil }
         if removed.contains(current) {
@@ -348,6 +370,17 @@ final class DesktopWorkspace: ObservableObject {
 
     func attachImage(_ data: Data) {
         readAttachments(count: 1) { [try Attachment.photo(data, name: "Из буфера")] }
+    }
+
+    func attachFolder(_ url: URL) {
+        guard !blocked else { return }
+        reading = true
+        Task {
+            defer { reading = false; focus += 1 }
+            do { try await chat.attachFolder(url) }
+            catch is CancellationError {}
+            catch { message = error.localizedDescription }
+        }
     }
 
     func attach(_ urls: [URL]) {

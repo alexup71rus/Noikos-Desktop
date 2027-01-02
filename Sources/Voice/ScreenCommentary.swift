@@ -237,7 +237,7 @@ final class ScreenCommentary: ObservableObject {
             : []
         guard available, frame.accessValid() else { return }
         let result = try await chat.screenComment(jpeg: frame.jpeg, prompt: viewing.commentPrompt,
-            language: dialogue.choice.language, recent: chat.recentScreenRemarks, recognizedText: text)
+            language: dialogue.choice.language, recognizedText: text)
         guard available, frame.accessValid() else { return }
         warning = nil
         guard let result else {

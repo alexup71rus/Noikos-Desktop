@@ -74,6 +74,12 @@ struct ChatGuidance: Codable, Equatable, Sendable {
         if tools.isEmpty && !hasSkill && !atLimit {
             instructions.append(rules.textOnly)
         }
+        if names.contains("write_files") {
+            instructions.append("На просьбу что-то изменить сначала вызови подходящий инструмент. Прочитай содержимое перед правкой. Не выдумывай результаты.")
+        }
+        if names.contains("read_chat_creation"), !names.contains("edit_chat_creation") {
+            instructions.append("Чтобы продолжить работу над карточкой или документом, сначала вызови read_chat_creation. Сохрани функциональность при правке.")
+        }
         if atLimit {
             instructions.append(rules.exhausted)
         }

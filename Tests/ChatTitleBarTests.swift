@@ -3,6 +3,52 @@ import XCTest
 @testable import NoikosDesktop
 
 final class ChatTitleBarTests: XCTestCase {
+    #if canImport(NoikosSearchKit) && NOIKOS_DOCUMENT_INDEX
+    @MainActor func testSearchShortcutOpensFromConversation() async throws {
+        _ = NSApplication.shared
+        let data = try ChatFixture()
+        defer { data.close() }
+        try await data.withModel()
+        let workspace = data.workspace(ScriptedEngine([]))
+        let draft = "Сколько скинуть каждому?"
+        workspace.chat.draft = draft
+        let app = ApplicationController(workspace: workspace, dialogue: VoiceDialogue(
+            input: TestMicrophone(), output: TestSpeaker(), defaults: data.defaults
+        ))
+        let window = DesktopChat.makeWindow(workspace: workspace, app: app)
+        defer { window.orderOut(nil); window.contentViewController = nil }
+        window.setFrameOrigin(NSPoint(x: -6000, y: -6000))
+        window.alphaValue = 0
+        window.orderFront(nil)
+        func composer(in view: NSView) -> MessageEditor.Editor? {
+            if let editor = view as? MessageEditor.Editor { return editor }
+            for child in view.subviews {
+                if let editor = composer(in: child) { return editor }
+            }
+            return nil
+        }
+        let root = try XCTUnwrap(window.contentView)
+        try await data.wait { composer(in: root) != nil }
+        let editor = try XCTUnwrap(composer(in: root))
+        XCTAssertTrue(window.makeFirstResponder(editor))
+        XCTAssertEqual(editor.string, draft)
+        let commandK = try XCTUnwrap(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: .command,
+            timestamp: 0, windowNumber: window.windowNumber, context: nil, characters: "k", charactersIgnoringModifiers: "k",
+            isARepeat: false, keyCode: 40))
+        XCTAssertTrue(window.performKeyEquivalent(with: commandK))
+        try await data.wait { window.attachedSheet != nil }
+        let sheet = try XCTUnwrap(window.attachedSheet)
+        defer { if window.attachedSheet != nil { window.endSheet(sheet) } }
+        let escape = try XCTUnwrap(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [],
+            timestamp: 0, windowNumber: sheet.windowNumber, context: nil,
+            characters: "\u{1B}", charactersIgnoringModifiers: "\u{1B}", isARepeat: false, keyCode: 53))
+        XCTAssertTrue(sheet.performKeyEquivalent(with: escape))
+        try await data.wait { window.attachedSheet == nil }
+        XCTAssertEqual(editor.string, draft)
+        XCTAssertEqual(workspace.chat.draft, draft)
+    }
+    #endif
+
     @MainActor func testSystemToolbarKeepsChatOutsideWindowDragRegions() async throws {
         _ = NSApplication.shared
         let data = try ChatFixture()
@@ -25,8 +71,8 @@ final class ChatTitleBarTests: XCTestCase {
             try await data.wait {
                 frame.layoutSubtreeIfNeeded()
                 let controls = window.toolbar?.visibleItems?.compactMap(\.view) ?? []
-                // Sidebar, model, role, new chat and (with the sidebar) clear history.
-                // Settings stay in the sidebar and the app menu.
+                // Search and cards now live in the composer. The title bar
+                // holds sidebar, model, role, new chat and optional clear.
                 return controls.count == (sidebar ? 5 : 4) &&
                     controls.allSatisfy { $0.window === window && !$0.isHiddenOrHasHiddenAncestor }
             }

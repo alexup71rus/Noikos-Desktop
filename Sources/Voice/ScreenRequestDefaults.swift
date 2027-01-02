@@ -3,7 +3,10 @@ import Foundation
 struct ScreenRequestDefaults: Decodable {
     static let current: Self = {
         let config = DefaultResources.load(Self.self, "ScreenViewing")
-        precondition(!config.look.neverCapture.isEmpty && config.look.neverCapture.allSatisfy {
+        let reference = config.look.reference
+        let patterns = [reference.display, reference.visualContext, reference.observation, reference.shortReply,
+                        reference.quotation, reference.decline, reference.otherSource, reference.externalSource] + config.look.neverCapture
+        precondition(!config.look.neverCapture.isEmpty && patterns.allSatisfy {
             !$0.isEmpty && (try? NSRegularExpression(pattern: $0)) != nil
         }, "Invalid screen exclusions in ScreenViewing.json")
         let intervals = config.comments.intervalSteps
@@ -23,9 +26,9 @@ struct ScreenRequestDefaults: Decodable {
     }
 
     struct Comments: Decodable {
-        let prompt, request: String
+        let prompt, request, dialogueRequest, focusedDialogueRequest: String
         let system: [String]
-        let contextLimit, promptLimit, outputLimit: Int
+        let promptLimit, outputLimit: Int
         let minimumIntervalSeconds, maximumIntervalSeconds: Int
         let intervalSteps: [Int]
         let unansweredLimit, maximumAttempts, errorRetrySeconds, idleSeconds, timeoutSeconds: Int
@@ -49,6 +52,10 @@ struct ScreenRequestDefaults: Decodable {
         let toolInstruction: String
         let unavailableInstruction: String
         let standaloneVerification: String
+        struct Reference: Decodable {
+            let display, visualContext, observation, otherSource, externalSource, decline, shortReply, quotation: String
+        }
+        let reference: Reference
         let neverCapture: [String]
         let followUp: String
         let followUpSeconds: TimeInterval

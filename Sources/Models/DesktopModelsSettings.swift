@@ -166,7 +166,7 @@ struct DesktopModelsSettings: View {
         if catalog.downloading != nil || !catalog.paused.isEmpty {
             Section("Загрузки") {
                 if let model = catalog.downloading { activeDownload(model) }
-                ForEach(catalog.paused) { item in
+                ForEach(catalog.paused.filter { $0.id != catalog.downloading?.id }) { item in
                     pausedDownload(item)
                 }
             }

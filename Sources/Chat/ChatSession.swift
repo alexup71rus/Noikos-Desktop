@@ -52,6 +52,8 @@ final class ChatSession: ObservableObject {
     @Published var approval: ToolApproval?
     @Published var skillDraft: SkillDraft?
     @Published var draft = ""
+    @Published var chatFolder: ChatFolder?
+    var folderSessionID: UUID?
     @Published var attachments: [Attachment] = []
     @Published var selectedSkill: String?
     @Published var selectedGroup: ToolGroup?
@@ -60,6 +62,7 @@ final class ChatSession: ObservableObject {
         didSet { if !modelKey.isEmpty { settings.save(modelKey, defaults: defaults) } }
     }
     @Published private(set) var usage = 0
+    private(set) var usageIsEstimate = false
     @Published private(set) var memory = ContextMemory()
     @Published private(set) var compactingHistory = false
     private(set) var interruptedCompaction = false
@@ -298,7 +301,7 @@ final class ChatSession: ObservableObject {
             contextStart = restored.contextStart
             currentScope = restored.currentScope
             memory = restored.memory
-            usage = restored.usage
+            recordUsage(restored.usage, estimated: restored.usageIsEstimate ?? currentScope.hasPrefix("remote."))
             configuration = restored.configuration ?? migrateConfiguration(from: restored)
             spokenComments = restored.pendingComments
             error = restored.recoveryNotice
@@ -324,7 +327,7 @@ final class ChatSession: ObservableObject {
         modelKey = ""
         settings = .load(key, remote: remote, defaults: defaults)
         modelKey = key
-        if configuration == nil { usage = 0 }
+        if configuration == nil { recordUsage(0) }
     }
 
     func computeMode(for model: ModelFile) -> DesktopCompute.Mode {
@@ -391,7 +394,7 @@ final class ChatSession: ObservableObject {
         if hasUnavailableHistory { error = nil }
         hasUnavailableHistory = false
         memory = ContextMemory()
-        usage = 0
+        recordUsage(0)
         draft = ""
         attachments = []
         selectedSkill = nil
@@ -445,7 +448,7 @@ final class ChatSession: ObservableObject {
             contextStart = updated.contextStart
             currentScope = updated.currentScope
             memory = updated.memory
-            usage = updated.usage
+            recordUsage(updated.usage, estimated: updated.usageIsEstimate ?? currentScope.hasPrefix("remote."))
             configuration = updated.configuration
             await engine.resetConversation()
         }
@@ -501,7 +504,7 @@ final class ChatSession: ObservableObject {
 
     private var historySnapshot: ChatSnapshot {
         ChatSnapshot(items: items, contextStart: contextStart, currentScope: currentScope,
-                     memory: memory, usage: usage, generating: busy, configuration: configuration,
+                     memory: memory, usage: usage, generating: busy, usageIsEstimate: usageIsEstimate, configuration: configuration,
                      pendingComments: spokenComments)
     }
 
@@ -540,7 +543,10 @@ final class ChatSession: ObservableObject {
     }
 
     var historyAvailable: Bool { !historyPaused && !hasUnavailableHistory && resetTask == nil && historyChange == nil }
-    func recordUsage(_ tokens: Int) { usage = tokens }
+    func recordUsage(_ tokens: Int, estimated: Bool = false) {
+        usageIsEstimate = estimated && tokens > 0
+        usage = tokens
+    }
     func commitMemory(_ updated: ContextMemory) { memory = updated }
     func stageSkillDraft(_ draft: SkillDraft) { pendingSkillDraft = draft }
 
@@ -549,10 +555,10 @@ final class ChatSession: ObservableObject {
         updateActiveServers()
     }
 
-    func requestApproval(title: String, detail: String) async -> Bool {
+    func requestApproval(title: String, detail: String, files: [FolderChanges.File] = [], continuesSearch: Bool = false) async -> Bool {
         await withCheckedContinuation { pending in
             decision = pending
-            approval = .init(title: title, detail: detail)
+            approval = .init(title: title, detail: detail, files: files, continuesSearch: continuesSearch)
         }
     }
 
@@ -628,8 +634,28 @@ final class ChatSession: ObservableObject {
         refreshServers()
     }
 
+    var canRetryWithoutThinking: Bool {
+        guard !busy, !loadingHistory, !historyPaused, !hasUnavailableHistory, resetTask == nil,
+              draft.isEmpty, attachments.isEmpty, selectedSkill == nil, selectedGroup == nil,
+              currentScope == "local", items.count - contextStart >= 2,
+              let reply = items.last, reply.ranOutWhileThinking,
+              let model = conversationModel, model.sha256 == reply.modelSHA256 else { return false }
+        let question = items[items.count - 2]
+        guard question.user, question.unavailable != true, !question.context.isEmpty,
+              question.attachments.isEmpty else { return false }
+        return !localGenerationActive && conversationRemote == nil && conversationSettings.thinking &&
+            conversationCapabilities.thinking == .toggle && lastChatMode != .voice &&
+            reply.screenInspection != true && question.removed != true && reply.removed != true
+    }
+
+    func retryWithoutThinking() {
+        guard canRetryWithoutThinking else { return }
+        send(retry: true)
+    }
+
     func send(spokenText: String? = nil, fastVoice: Bool = false, voiceSources: VoiceSources? = nil,
-              screenControl: ScreenRequestControl? = nil, screenContext: String? = nil) {
+              screenControl: ScreenRequestControl? = nil, screenContext: String? = nil, retry: Bool = false) {
+        guard !retry || (spokenText == nil && canRetryWithoutThinking) else { return }
         guard !historyPaused, !localGenerationActive, resetTask == nil else { return }
         guard !hasUnavailableHistory else {
             error = "Сохранённая история не открылась. Создайте новый чат, чтобы продолжить."
@@ -639,7 +665,8 @@ final class ChatSession: ObservableObject {
         let sources = spoken ? (configuration?.voiceSources ?? voiceSources ?? conversationVoiceSources) : nil
         let quickReply = spoken && (configuration?.fastVoice ?? fastVoice)
         let role = conversationRole.instructions
-        let text = (spokenText ?? draft).trimmingCharacters(in: .whitespacesAndNewlines)
+        let text = retry ? items[items.count - 2].context :
+            (spokenText ?? draft).trimmingCharacters(in: .whitespacesAndNewlines)
         // A global shortcut may start a conversation while a draft is still open.
         // Files and tool choices in the composer belong to that draft.
         let originals = spoken ? [] : attachments
@@ -658,7 +685,7 @@ final class ChatSession: ObservableObject {
         let features = conversationCapabilities
         let startingTuning = conversationSettings
         var tuning = startingTuning
-        if quickReply {
+        if quickReply || retry {
             tuning.thinking = false
             tuning.effort = profile?.reasoningLevels.contains(.none) == true ? .none : .automatic
         }
@@ -741,11 +768,13 @@ final class ChatSession: ObservableObject {
         }
         forgetScreenFrame()
         prepareContext(for: profile)
-        if let remarks = remarksForQuestion {
-            item.screenRemarks = remarks
-            needsTranscriptProjection = true
+        if !retry {
+            if let remarks = remarksForQuestion {
+                item.screenRemarks = remarks
+                needsTranscriptProjection = true
+            }
+            spokenComments = nil
         }
-        spokenComments = nil
         let request = GenerationRequest(model: model, remote: profile, settings: tuning, capabilities: features,
                                         chatMode: spoken ? .voice : .text,
                                         adapter: adapter, compute: conversationCompute(for: model))
@@ -754,8 +783,13 @@ final class ChatSession: ObservableObject {
             answer.modelSHA256 = model?.sha256
             lastChatMode = request.chatMode
         }
-        items += [item, answer]
-        messageSent.send((user: item.id, answer: answer.id))
+        if retry {
+            // No new user turn. In particular, keep any later screen remarks pending.
+            items[items.count - 1] = answer
+        } else {
+            items += [item, answer]
+            messageSent.send((user: item.id, answer: answer.id))
+        }
         if !spoken {
             draft = ""
             attachments = []
@@ -794,7 +828,7 @@ final class ChatSession: ObservableObject {
         lastChatMode = nil
         interruptedCompaction = false
         memory = ContextMemory(start: contextStart)
-        usage = 0
+        recordUsage(0)
     }
 
     static func historyScope(for profile: RemoteProfile?) -> String {

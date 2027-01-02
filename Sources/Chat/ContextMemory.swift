@@ -65,6 +65,7 @@ struct ContextMemory: Codable, Equatable {
             var text: String
             if failed {
                 var notes: [String] = []
+                if let receipts = answer.fileReceipts { notes.append(contentsOf: receipts.map { ChatReplay.excerpt($0, bytes: 860) }) }
                 if !writes.isEmpty { notes.append("Подтверждённые действия уже выполнены. Не повторяй их.") }
                 if answer.hasUnconfirmedWrite { notes.append(ToolActivity.unknownResult + " Не повторяй действие автоматически.") }
                 if writes.isEmpty && !toolTurns.isEmpty { notes.append("Результаты поиска получены. Ответ не завершён.") }
@@ -78,7 +79,7 @@ struct ContextMemory: Codable, Equatable {
                 guard !notes.isEmpty else { continue }
                 text = notes.joined(separator: "\n")
             } else {
-                text = [cards, answer.text].filter { !$0.isEmpty }.joined(separator: "\n")
+                text = [cards, answer.outputSummary, answer.text].filter { !$0.isEmpty }.joined(separator: "\n")
             }
             guard !text.isEmpty || !toolTurns.isEmpty else { continue }
             if text.isEmpty {
@@ -154,7 +155,7 @@ struct ContextMemory: Codable, Equatable {
             // would change the prefix before its additional_tools declaration.
             // Discard both when the renderer expires, keeping actual results.
             let calls = turn.calls.filter {
-                responses[$0.id] != nil && (retainedIDs?.contains($0.id) ?? true) &&
+                !ToolSpec.workspaceActions.contains($0.name) && responses[$0.id] != nil && (retainedIDs?.contains($0.id) ?? true) &&
                     ChatReplay.retains($0.name, live: $0.id == liveActivation, keepListing: keepListing)
             }
             guard !calls.isEmpty else { continue }

@@ -78,7 +78,8 @@ struct Transcript: View {
         let pop = Animation.spring(duration: 0.46, bounce: 0.32).delay(item.user ? 0 : 0.09)
         let last = chat.items.last?.id == item.id
         let writing = last && chat.busy
-        return MessageRow(item: item, responding: writing && chat.approval == nil,
+        return MessageRow(item: item, chatID: workspace.tab.id, qrPhoto: qrPhoto(for: item),
+                   searchDatabase: chat.hub.searchDatabase, responding: writing && chat.approval == nil,
                    awaitingApproval: last && chat.approval != nil, quick: quick,
                    locked: workspace.blocked || talking, finished: !writing,
                    answerLayout: { layout in
@@ -86,7 +87,8 @@ struct Transcript: View {
                        latestAnswerLayout = layout
                        settleNewAnswer(scrollToAnswer: scrollToAnswer, scrollToEnd: scrollToEnd)
                    },
-                   edit: { editing = item }, delete: { deleting = item })
+                   edit: { editing = item }, delete: { deleting = item },
+                   retry: last && chat.canRetryWithoutThinking ? { chat.retryWithoutThinking() } : nil)
             .opacity(arriving ? 0 : 1)
             // Scaling an assistant row from its bottom moves the start of a long response
             // hundreds of points while it appears.
@@ -98,6 +100,13 @@ struct Transcript: View {
             .onAppear {
                 if incomingMessages.contains(item.id) { incomingMessages.remove(item.id) }
             }
+    }
+
+    private func qrPhoto(for item: ChatItem) -> Data? {
+        guard item.artifacts.contains(where: { $0.qr != nil }),
+              let index = chat.items.firstIndex(where: { $0.id == item.id }),
+              index > 0, chat.items[index - 1].localQR == true else { return nil }
+        return chat.items[index - 1].attachments.lazy.compactMap(\.jpeg).first
     }
 
     private var quickHistory: some View {
@@ -284,6 +293,9 @@ struct Transcript: View {
 private struct MessageRow: View {
     @EnvironmentObject private var app: ApplicationController
     let item: ChatItem
+    let chatID: UUID
+    let qrPhoto: Data?
+    let searchDatabase: URL
     let responding: Bool
     let awaitingApproval: Bool
     let quick: Bool
@@ -292,6 +304,7 @@ private struct MessageRow: View {
     let answerLayout: (AnswerLayout) -> Void
     let edit: () -> Void
     let delete: () -> Void
+    let retry: (() -> Void)?
     @State private var copied = false
 
     var body: some View {
@@ -344,7 +357,17 @@ private struct MessageRow: View {
                             Label("Ход работы", systemImage: "list.number")
                                 .font(.caption.weight(.semibold)).foregroundStyle(.secondary)
                         }
-                        ForEach(activities) { activity in ToolTrace(activity: activity) }
+                        let corrected = item.correctedChecks(before: activities.count)
+                        ForEach(activities.filter { !corrected.contains($0.id) }) { activity in
+                            ToolTrace(activity: activity, searchDatabase: searchDatabase)
+                        }
+                        if !corrected.isEmpty {
+                            DisclosureGroup("Исправленные вызовы") {
+                                ForEach(activities.filter { corrected.contains($0.id) }) {
+                                    Text(verbatim: $0.result).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
+                                }
+                            }.font(.caption).foregroundStyle(.secondary)
+                        }
                     }
                     .padding(.horizontal, 11).padding(.vertical, 8)
                     .background(.secondary.opacity(0.07), in: RoundedRectangle(cornerRadius: 12))
@@ -374,46 +397,45 @@ private struct MessageRow: View {
                     .overlay { textMenu }
                     .padding(.trailing, quick ? 12 : 0)
                 }
-                ForEach(item.artifacts) { card in
-                    if quick {
-                        Button { app.present(card) } label: {
-                            Label(card.title, systemImage: "arrow.up.right.square")
-                        }
-                    } else { ArtifactCard(card: card, expanded: false) }
+                if let outputs = item.creations {
+                    ForEach(outputs, id: \.revision) { value in
+                        CreationView(value: value, saved: app.workspace.skills.savedCards, chatID: chatID, quick: quick)
+                    }
                 }
-                if !item.sources.isEmpty || !item.references.isEmpty {
+                ForEach(item.artifacts) { card in
+                    ChatArtifactCard(card: card, chatID: chatID, photo: card.qr == nil ? nil : qrPhoto, quick: quick)
+                }
+                let pages = ChatPageSections(sources: item.sources, activities: item.activities)
+#if canImport(NoikosSearchKit) && NOIKOS_DOCUMENT_INDEX
+                ChatFileGallery(chat: app.workspace.tab.id == chatID ? app.workspace.chat : nil, item: item)
+                pages.gallery
+#endif
+                FileSources(item: item)
+                if !pages.read.isEmpty || !pages.found.isEmpty || !item.references.isEmpty {
                     DisclosureGroup("Источники") {
-                        VStack(alignment: .leading, spacing: 7) {
-                            ForEach(item.sources) { source in
-                                if ["https", "http"].contains(source.url.scheme?.lowercased()) {
-                                    HStack {
-                                        Link(source.title, destination: source.url).help(source.url.absoluteString)
-                                            .buttonStyle(AccentLinkStyle())
-                                        if let date = source.savedDateLabel {
-                                            Text(date).font(.caption).foregroundStyle(.secondary)
-                                        }
-                                    }
-                                }
-                            }
-                            ForEach(item.references) { reference in
-                                DisclosureGroup(reference.title + " · " + reference.archive) {
-                                    Text(reference.text).textSelection(.enabled)
-                                }
-                            }
+                        VStack(alignment: .leading, spacing: 9) {
+                            if !pages.read.isEmpty { pageLinks("Прочитанные страницы", pages: pages.read) }
+                            if pages.articlesFirst { archiveLinks }
+                            if !pages.found.isEmpty { pageLinks("Найденные страницы", pages: pages.found) }
+                            if !pages.articlesFirst { archiveLinks }
                         }.frame(maxWidth: .infinity, alignment: .leading)
                     }.font(.callout)
                 }
                 if responding && !item.isReasoning && !awaitingApproval &&
                     !activities.contains(where: { !$0.failed && $0.result.isEmpty }) &&
-                    ((item.text.isEmpty && item.artifacts.isEmpty) || item.status != nil) {
+                    ((item.text.isEmpty && !item.hasOutput) || item.status != nil) {
                     HStack(spacing: 8) {
                         ProgressView().controlSize(.small)
                         Text(item.status ?? "Готовлю ответ…").font(.callout).foregroundStyle(.secondary)
                     }
                 }
-                if let problem = item.problem {
+                if let problem = item.displayedProblem {
                     Label(problem, systemImage: "exclamationmark.triangle")
                         .foregroundStyle(.secondary).textSelection(.enabled)
+                    if let retry {
+                        Button("Повторить без рассуждений", systemImage: "arrow.clockwise", action: retry)
+                            .disabled(locked).accessibilityIdentifier("retryWithoutThinking")
+                    }
                 }
                 if !awaitingApproval && (item.decode?.rate != nil || !responding) {
                     HStack(spacing: 8) {
@@ -433,6 +455,34 @@ private struct MessageRow: View {
             }
         }
         .contextMenu { actions }
+    }
+
+    private var archiveLinks: some View {
+        ForEach(item.references) { reference in
+            DisclosureGroup(reference.title + " · " + reference.archive) {
+                Text(reference.text.isEmpty ? "Текст недоступен" : reference.text).textSelection(.enabled)
+            }
+        }
+    }
+
+    private func pageLinks(_ title: String, pages: [SearchPage]) -> some View {
+        VStack(alignment: .leading, spacing: 5) {
+            Text(title).font(.caption.weight(.medium)).foregroundStyle(.secondary)
+            ForEach(pages.indices, id: \.self) { index in
+                let source = pages[index]
+                HStack {
+                    ChatPageLink(page: source, database: searchDatabase) {
+                        Label(source.title, systemImage: source.savedDate == nil ? "arrow.up.right" : "doc.text")
+                            .foregroundStyle(.tint)
+                    }
+                    .buttonStyle(AccentLinkStyle())
+                    .help(source.url.absoluteString)
+                    if let date = source.savedDateLabel {
+                        Text(date).font(.caption).foregroundStyle(.secondary)
+                    }
+                }
+            }
+        }
     }
 
     @ViewBuilder private var editedLabel: some View {
@@ -651,22 +701,36 @@ private struct ReasoningPanel: View {
     }
 }
 
-private struct AnswerText: View {
+struct AnswerText: View {
     let text: String
     let quick: Bool
 
     var body: some View {
-        let sections = text.components(separatedBy: "```")
+        let blocks = AnswerMarkdownBlock.parse(text)
         VStack(alignment: .leading, spacing: 8) {
-            ForEach(sections.indices, id: \.self) { i in
-                let block = sections[i].trimmingCharacters(in: .newlines)
-                if i.isMultiple(of: 2), !block.isEmpty {
-                    let parsed = try? AttributedString(markdown: block, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace))
-                    Text(parsed ?? AttributedString(block)).font(.system(size: quick ? 14 : 15)).lineSpacing(3)
-                } else if !i.isMultiple(of: 2) {
-                    ScrollView(.horizontal) {
-                        Text(verbatim: block).font(.system(size: 13, design: .monospaced)).padding(12)
-                    }.background(.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 12))
+            ForEach(Array(blocks.enumerated()), id: \.offset) { _, block in
+                switch block {
+                case .text(let value):
+                    let parsed = try? AttributedString(markdown: value, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace))
+                    Text(parsed ?? AttributedString(value)).font(.system(size: quick ? 14 : 15)).lineSpacing(3)
+                case .code(let language, let content):
+                    VStack(alignment: .leading, spacing: 0) {
+                        if !language.isEmpty {
+                            Text(verbatim: language)
+                                .font(.caption.monospaced()).foregroundStyle(.secondary)
+                                .padding(.horizontal, 12).padding(.top, 8)
+                        }
+                        ScrollView(.horizontal) {
+                            Text(verbatim: content.isEmpty ? " " : content)
+                                .font(.system(size: 13, design: .monospaced))
+                                .padding(12)
+                                .fixedSize(horizontal: true, vertical: false)
+                        }
+                        .defaultScrollAnchor(.leading)
+                    }
+                    .background(.primary.opacity(0.05), in: .rect(cornerRadius: 12))
+                case .table(let header, let rows):
+                    MarkdownTableView(header: header, rows: rows)
                 }
             }
         }
@@ -679,21 +743,65 @@ private struct AnswerText: View {
 
 private struct ToolTrace: View {
     let activity: ToolActivity
+    let searchDatabase: URL
+
+    private func archiveExcerpts(_ search: SearchEvidence) -> some View {
+        ForEach(search.articles) { article in
+            VStack(alignment: .leading, spacing: 3) {
+                Label(article.title, systemImage: "book").fontWeight(.medium)
+                Text(article.archive).font(.caption).foregroundStyle(.secondary)
+                Text(verbatim: article.text.isEmpty ? "Текст недоступен" : article.text)
+                    .lineLimit(5).textSelection(.enabled)
+            }
+        }
+    }
 
     var body: some View {
         DisclosureGroup {
             VStack(alignment: .leading, spacing: 6) {
-                if !activity.detail.isEmpty { Text(activity.detail) }
-                if !activity.result.isEmpty {
+                if let search = activity.search, !search.pages.isEmpty || !search.articles.isEmpty {
+                    let readingPage = ChatPageSections.isRead(activity)
+                    Text(readingPage ? "Прочитанная страница" : "Результаты поиска")
+                        .font(.caption.weight(.semibold))
+                    Text(search.provider).font(.caption)
                     ScrollView {
-                        Text(verbatim: activity.result).font(.system(size: 11.5, design: .monospaced))
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                    }.frame(maxHeight: 176)
+                        VStack(alignment: .leading, spacing: 8) {
+                            if search.articlesFirst == true { archiveExcerpts(search) }
+                            ForEach(search.pages) { page in
+                                VStack(alignment: .leading, spacing: 3) {
+                                    ChatPageLink(page: page, database: searchDatabase) {
+                                        Label(page.title, systemImage: page.savedDate == nil ? "arrow.up.right" : "doc.text")
+                                            .foregroundStyle(.tint)
+                                    }.buttonStyle(AccentLinkStyle())
+                                    if let metadata = page.savedDateLabel ?? page.published {
+                                        Text(metadata).font(.caption)
+                                    }
+                                    if let snippet = page.snippet, !snippet.isEmpty {
+                                        Text(verbatim: snippet).lineLimit(5).textSelection(.enabled)
+                                    }
+                                }
+                            }
+                            if search.articlesFirst != true { archiveExcerpts(search) }
+                            if !search.unavailable.isEmpty {
+                                Text("Недоступны архивы " + search.unavailable.joined(separator: ", "))
+                                    .font(.caption).foregroundStyle(.secondary)
+                            }
+                        }.frame(maxWidth: .infinity, alignment: .leading)
+                    }.frame(maxHeight: 220)
+                } else {
+                    if !activity.detail.isEmpty { Text(activity.detail).textSelection(.enabled) }
+                    if !activity.result.isEmpty {
+                        ScrollView {
+                            Text(verbatim: activity.result).font(.system(size: 11.5, design: .monospaced))
+                                .textSelection(.enabled)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                        }.frame(maxHeight: 176)
+                    }
                 }
-            }.textSelection(.enabled).padding(.top, 5)
+            }.padding(.top, 5)
         } label: {
             HStack(spacing: 5) {
-                Image(systemName: activity.failed ? "exclamationmark.circle" :
+                Image(systemName: activity.writeState == .declined ? "xmark.circle" : activity.failed ? "exclamationmark.circle" :
                     (activity.result.isEmpty ? "ellipsis.circle" : "checkmark.circle"))
                 Text(activity.name).lineLimit(1)
                 if let status = activity.statusLabel {

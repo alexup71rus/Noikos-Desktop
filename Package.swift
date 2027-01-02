@@ -7,7 +7,12 @@ let sdk = ProcessInfo.processInfo.environment["SDKROOT"] ?? "/Library/Developer/
 let xml = sdk + "/usr/include/libxml2"
 let search = Context.packageDirectory + "/Vendor/NoikosSearch/macosx"
 let searchEnabled = FileManager.default.fileExists(atPath: search + "/NoikosSearchKit.swiftmodule")
-let searchSwift: [SwiftSetting] = searchEnabled ? [.unsafeFlags(["-I", search])] : []
+// Inspect the header that ships with this binary. A marker from a previous
+// build can survive switching back to the currently published search kit.
+let searchHeader = try? String(contentsOfFile: search + "/noikos_search.h", encoding: .utf8)
+let hasDocuments = searchEnabled && searchHeader?.contains("noikos_document_index_run(") == true
+let searchSwift: [SwiftSetting] = (searchEnabled ? [.unsafeFlags(["-I", search])] : []) +
+    (hasDocuments ? [.define("NOIKOS_DOCUMENT_INDEX")] : [])
 let searchLink: [LinkerSetting] = searchEnabled
     ? [.unsafeFlags(["-L", search, "-lNoikosSearchKit", "-lnoikos_search"]), .linkedLibrary("sqlite3")] : []
 let package = Package(

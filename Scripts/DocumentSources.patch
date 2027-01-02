@@ -1,30 +1,72 @@
 --- DocumentSources.swift
 +++ DocumentSources.swift
-@@ -37,14 +37,11 @@
+@@ -1,6 +1,31 @@
+ import Combine
+ import Foundation
++import CryptoKit
++#if canImport(NoikosSearchKit) && NOIKOS_DOCUMENT_INDEX
++import NoikosSearchKit
++#endif
+
++struct DocumentMatches: Codable, Sendable {
++    var files: [DocumentMatch]
++    var incomplete: Bool
++    var skippedScans: Int
++}
++
++struct DocumentMatch: Codable, Sendable {
++    var path: String
++    var source: String
++    var line: Int?
++    var text: String
++    var singleWordOverlap: Bool?
++    var previousSource: Bool?
++}
++
++/// Only paths cited on the previous turn, within the same active folder.
++struct DocumentFollowUp: Sendable {
++    let query: String
++    let paths: Set<String>
++}
++
+ struct DocumentSource: Identifiable, Codable, Equatable, Sendable {
+     enum Kind: String, Codable, Sendable {
+         case folder
+@@ -36,15 +61,22 @@
+     var totalCount: Int { sources.count }
 
      private let defaults: UserDefaults
-     private let localURL: URL
+-    private let localURL: URL
 -    private let pdfCache: ReadOnlyLibrary.PDFCache
-     private var operations: [UUID: Task<ReadOnlyLibrary.Result, Error>] = [:]
+-    private var operations: [UUID: Task<ReadOnlyLibrary.Result, Error>] = [:]
++    let localURL: URL
++    private var forgotten: Set<String> = []
++    #if canImport(NoikosSearchKit) && NOIKOS_DOCUMENT_INDEX
++    private let index: DocumentIndex
++    private var indexTail: Task<Void, Never>?
++    private var indexWarming: Task<Void, Never>?
++    private var indexOperations: [UUID: (roots: Set<String>, cancel: () -> Void)] = [:]
++    #endif
++    private var operations: [UUID: (roots: Set<String>, task: Task<ReadOnlyLibrary.Result, Error>)] = [:]
 
 -    init(defaults: UserDefaults, localURL: URL = ReadOnlyLibrary.defaultURL,
 -         pdfCache: ReadOnlyLibrary.PDFCache = .init()) {
-+    init(defaults: UserDefaults, localURL: URL = ReadOnlyLibrary.defaultURL) {
++    init(defaults: UserDefaults, localURL: URL = ReadOnlyLibrary.defaultURL, indexURL: URL? = nil) {
          self.defaults = defaults
          self.localURL = localURL
 -        self.pdfCache = pdfCache
++        #if canImport(NoikosSearchKit) && NOIKOS_DOCUMENT_INDEX
++        self.index = DocumentIndex(database: indexURL ?? ReadOnlyLibrary.indexDatabase(for: localURL))
++        #endif
          if let data = defaults.data(forKey: Self.key),
             let saved = try? JSONDecoder().decode([DocumentSource].self, from: data) {
              sources = saved
-@@ -159,23 +156,19 @@
-         } onCancel: { task.cancel() }
-         guard !Task.isCancelled else { return }
+@@ -161,23 +193,121 @@
          for source in snapshot where sources.contains(source) {
--            if failed.contains(source.id) {
--                unavailable.insert(source.id)
+             if failed.contains(source.id) {
+                 unavailable.insert(source.id)
 -                pdfCache.invalidate()
--            }
-+            if failed.contains(source.id) { unavailable.insert(source.id) }
+             }
              else { unavailable.remove(source.id) }
          }
      }
@@ -32,19 +74,130 @@
      func execute(name: String, path: String, query: String, offset: Int, cursor: String = "",
 -                 resultBytes: Int = 16_384) async throws -> String {
 -        let enabled = sources.filter(\.enabled)
-+                 allowedSources: [String: String]? = nil) async throws -> String {
-+        let enabled = sources.filter { $0.enabled && (allowedSources == nil || allowedSources?[$0.id] == $0.chatAccessID) }
++                 resultBytes: Int = 16_384, allowedSources: [String: String]? = nil,
++                 aroundLine: Int? = nil,
++                 onPhoto: ((FileEvidence) -> Void)? = nil) async throws -> String {
++        let selected = sources.filter { $0.enabled && (allowedSources == nil || allowedSources?[$0.id] == $0.chatAccessID) }
++        return try await execute(name: name, path: path, query: query, offset: offset, cursor: cursor,
++                          resultBytes: resultBytes, selected: selected, aroundLine: aroundLine, onPhoto: onPhoto)
++    }
++
++    func canSearchInFolder(_ folder: DocumentSource) -> Bool {
++        folder.enabled && folder.kind == .folder && folder.bookmark != nil
++            && !folder.isLocal && !forgotten.contains(folder.id) && !sources.contains(where: { $0.id == folder.id })
++    }
++
++    private func canExecuteInFolder(_ folder: DocumentSource) -> Bool {
++        canSearchInFolder(folder) || (folder.enabled && folder.kind == .folder && sources.contains(folder))
++    }
++
++    func prepareSearchInFolder(_ folder: DocumentSource) {
++        #if canImport(NoikosSearchKit) && NOIKOS_DOCUMENT_INDEX
++        guard canSearchInFolder(folder) else { return }
++        warmIndex([folder], transient: true)
++        #endif
++    }
++
++    func executeInFolder(_ folder: DocumentSource, name: String, path: String, query: String, offset: Int,
++                         cursor: String, resultBytes: Int, aroundLine: Int? = nil,
++                         onPhoto: ((FileEvidence) -> Void)? = nil) async throws -> String {
++        guard canExecuteInFolder(folder) else {
++            throw NoikosError("Папка чата не подключена.")
++        }
++        let scopedPath: String
++        if path.isEmpty || path == "." {
++            scopedPath = folder.id
++        } else if path == folder.id || path.hasPrefix(folder.id + "/") {
++            scopedPath = path
++        } else {
++            scopedPath = folder.id + "/" + path
++        }
++        var evidence: FileEvidence?
++        let result = try await execute(name: name, path: scopedPath, query: query, offset: offset, cursor: cursor,
++                                       resultBytes: resultBytes, selected: [folder], aroundLine: aroundLine) { evidence = $0 }
++        guard canExecuteInFolder(folder) else { throw CancellationError() }
++        if var evidence {
++            evidence.photo?.fromChatFolder = true
++            onPhoto?(evidence)
++        }
++        return result
++    }
++
++    func searchDocuments(_ query: String, sources requested: [DocumentSource], limit: Int = 6,
++                         followUp: DocumentFollowUp? = nil) async throws -> DocumentMatches {
++        guard (1...20).contains(limit) else { throw NoikosError("Нужно от 1 до 20 результатов.") }
++        var seen = Set<String>()
++        let selected = requested.filter { candidate in
++            guard candidate.enabled, !forgotten.contains(candidate.id) else { return false }
++            if let current = sources.first(where: { $0.id == candidate.id }) {
++                guard current == candidate else { return false }
++            } else if !canSearchInFolder(candidate) {
++                return false
++            }
++            return seen.insert(candidate.id).inserted
++        }
++        #if canImport(NoikosSearchKit) && NOIKOS_DOCUMENT_INDEX
++        let page = try await searchIndex(query, path: "", cursor: "", limit: limit, paged: false,
++                                         selected: selected, followUp: followUp)
++        return DocumentMatches(files: page.matches.map(\.file), incomplete: page.snapshot.incomplete, skippedScans: page.snapshot.scans)
++        #else
++        struct LegacyResult: Decodable {
++            let matches: [DocumentMatch]
++            let partial: Bool
++            let skipped_pdf_scan_pages: Int
++        }
++        let result = try await execute(name: "library_search", path: "", query: query, offset: 0, cursor: "",
++                                       resultBytes: 16_384, selected: selected)
++        let parsed = try JSONDecoder().decode(LegacyResult.self, from: Data(result.utf8))
++        var paths = Set<String>()
++        let unique = parsed.matches.filter { paths.insert($0.path).inserted }
++        return DocumentMatches(files: Array(unique.prefix(limit)), incomplete: parsed.partial, skippedScans: parsed.skipped_pdf_scan_pages)
++        #endif
++    }
++
++    func forgetIndex(_ id: String) {
++        guard !forgotten.contains(id) else { return }
++        objectWillChange.send()
++        forgotten.insert(id)
++        unavailable.remove(id)
++        for operation in operations.values where operation.roots.contains(id) { operation.task.cancel() }
++        #if canImport(NoikosSearchKit) && NOIKOS_DOCUMENT_INDEX
++        purgeIndex(id)
++        #endif
++    }
++
++    private func execute(name: String, path: String, query: String, offset: Int, cursor: String,
++                         resultBytes: Int, selected enabled: [DocumentSource], aroundLine: Int? = nil,
++                         onPhoto: ((FileEvidence) -> Void)? = nil) async throws -> String {
++        #if canImport(NoikosSearchKit) && NOIKOS_DOCUMENT_INDEX
++        if name == "library_search", cursor.isEmpty || cursor.hasPrefix("index.") {
++            guard offset >= 0 else { throw NoikosError("offset должен быть неотрицательным.") }
++            let page = try await searchIndex(query, path: path, cursor: cursor, limit: 12, paged: true, selected: enabled)
++            return try page.json(resultBytes: resultBytes)
++        }
++        #endif
          let localURL = localURL
 -        let pdfCache = pdfCache
          let id = UUID()
          let task = Task.detached(priority: .userInitiated) {
              try ReadOnlyLibrary.execute(name: name, path: path, query: query, offset: offset, cursor: cursor,
 -                                       sources: enabled, localURL: localURL, resultBytes: resultBytes, pdfCache: pdfCache)
-+                                       sources: enabled, localURL: localURL)
++                                       sources: enabled, localURL: localURL, resultBytes: resultBytes, aroundLine: aroundLine)
          }
-         operations[id] = task
+-        operations[id] = task
++        operations[id] = (Set(enabled.map(\.id)), task)
          defer { operations.removeValue(forKey: id) }
-@@ -194,12 +187,9 @@
+         do {
+             let result = try await withTaskCancellationHandler {
+@@ -186,6 +316,7 @@
+             guard !task.isCancelled else { throw CancellationError() }
+             unavailable.subtract(result.openedSources)
+             unavailable.formUnion(result.unavailableSources)
++            if let photo = result.photo { onPhoto?(photo) }
+             return result.json
+         } catch let error as ReadOnlyLibrary.UnavailableSource {
+             guard !task.isCancelled else { throw CancellationError() }
+@@ -194,12 +325,308 @@
          }
      }
 
@@ -52,8 +205,308 @@
 -
      private func persist(_ changes: [DocumentSource]) throws {
          defaults.set(try JSONEncoder().encode(changes), forKey: Self.key)
-         for task in operations.values { task.cancel() }
+-        for task in operations.values { task.cancel() }
 -        pdfCache.invalidate()
++        for operation in operations.values { operation.task.cancel() }
++        let previous = sources
          sources = changes
++        for source in previous {
++            if !changes.contains(where: { $0.id == source.id }) { forgotten.insert(source.id) }
++        }
++        #if canImport(NoikosSearchKit) && NOIKOS_DOCUMENT_INDEX
++        for operation in indexOperations.values { operation.cancel() }
++        for source in previous where source.enabled && !changes.contains(source) {
++            purgeIndex(source.id)
++        }
++        warmIndex(changes.filter { $0.enabled && !previous.contains($0) })
++        #endif
      }
++
++    #if canImport(NoikosSearchKit) && NOIKOS_DOCUMENT_INDEX
++    private func searchIndex(_ query: String, path: String, cursor: String, limit: Int, paged: Bool,
++                             selected: [DocumentSource], followUp: DocumentFollowUp? = nil) async throws -> IndexedDocuments.Page {
++        indexWarming?.cancel()
++        let targets = try ReadOnlyLibrary.indexTargets(path: path, sources: selected)
++        let page = try await runIndex(roots: Set(targets.map { $0.source.id })) { index, localURL in
++            try await IndexedDocuments.search(query: query, targets: targets, localURL: localURL, index: index,
++                                              limit: limit, cursor: cursor, paged: paged, followUp: followUp)
++        }
++        unavailable.subtract(page.snapshot.opened)
++        unavailable.formUnion(page.snapshot.unavailable)
++        return page
++    }
++
++    private func runIndex<T: Sendable>(roots: Set<String>,
++                                        work: @escaping @Sendable (DocumentIndex, URL) async throws -> T) async throws -> T {
++        let previous = indexTail
++        let index = index
++        let localURL = localURL
++        let task = Task.detached(priority: .utility) {
++            await previous?.value
++            try Task.checkCancellation()
++            return try await work(index, localURL)
++        }
++        indexTail = Task.detached { _ = await task.result }
++        let id = UUID()
++        indexOperations[id] = (roots, { task.cancel() })
++        defer { indexOperations.removeValue(forKey: id) }
++        let result = try await withTaskCancellationHandler { try await task.value } onCancel: { task.cancel() }
++        try Task.checkCancellation()
++        guard !task.isCancelled else { throw CancellationError() }
++        return result
++    }
++
++    private func purgeIndex(_ id: String) {
++        for operation in indexOperations.values where operation.roots.contains(id) { operation.cancel() }
++        let previous = indexTail
++        let index = index
++        indexTail = Task.detached(priority: .utility) {
++            await previous?.value
++            try? await index.removeRoot(id)
++        }
++    }
++
++    private func warmIndex(_ selected: [DocumentSource], transient: Bool = false) {
++        guard !selected.isEmpty else { return }
++        indexWarming?.cancel()
++        indexWarming = Task { [weak self] in
++            guard !Task.isCancelled else { return }
++            guard let self else { return }
++            let current = selected.filter { transient ? self.canSearchInFolder($0) : self.sources.contains($0) }
++            guard !current.isEmpty, let targets = try? ReadOnlyLibrary.indexTargets(path: "", sources: current) else { return }
++            _ = try? await self.runIndex(roots: Set(current.map(\.id))) { index, localURL in
++                try await IndexedDocuments.refresh(targets, localURL: localURL, index: index)
++            }
++        }
++    }
++    #endif
  }
++
++#if canImport(NoikosSearchKit) && NOIKOS_DOCUMENT_INDEX
++private enum IndexedDocuments {
++    struct Cursor: Codable {
++        let fingerprint: String
++        let offset: Int
++
++        static func parse(_ value: String) throws -> Self? {
++            guard !value.isEmpty else { return nil }
++            guard value.utf8.count <= 256, value.hasPrefix("index."),
++                  let data = Data(base64Encoded: String(value.dropFirst(6))),
++                  let cursor = try? JSONDecoder().decode(Self.self, from: data), cursor.offset > 0 else {
++                throw NoikosError("Указатель поиска недействителен. Запустите поиск без cursor.")
++            }
++            return cursor
++        }
++
++        func encoded() throws -> String {
++            "index." + (try JSONEncoder().encode(self)).base64EncodedString()
++        }
++    }
++
++    struct Item: Sendable {
++        let file: ReadOnlyLibrary.IndexFile
++        let signature: String
++    }
++
++    struct Snapshot: Sendable {
++        var items: [String: [String: Item]] = [:]
++        var opened: Set<String> = []
++        var unavailable: Set<String> = []
++        var problems: [[String: String]] = []
++        var scans = 0
++        var cloud = 0
++        var unreadable = 0
++        var unsupported = 0
++        var truncatedFiles = 0
++
++        var incomplete: Bool {
++            scans > 0 || cloud > 0 || unreadable > 0 || unsupported > 0 || truncatedFiles > 0 || !problems.isEmpty
++        }
++
++        mutating func record(_ file: ReadOnlyLibrary.IndexFile, signature: String, scans: Int, truncated: Bool) {
++            items[file.target.source.id, default: [:]][file.relativePath] = Item(file: file, signature: signature)
++            self.scans += scans
++            if truncated { truncatedFiles += 1 }
++        }
++
++        func fingerprint(query: String, targets: [ReadOnlyLibrary.Target]) throws -> String {
++            var hash = SHA256()
++            hash.update(data: try JSONEncoder().encode([query] + targets.map(\.path)))
++            for root in items.keys.sorted() {
++                let paths = items[root, default: [:]]
++                for path in paths.keys.sorted() {
++                    guard let item = paths[path] else { continue }
++                    hash.update(data: try JSONEncoder().encode([root, path, item.signature]))
++                }
++            }
++            return Data(hash.finalize()).base64EncodedString()
++        }
++    }
++
++    struct Page: Sendable {
++        var snapshot: Snapshot
++        let fingerprint: String
++        let offset: Int
++        let consumed: Int
++        let hasMore: Bool
++        let matches: [(file: DocumentMatch, next: Int)]
++
++        func json(resultBytes: Int) throws -> String {
++            func encode(_ count: Int, snippetLimit: Int? = nil) throws -> String {
++                let next: String?
++                if count < matches.count {
++                    let resume = count == 0 ? offset : matches[count - 1].next
++                    next = try Cursor(fingerprint: fingerprint, offset: resume).encoded()
++                } else if hasMore {
++                    next = try Cursor(fingerprint: fingerprint, offset: offset + consumed).encoded()
++                } else {
++                    next = nil
++                }
++                let files = matches.prefix(count).map { match -> [String: Any] in
++                    let file = match.file
++                    var item: [String: Any] = [
++                        "path": file.path, "source": file.source, "kind": file.line == nil ? "name" : "content",
++                        "text": snippetLimit.map { String(file.text.prefix($0)) } ?? file.text
++                    ]
++                    item["line"] = file.line
++                    return item
++                }
++                var answer: [String: Any] = [
++                    "matches": files, "next_cursor": next.map { $0 as Any } ?? NSNull(),
++                    "truncated": next != nil, "partial": snapshot.incomplete || next != nil,
++                    "skipped_cloud_files": snapshot.cloud, "skipped_unreadable_items": snapshot.unreadable,
++                    "skipped_pdf_scan_pages": snapshot.scans, "skipped_unsupported_files": snapshot.unsupported,
++                    "truncated_files": snapshot.truncatedFiles
++                ]
++                if !snapshot.problems.isEmpty { answer["unavailable"] = snapshot.problems }
++                return try toolJSON(answer)
++            }
++            if matches.isEmpty {
++                let json = try encode(0)
++                guard json.utf8.count <= resultBytes else { throw NoikosError("Недостаточно места для ответа поиска.") }
++                return json
++            }
++            for count in stride(from: matches.count, through: 1, by: -1) {
++                let json = try encode(count)
++                if json.utf8.count <= resultBytes { return json }
++            }
++            for width in [180, 90, 40, 0] {
++                let json = try encode(1, snippetLimit: width)
++                if json.utf8.count <= resultBytes { return json }
++            }
++            throw NoikosError("Недостаточно места для одного результата поиска.")
++        }
++    }
++
++    static func refresh(_ targets: [ReadOnlyLibrary.Target], localURL: URL, index: DocumentIndex) async throws -> Snapshot {
++        var snapshot = Snapshot()
++        for target in targets {
++            try Task.checkCancellation()
++            let rootID = target.source.id
++            let previous = try await index.signatures(in: rootID)
++            let prefix = target.components.joined(separator: "/")
++            let stored = previous.filter { prefix.isEmpty || $0.key == prefix || $0.key.hasPrefix(prefix + "/") }
++            let scan: ReadOnlyLibrary.IndexScan
++            do {
++                scan = try ReadOnlyLibrary.indexFiles(target, localURL: localURL)
++                snapshot.opened.insert(rootID)
++            } catch is CancellationError { throw CancellationError() }
++            catch {
++                if error is ReadOnlyLibrary.UnavailableSource || target.components.isEmpty {
++                    snapshot.unavailable.insert(rootID)
++                }
++                snapshot.problems.append(["source": target.source.name, "path": target.path,
++                                          "message": "Не удалось открыть выбранный источник или путь."])
++                try await index.remove(in: rootID, paths: Array(stored.keys))
++                continue
++            }
++            snapshot.cloud += scan.cloud
++            snapshot.unreadable += scan.unreadable
++            snapshot.unsupported += scan.unsupported
++
++            var batch: [DocumentIndex.Document] = []
++            var batchBytes = 0
++            for file in scan.files {
++                try Task.checkCancellation()
++                let path = file.relativePath
++                if let signature = stored[path], signature.hasPrefix(file.revision + "|") {
++                    let fields = signature.split(separator: "|")
++                    if fields.count == 3, let scans = Int(fields[1]) {
++                        snapshot.record(file, signature: signature, scans: scans, truncated: fields[2] == "1")
++                        continue
++                    }
++                }
++                let extraction: ReadOnlyLibrary.IndexExtraction
++                do { extraction = try ReadOnlyLibrary.extractForIndex(file, localURL: localURL) }
++                catch is CancellationError { throw CancellationError() }
++                catch { snapshot.unreadable += 1; continue }
++                let signature = "\(file.revision)|\(extraction.skippedScans)|\(extraction.truncated ? 1 : 0)"
++                let onlyScans = extraction.skippedScans > 0 && extraction.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
++                let bytes = extraction.text.utf8.count
++                if batchBytes + bytes > 8 * 1_024 * 1_024 || batch.count >= 128 {
++                    try await index.upsert(batch)
++                    batch.removeAll(keepingCapacity: true)
++                    batchBytes = 0
++                }
++                batch.append(.init(rootID: rootID, path: path, signature: signature, text: extraction.text, searchable: !onlyScans))
++                batchBytes += bytes
++                snapshot.record(file, signature: signature, scans: extraction.skippedScans, truncated: extraction.truncated)
++            }
++            try await index.upsert(batch)
++            let current = snapshot.items[rootID, default: [:]]
++            try await index.remove(in: rootID, paths: stored.keys.filter { current[$0] == nil })
++        }
++        return snapshot
++    }
++
++    static func search(query: String, targets: [ReadOnlyLibrary.Target], localURL: URL, index: DocumentIndex,
++                       limit: Int, cursor: String, paged: Bool, followUp: DocumentFollowUp?) async throws -> Page {
++        let query = query.trimmingCharacters(in: .whitespacesAndNewlines)
++        guard !query.isEmpty, query.utf8.count <= 1_024 else {
++            throw NoikosError("Укажите искомый текст длиной до 1024 байт.")
++        }
++        guard (1...20).contains(limit), !paged || limit < 20 else {
++            throw NoikosError("Нужно от 1 до 20 результатов.")
++        }
++        let position = try Cursor.parse(cursor)
++        var snapshot = try await refresh(targets, localURL: localURL, index: index)
++        let fingerprint = try snapshot.fingerprint(query: query, targets: targets)
++        if let position, position.fingerprint != fingerprint {
++            throw NoikosError("Источники или запрос изменились. Запустите поиск без cursor.")
++        }
++        let offset = position?.offset ?? 0
++        let prefix = targets.count == 1 ? targets.first?.components.joined(separator: "/") : nil
++        let roots = snapshot.opened.sorted()
++        var hits = try await index.search(query, rootIDs: roots, pathPrefix: prefix.flatMap { $0.isEmpty ? nil : $0 },
++                                          limit: limit + (paged ? 1 : 0), offset: offset)
++        // Follow-ups often contain no searchable names. Reuse this scan, but
++        // get the current text from the index. Never fall back to stale excerpts
++        // stored in a chat after a file has changed or access was withdrawn.
++        let previous = hits.isEmpty && !paged && followUp != nil
++        if previous, let followUp {
++            hits = try await index.search(followUp.query, rootIDs: roots, limit: limit)
++                .filter { followUp.paths.contains($0.rootID + "/" + $0.path) }
++        }
++        var matches: [(file: DocumentMatch, next: Int)] = []
++        for (i, hit) in hits.prefix(limit).enumerated() {
++            try Task.checkCancellation()
++            guard let item = snapshot.items[hit.rootID]?[hit.path], item.signature == hit.signature,
++                  try ReadOnlyLibrary.indexFileIsCurrent(item.file, localURL: localURL) else {
++                snapshot.unreadable += 1
++                continue
++            }
++            // For a file found by name, the first lines are often the whole
++            // answer. The paged tool still distinguishes name-only matches.
++            let snippet = hit.matchedBody || !paged ? hit.snippets.first : nil
++            let file = DocumentMatch(path: item.file.target.path, source: item.file.target.source.name,
++                                     line: snippet?.startLine, text: snippet?.text ?? item.file.target.components.last
++                                         ?? item.file.target.source.name,
++                                     singleWordOverlap: hit.singleWordOverlap, previousSource: previous)
++            matches.append((file, offset + i + 1))
++        }
++        snapshot.items.removeAll()
++        return Page(snapshot: snapshot, fingerprint: fingerprint, offset: offset,
++                    consumed: min(limit, hits.count), hasMore: hits.count > limit, matches: matches)
++    }
++}
++#endif

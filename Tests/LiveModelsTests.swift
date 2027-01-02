@@ -310,6 +310,246 @@ final class LiveModelsTests: XCTestCase {
     }
     #endif
 
+    // Prefer the original high-precision fixtures, but also run against the
+    // smaller weight and projector shipped in the app's model catalogue.
+    private func lfmWeight(in directory: URL) throws -> URL {
+        try fixtureFile(in: directory, names: ["LFM3-VL-2B-Q8_0.gguf", "LFM3-VL-2B-Q4_K_M.gguf"])
+    }
+
+    private func lfmProjector(in directory: URL) throws -> URL {
+        try fixtureFile(in: directory, names: ["mmproj-LFM3-VL-2B-BF16.gguf", "mmproj-LFM3-VL-2B-Q8_0.gguf"])
+    }
+
+    private func fixtureFile(in directory: URL, names: [String]) throws -> URL {
+        for name in names {
+            let url = directory.appending(path: name).resolvingSymlinksInPath()
+            if FileManager.default.fileExists(atPath: url.path) { return url }
+        }
+        throw XCTSkip("Missing " + names.joined(separator: " or "))
+    }
+
+    #if canImport(NoikosSearchKit) && NOIKOS_DOCUMENT_INDEX
+    @MainActor func testLFMUsesRelevantLocalNotesWithNoToolSelectionAt4K() async throws {
+        let directory = try modelsDirectory()
+        let weight = try lfmWeight(in: directory)
+        let fixture = try ChatFixture()
+        defer { fixture.close() }
+        try await fixture.models.importModel(weight)
+        try await fixture.wait(seconds: 30) { !fixture.models.checkingModel }
+        XCTAssertEqual(fixture.models.current?.family, .lfm3)
+        let documents = fixture.hub.documents.localURL
+        try FileManager.default.createDirectory(at: documents, withIntermediateDirectories: true)
+        let notes = [
+            "Архив.txt": "ОТМЕНЕНО. Старый план на пристань Ольха. Сбор в 09:00 у метро.",
+            "Пристань Ольха — финал.txt": "Последняя версия. Выезд клуба на пристань Ольха.\nВстреча в 11:45 у сиреневой беседки. Катер «Янтарный шмель».",
+            "Смета.md": "Выезд на пристань Ольха. Оплачиваем поровну за шестерых участников. Прокат лодок 4800 рублей и 600 рублей снаряжение."
+        ]
+        for (file, content) in notes { try content.write(to: documents.appending(path: file), atomically: true, encoding: .utf8) }
+        try "Другая прогулка. Встреча в 12:15 на пристани у колокола."
+            .write(to: documents.appending(path: "Прогулка.md"), atomically: true, encoding: .utf8)
+        let engine = LocalEngine()
+        let chat = fixture.session(engine)
+        defer { chat.stop() }
+        chat.toolsEnabled = false
+        chat.settings.contextLimit = 4096
+        chat.settings.thinking = true
+        chat.settings.temperature = 0
+        chat.selectFolder(.local)
+        chat.draft = "Завтра едем на пристань Ольха. Во сколько и где встречаемся, как называется катер, сколько скинуть каждому?"
+        chat.send()
+        try await fixture.wait(seconds: 240) { !chat.busy }
+        let answer = try XCTUnwrap(chat.items.last)
+        print("Fixture response: \(answer.text)")
+        XCTAssertEqual(Set((answer.fileEvidence ?? []).map(\.name)), Set(notes.keys))
+        XCTAssertTrue(answer.text.contains("11:45"))
+        XCTAssertTrue(answer.text.localizedCaseInsensitiveContains("шмель"))
+        chat.draft = "Сколько денег должен сдать один человек? Покажи расчёт."
+        chat.send()
+        try await fixture.wait(seconds: 240) { !chat.busy }
+        let followUp = try XCTUnwrap(chat.items.last)
+        print("Fixture follow-up: \(followUp.text)")
+        XCTAssertEqual(Set((followUp.fileEvidence ?? []).map(\.name)), Set(notes.keys))
+        XCTAssertNil(followUp.problem)
+        XCTAssertTrue(followUp.text.contains("900"), followUp.text)
+        await engine.unload()
+    }
+    #endif
+
+    /// Optional model-quality check. All dialogue and pixels here are fixtures.
+    func testLFMContextualScreenConsent() async throws {
+        let directory = try modelsDirectory()
+        let weight = try lfmWeight(in: directory)
+        let engine = LocalEngine()
+        let options = LocalOptions(contextLimit: ScreenRequestControl.decisionLimit, contextUse: .decision,
+                                   temperature: 0, maxOutputTokens: ScreenRequestControl.decisionOutput)
+        let offer = "Хочешь, я посмотрю на твой экран?"
+        let samples = [
+            (offer, "Ну, посмотри.", true),
+            (offer, "Да, глянь пожалуйста.", true),
+            (offer, "Смотри.", true),
+            (offer, "Да, если можешь.", true),
+            (offer, "Пока нет, я сам.", false),
+            (offer, "Не надо, потом.", false),
+            ("Я упомянул экран. Хочешь узнать время?", "Да.", false),
+            ("Похоже, я вижу, в чём проблема. Посчитать заново?", "Да.", false),
+            ("Я могу посмотреть на экран. Хочешь?", "Давай.", true),
+            (offer, "А сколько будет стоить такой просмотр?", false),
+            ("Я вижу, ты торопишься. Хочешь узнать время?", "Да.", false),
+            ("Хочешь, я посмотрю прогноз погоды?", "Ну, посмотри.", false),
+            ("У тебя два монитора. Могу написать инструкцию по настройке.", "Давай.", false),
+            ("Хочешь, посмотрю на экран и объясню ошибку на сайте?", "Ну, посмотри.", true),
+            ("Вижу, ты упомянул экран. Прочитать документ в папке?", "Давай.", false),
+            (offer, "Давай, взгляни.", true),
+            (offer, "Лучше посмотри договор в папке.", false),
+            (offer, "Нет, пока обойдёмся.", false),
+            (offer, "Да, давай", true),
+            (offer, "Нет, посмотри лучше в интернете.", false),
+            (offer, "Что ты сейчас предложила?", false),
+            ("Я не вижу, что происходит. Могу посмотреть, если хочешь.", "Ну, посмотри.", true),
+            ("Что случилось?", "Ну, посмотри.", false),
+            ("Хочешь, я перейду по ссылке?", "Давай", false),
+            ("Открыть файл со сметой?", "Да, посмотри.", false),
+            ("Что случилось?", "Посмотри экран и прочитай ошибку.", true)
+        ]
+        for (answer, consent, expected) in samples {
+            let recent = [Turn(role: "user", text: "Не понимаю, что происходит."),
+                          Turn(role: "assistant", text: answer)]
+            let messages = ScreenRequestControl.verificationPrompt(consent, preceding: recent)
+            if messages.isEmpty {
+                XCTAssertFalse(expected, consent)
+                continue
+            }
+            let reply = try await engine.generate(file: weight, family: .lfm3, messages: messages, tools: [],
+                                                   thinking: false, options: options, onText: { _ in })
+            XCTAssertEqual(ScreenRequestControl.requestsLook(reply.text), expected, "\(answer) / \(consent) → \(reply.text)")
+        }
+        await engine.unload()
+    }
+
+    /// Reopen an existing offer, then take the real voice, tool verification
+    /// and vision paths. Only the screen pixels and speech transcript are fake.
+    @MainActor func testLFMSpokenConsentUsesOneFreshFrameFromAnOpenChat() async throws {
+        let directory = try modelsDirectory()
+        let weight = try lfmWeight(in: directory)
+        let projector = try lfmProjector(in: directory)
+        let fixture = try ChatFixture()
+        defer { fixture.close() }
+        try await fixture.models.importModel(weight)
+        try await fixture.wait(seconds: 30) { !fixture.models.checkingModel }
+        if !fixture.models.capabilities.vision {
+            try await fixture.models.setProjector(projector, for: XCTUnwrap(fixture.models.current))
+            try await fixture.wait(seconds: 30) { !fixture.models.checkingModel }
+        }
+        XCTAssertTrue(fixture.models.capabilities.vision)
+        let store = ChatStore(directory: fixture.root.appending(path: "chat"))
+        let snapshot = ChatSnapshot(items: [
+            ChatItem(user: true, text: "Какого цвета у меня сейчас фон?"),
+            ChatItem(user: false, text: "Хочешь, я посмотрю на твой экран?")
+        ], contextStart: 0, currentScope: "local", memory: ContextMemory(), usage: 150, generating: false)
+        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+            store.save(snapshot, changedFrom: 0) { continuation.resume(with: $0) }
+        }
+        let engine = LocalEngine()
+        let chat = fixture.session(engine)
+        defer { chat.stop() }
+        chat.toolsEnabled = true
+        chat.settings.contextLimit = 4096
+        chat.settings.temperature = 0
+        chat.settings.thinking = false
+        let image = try solidImage(red: 1, blue: 0, width: 960, height: 540)
+        var count = 0
+        var control = ScreenRequestControl()
+        control.inspect = {
+            count += 1
+            return .init(jpeg: image, accessValid: { true })
+        }
+        chat.send(spokenText: "Ну, посмотри.", fastVoice: true, screenControl: control)
+        try await fixture.wait(seconds: 90) { !chat.busy }
+        let answer = try XCTUnwrap(chat.items.last)
+        print("Contextual voice: \(count) frame(s), \(answer.problem ?? chat.error ?? answer.text)")
+        XCTAssertEqual(count, 1)
+        XCTAssertEqual(answer.screenInspection, true)
+        XCTAssertNil(answer.problem)
+        XCTAssertTrue(answer.text.localizedCaseInsensitiveContains("красн"), answer.text)
+        await engine.unload()
+    }
+
+    /// One synthetic frame and a long conversation. Exercise multimodal
+    /// tokenization with the actual projector, including its position count.
+    func testLFMReadsRecentDialogueWithOneFrameAt4K() async throws {
+        let directory = try modelsDirectory()
+        let weight = try lfmWeight(in: directory)
+        let projector = try lfmProjector(in: directory)
+        let engine = LocalEngine()
+        let frame = try solidImage(red: 1, blue: 0, width: 960, height: 540)
+        let config = ScreenRequestDefaults.current
+        var rows = [ChatItem]()
+        for n in 1...96 {
+            rows.append(ChatItem(user: true, text: "Вариант \(n). Предлагаю разместить крупный заголовок над картинкой."))
+            rows.append(ChatItem(user: false, text: "Хорошо. Чтобы можно было прочитать текст, добавим подложку."))
+        }
+        // The name is far enough back to fall outside the conservative
+        // provider estimate. It fits in LFM's actual window with this frame.
+        rows.insert(contentsOf: [
+            ChatItem(user: true, text: "Давай назовём наш проект «Зефир»."),
+            ChatItem(user: false, text: "Решено, название проекта — «Зефир».")
+        ], at: rows.count - 48)
+        let prompt = ScreenRequestPrompt(items: rows[...], jpeg: frame, role: "Ты помощник.", language: "ru",
+            question: "Напомни название нашего проекта и укажи цвет экрана. Напиши только название и цвет.",
+            summary: "Готовим обложку альбома.", contextLimit: 4096)
+        let comment = ScreenCommentPrompt(items: rows[...], jpeg: frame, role: "Ты помощник.", prompt: config.comments.prompt,
+            language: "ru", recent: [], recognizedText: [], contextLimit: 4096)
+        for (history, limit) in [(prompt.history, config.look.outputLimit), (comment.history, config.comments.outputLimit)] {
+            let request = history.turns
+            let count = OSAllocatedUnfairLock(initialState: 0)
+            let options = LocalOptions(contextLimit: 4096, contextUse: .oneShot, temperature: 0, projector: projector,
+                imagePixelLimit: 960, screenHistory: history, maxOutputTokens: limit, onContext: { usage in count.withLock { $0 = usage.tokens } })
+            let response = try await boundedText { onText in
+                try await engine.generate(file: weight, family: .lfm3, messages: request, tools: [], thinking: false,
+                                          options: options, onText: onText)
+            }
+            let tokens = count.withLock { $0 }
+            print("4K visual input: \(tokens), estimate: \(ContextMemory.estimatedTokens(request)), fallback turns: \(request.count), reply: \(response)")
+            XCTAssertGreaterThan(tokens, 3_000)
+            XCTAssertLessThanOrEqual(tokens + limit, 4096)
+            XCTAssertEqual(request.flatMap(\.images), [frame])
+            XCTAssertGreaterThan(request.count, 8)
+            if limit == config.look.outputLimit {
+                XCTAssertTrue(response.localizedCaseInsensitiveContains("зефир"), response)
+                XCTAssertTrue(response.localizedCaseInsensitiveContains("красн"), response)
+            }
+        }
+        await engine.unload()
+    }
+
+    /// A blank frame has no story of its own. Only the recap sets the
+    /// requested colour. The recent dialogue confirms which work it applies to.
+    func testLFMAutonomousCommentConnectsRecapDialogueAndFrame() async throws {
+        let directory = try modelsDirectory()
+        let weight = try lfmWeight(in: directory)
+        let projector = try lfmProjector(in: directory)
+        let engine = LocalEngine()
+        let jpeg = try solidImage(red: 1, blue: 0, width: 960, height: 540)
+        let rows = [
+            ChatItem(user: true, text: "У обложки наконец появилось название — «Зефир»."),
+            ChatItem(user: false, text: "Принято. Проверим фон перед отправкой.")
+        ]
+        let prompt = ScreenCommentPrompt(items: rows[...], jpeg: jpeg, role: "Ты помощник.",
+            prompt: "Следи за цветом фона обложки. Если он не тот, назови проект, согласованный цвет и цвет на экране.",
+            language: "ru", recent: [], recognizedText: [],
+            summary: "Делаем обложку альбома. Заказчик согласовал только синий фон.", contextLimit: 4096, family: .lfm3)
+        let options = LocalOptions(contextLimit: 4096, contextUse: .oneShot, temperature: 0, projector: projector,
+            imagePixelLimit: 960, screenHistory: prompt.history, maxOutputTokens: ScreenRequestDefaults.current.comments.outputLimit)
+        let reply = try await engine.generate(file: weight, family: .lfm3, messages: prompt.turns, tools: [], thinking: false,
+                                              options: options, onText: { _ in })
+        await engine.unload()
+        let spoken = try XCTUnwrap(ScreenCommentPrompt.spokenText(reply, recent: []), reply.text)
+        print("Autonomous comment: \(spoken)")
+        for fact in ["син", "красн"] {
+            XCTAssertTrue(spoken.localizedCaseInsensitiveContains(fact), spoken)
+        }
+    }
+
     func testRealPairSupportsTextAndTwoImages() async throws {
         let directory = try modelsDirectory()
         let model = try XCTUnwrap(ModelFile.featured.first { $0.family == .joyCaption })
@@ -345,13 +585,13 @@ final class LiveModelsTests: XCTestCase {
         await engine.unload()
     }
 
-    private func solidImage(red: CGFloat, blue: CGFloat) throws -> Data {
-        let context = try XCTUnwrap(CGContext(data: nil, width: 384, height: 384,
+    private func solidImage(red: CGFloat, blue: CGFloat, width: Int = 384, height: Int = 384) throws -> Data {
+        let context = try XCTUnwrap(CGContext(data: nil, width: width, height: height,
                                               bitsPerComponent: 8, bytesPerRow: 0,
                                               space: CGColorSpaceCreateDeviceRGB(),
                                               bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue))
         context.setFillColor(red: red, green: 0, blue: blue, alpha: 1)
-        context.fill(CGRect(x: 0, y: 0, width: 384, height: 384))
+        context.fill(CGRect(x: 0, y: 0, width: width, height: height))
         let png = NSMutableData()
         let destination = try XCTUnwrap(CGImageDestinationCreateWithData(png, UTType.png.identifier as CFString, 1, nil))
         CGImageDestinationAddImage(destination, try XCTUnwrap(context.makeImage()), nil)

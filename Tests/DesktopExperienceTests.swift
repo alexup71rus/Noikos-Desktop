@@ -82,7 +82,7 @@ final class DesktopExperienceTests: XCTestCase {
             let fixture = try ChatFixture()
             defer { fixture.close() }
             try await fixture.withModel()
-            let calls = (1...5).map { ToolCall(name: "fact_search", arguments: ["query": "Раздел \($0)"]) }
+            let calls = (1...6).map { ToolCall(name: "fact_search", arguments: ["query": "Раздел \($0)"]) }
             let chat = fixture.session(ScriptedEngine([
                 { _, _ in Reply(text: "", calls: Array(calls.prefix(2))) },
                 { _, _ in Reply(text: "", calls: Array(calls.dropFirst(2))) },
@@ -102,7 +102,7 @@ final class DesktopExperienceTests: XCTestCase {
             if accept { chat.answer(true) } else { chat.stop() }
             try await fixture.wait { chat.approval != nil || !chat.busy }
             XCTAssertNil(chat.approval)
-            XCTAssertEqual(chat.items.last?.toolTurns.flatMap(\.calls).count, accept ? 5 : 4)
+            XCTAssertEqual(chat.items.last?.toolTurns.flatMap(\.calls).count, accept ? 6 : 4)
             if accept {
                 XCTAssertEqual(chat.items.last?.text, "Поиск завершён.")
             } else {
@@ -170,6 +170,22 @@ final class DesktopExperienceTests: XCTestCase {
         XCTAssertThrowsError(try ws.roles.save(.init(id: "a", name: "  ", instructions: "abc")))
         XCTAssertThrowsError(try ws.roles.save(.init(id: "b", name: "пОмощник", instructions: "abc")))
         XCTAssertThrowsError(try ws.roles.save(.init(id: "c", name: "Title", instructions: "")))
+    }
+
+    @MainActor func testFolderAloneSurvivesNavigationAsADraft() async throws {
+        let fixture = try ChatFixture()
+        defer { fixture.close() }
+        let chats = fixture.workspace(ScriptedEngine([]))
+        let id = chats.tab.id
+        chats.chat.selectFolder(.local)
+        await chats.newChat()
+        XCTAssertNil(chats.chat.chatFolder)
+        XCTAssertTrue(chats.conversations.contains { $0.id == id && $0.title.contains(DocumentSource.local.displayName) })
+        await chats.select(id)
+        XCTAssertEqual(chats.chat.chatFolder?.id, DocumentSource.localID)
+        chats.chat.updateFolder(nil)
+        await chats.newChat()
+        XCTAssertFalse(chats.conversations.contains { $0.id == id })
     }
 
     @MainActor func testDraftOnlySwitchingKeepsFilesAndRoleOffDiskAndReturnsToDefault() async throws {

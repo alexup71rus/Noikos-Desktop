@@ -13,7 +13,7 @@ struct ConversationSidebar: View {
         VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 7) {
                 Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
-                TextField("Поиск чатов", text: $query).textFieldStyle(.plain)
+                TextField("Поиск по названию", text: $query).textFieldStyle(.plain)
                 if !query.isEmpty { RoundButton("xmark.circle.fill", "Сбросить поиск", diameter: 20) { query = "" } }
             }
             .padding(.horizontal, 10)

@@ -1,4 +1,7 @@
 import Foundation
+#if canImport(NoikosSearchKit) && NOIKOS_DOCUMENT_INDEX
+import NoikosSearchKit
+#endif
 
 extension ContextMemory {
     static func searchCallIDs(_ turns: [Turn]) -> Set<String> {
@@ -7,8 +10,7 @@ extension ContextMemory {
 
     static func searchResult(_ evidence: SearchEvidence, limit: Int, preceding: [Turn] = [],
                              readingPage: Bool = false, query: String? = nil) -> String {
-        let savedCards = !readingPage && (evidence.provider == SearchProvider.noikos.rawValue ||
-                                          evidence.provider == SearchProvider.noikos.rawValue + " + Kiwix")
+        let savedCards = !readingPage && evidence.isLocalSearch
         var result = SearchExcerpt(evidence, savedCards: savedCards, query: query)
         if readingPage {
             if let page = evidence.pages.first, let start = page.startOffset, let body = page.snippet,
@@ -41,8 +43,8 @@ extension ContextMemory {
             seen[source.id, default: []].formUnion(source.facts.map(SearchExcerpt.normalized))
             return prior == nil || !source.facts.isEmpty ? source : nil
         }
-        let pages = sources.filter { !$0.id.hasPrefix("kiwix:") }.prefix(5)
-        let articles = sources.filter { $0.id.hasPrefix("kiwix:") }.prefix(3)
+        let pages = sources.filter { !$0.id.hasPrefix("kiwix:") }.sorted { $0.titleFit > $1.titleFit }.prefix(5)
+        let articles = sources.filter { $0.id.hasPrefix("kiwix:") }.sorted { $0.titleFit > $1.titleFit }.prefix(3)
         // Give each source type space before adding further matches.
         result.sources = Array(pages.prefix(1)) + articles.prefix(1) + pages.dropFirst() + articles.dropFirst()
         if savedCards, !pages.isEmpty, !articles.isEmpty {
@@ -118,7 +120,13 @@ extension ContextMemory {
         var sources: [Source] = []
 
         init(_ evidence: SearchEvidence, savedCards: Bool, query: String?) {
-            func titleFit(_ title: String) -> Int {
+#if canImport(NoikosSearchKit) && NOIKOS_DOCUMENT_INDEX
+            let ranking = savedCards ? query.map { NoikosSearchRanking(query: $0) } : nil
+#endif
+            func titleFit(_ title: String, excerpt: String?, match: String? = nil) -> Int {
+#if canImport(NoikosSearchKit) && NOIKOS_DOCUMENT_INDEX
+                return ranking?.priority(title: title, excerpt: excerpt ?? "", match: match) ?? 0
+#else
                 guard savedCards, let query, !query.isEmpty else { return 0 }
                 func key(_ value: String) -> String {
                     value.lowercased().replacingOccurrences(of: "ё", with: "е")
@@ -129,6 +137,7 @@ extension ContextMemory {
                 if key(title) == target { return 2 }
                 if let end = title.firstIndex(of: "("), key(String(title[..<end])) == target { return 1 }
                 return 0
+#endif
             }
 
             provider = Self.label(evidence.provider, bytes: 100)
@@ -146,13 +155,13 @@ extension ContextMemory {
                 let passages = savedCards ? Self.cardHint(facts, query: query) : facts
                 sources.append(Source(id: Self.webID(address.components(separatedBy: " · ")[0]),
                                       heading: "[\(index + 1)] \(title)\n\(address)\(date)\(savedCards ? page.matchLabel : "")",
-                                      facts: passages, host: page.url.host?.lowercased(), titleFit: titleFit(page.title)))
+                                      facts: passages, host: page.url.host?.lowercased(), titleFit: titleFit(page.title, excerpt: page.snippet, match: page.match)))
             }
             for article in evidence.articles {
                 let name = Self.label(article.title, bytes: 640)
                 let archive = Self.label(article.archive, bytes: 100)
                 sources.append(Source(id: "kiwix:\(archive)\n\(name)", heading: "Статья: \(name)\nАрхив: \(archive)",
-                                      facts: Self.facts(article.text), titleFit: titleFit(article.title)))
+                                      facts: Self.facts(article.text), titleFit: titleFit(article.title, excerpt: article.text)))
             }
             if sources.isEmpty { notes.append("Совпадений нет.") }
             if !evidence.unavailable.isEmpty {

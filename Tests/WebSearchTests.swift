@@ -270,6 +270,65 @@ final class WebSearchTests: XCTestCase {
         XCTAssertTrue(modelText.contains(article.text))
     }
 
+#if canImport(NoikosSearchKit) && NOIKOS_DOCUMENT_INDEX
+    func testMixedSearchAndGallerySurviveHistoryWithoutUsingModelContext() async throws {
+        let address = try XCTUnwrap(URL(string: "https://example.org/stories/series"))
+        let html = """
+        <meta property="og:image" content="/images/cover.jpg">
+        <article><p>Телепрограмма и сведения о сериале.</p>
+        <img src="photo-2.png" width=800 height=600>
+        <img src="https://127.0.0.1/local.jpg"></article>
+        """
+        let links = try XCTUnwrap(NoikosSearchCore.articleImages(html: html, origin: address))
+        XCTAssertEqual(links, ["https://example.org/images/cover.jpg", "https://example.org/stories/photo-2.png"])
+        let folder = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let db = folder.appending(path: "index.sqlite3")
+        _ = try await PublicTools.localSearch(db, request: [
+            "op": "add", "url": address.absoluteString, "title": "Телепрограмма",
+            "text": "В выходные покажут «Счастливы вместе» и другие сериалы.", "images": links
+        ])
+        let query = "Счастливы вместе"
+        let found = try await PublicTools.search(query, provider: .noikos, preferRussianDomains: false, database: db)
+        let web = try SearchEvidence.web(found)
+        XCTAssertEqual(web.pages.first?.images, links)
+        let combined = SearchEvidence(provider: "Noikos Search + Kiwix", pages: web.pages, articles: [
+            .init(archive: "Словарь", title: "Смайлик", text: "Счастливого дня!"),
+            .init(archive: "Энциклопедия", title: "Счастливы вместе (телесериал)", text: "Российский телесериал.")
+        ])
+        let text = ContextMemory.searchResult(combined, limit: 4096, query: "«СЧАСТЛИВЫ  вместе»")
+        XCTAssertTrue(text.components(separatedBy: "\n\n").dropFirst().first?.contains("Статья: Счастливы вместе") == true)
+        XCTAssertFalse(text.contains("cover.jpg"))
+        var ranked = combined
+        ranked.rankLocalResults(query: query)
+        XCTAssertEqual(ranked.articles.first?.title, "Счастливы вместе (телесериал)")
+        let activity = ToolActivity(name: ToolActivity.label("web_search"), detail: "", privateRead: false,
+                                    search: ranked, result: text)
+        let displayed = ChatPageSections(sources: ranked.pages, activities: [activity])
+        XCTAssertTrue(displayed.articlesFirst)
+        XCTAssertTrue(displayed.pictures.isEmpty, "A TV guide must not illustrate the more relevant archive entry")
+        ranked.rankLocalResults(query: "Телепрограмма")
+        XCTAssertEqual(ranked.articlesFirst, false)
+        let page = try await PublicTools.savedPage(address, database: db)
+        let saved = try page.focusedEvidence(bytes: 650, question: query, section: nil, offset: nil)
+        let live = try page.evidence(bytes: 1000)
+        for response in [saved, live] {
+            let read = try SearchEvidence.web(response)
+            XCTAssertEqual(read.pages.first?.images, links)
+            XCTAssertFalse(ContextMemory.searchResult(read, limit: 4096, readingPage: true).contains("photo-2.png"))
+            var item = ChatItem(user: false)
+            item.activities = [
+                ToolActivity(name: ToolActivity.label("web_read"), detail: "", privateRead: false,
+                             search: read, result: "done")
+            ]
+            item.sources = read.pages
+            let restored = try JSONDecoder().decode(ChatItem.self, from: JSONEncoder().encode(item))
+            let sections = ChatPageSections(sources: restored.sources, activities: restored.activities)
+            XCTAssertEqual(sections.pictures.map(\.id), links)
+        }
+    }
+#endif
+
     func testSavedSearchCardsKeepOneRelevantHintAndKiwixPassage() throws {
         let url = try XCTUnwrap(URL(string: "https://example.org/topics?" + String(repeating: "parameter=abcdef&", count: 25)))
         let reference = WebArticle.reference(url)

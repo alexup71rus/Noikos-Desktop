@@ -10,10 +10,8 @@ extension ChatSession {
     // Explicit local preview from the picker. It never submits a prompt,
     // changes the selected tool or registers a skill server.
     func openCard(_ id: String) async throws -> Artifact {
-        guard skills.canOpenCard(id) else { throw NoikosError("Карточка недоступна без параметров.") }
-        let skill = try skills.activate(ToolCall(name: SkillLibrary.activationName, arguments: ["name": id]))
         try Task.checkCancellation()
-        return try skill.render([:])
+        return try skills.standaloneCard(id)
     }
 
     func updateActiveServers() {
@@ -70,18 +68,20 @@ extension ChatSession {
         let toolPreferences = conversationToolPreferences
         let renderer = active.values.first(where: { $0.renderer?.name == call.name })
         let permission = hub.permissionRevision
-        let mcpCall = binding == nil && renderer == nil ? try hub.proposal(for: call) : nil
-        let detail = Self.json(mcpCall?.arguments ?? call.arguments)
+        let mcpCall = binding == nil && renderer == nil && !ToolSpec.workspaceActions.contains(call.name) ? try hub.proposal(for: call) : nil
+        let writesFolder = FolderChanges.handles(call.name)
+        let makesCreation = ChatCreation.handles(call.name)
+        let detail = writesFolder || makesCreation ? "" : Self.json(mcpCall?.arguments ?? call.arguments)
         let mcpTitle = mcpCall.map { $0.command.route.server + " · " + $0.command.name }
         let localSearch = toolPreferences.searchProvider == .noikos && ToolGroup.web.toolNames.contains(call.name)
         let searchTitle = includeKiwix ? "Noikos Search + Kiwix" : "Noikos Search"
         let title = localSearch ? searchTitle : mcpTitle ?? binding?.title ?? conversationSkills.first { $0.artifactTool == call.name }?.title ?? ToolActivity.label(call.name)
         self[response: row].status = nil
-        let readsPersonalData = localSearch || mcpCall != nil || binding?.destination != nil ||
+        let readsPersonalData = localSearch || call.name == "read_chat_creation" || mcpCall != nil || binding?.destination != nil ||
             (binding?.privateRead ?? (call.name.hasPrefix("library_") || ["fact_search", "kiwix_search"].contains(call.name)))
-        let hasPrivateContext = !items[row - 1].attachments.isEmpty ||
+        let hasPrivateContext = !items[row - 1].attachments.isEmpty || items[row].fileEvidence?.isEmpty == false ||
             items[row].activities.contains { $0.privateRead && !$0.failed }
-        let mutates = mcpCall != nil || binding?.destination != nil ||
+        let mutates = writesFolder || mcpCall != nil || binding?.destination != nil ||
             (binding?.mutates ?? ["fact_add", "fact_delete", "fact_update", "mcp_call"].contains(call.name))
         self[response: row].activities.append(.init(name: title, detail: detail, privateRead: readsPersonalData,
                                                    writeState: mutates ? .awaitingApproval : nil, callID: call.id))
@@ -98,6 +98,7 @@ extension ChatSession {
         }
         do {
             let freshURL = try hub.freshWebReadURL(call, question: items[row - 1].text, allowedURLs: allowedReadURLs, preferences: toolPreferences)
+            let preview = writesFolder ? try await previewChanges(call) : nil
             let privateRead = remote && readsPersonalData
             let outbound = !localSearch && (binding?.network ?? ToolGroup.web.toolNames.contains(call.name))
             let searchProvider = toolPreferences.searchProvider
@@ -122,7 +123,10 @@ extension ChatSession {
                 }
                 self[response: row].interruption = .approvalNotGranted
                 saveChat(changedFrom: row)
-                let approved = await requestApproval(title: title, detail: explanation + detail)
+                let info = preview == nil ? call.approvalDetail(fallback: detail) : (chatFolder?.name ?? "")
+                let approved = await requestApproval(title: title, detail: explanation + info,
+                                                     files: preview?.files ?? [],
+                                                     continuesSearch: continuationNotice != nil && !mutates && freshURL == nil && !outbound)
                 try Task.checkCancellation()
                 let keepLookups = items[row].completedWriteIDs.isEmpty && items[row].toolTurns.contains { turn in
                     turn.calls.contains { ChatReplay.retains($0.name, live: false) }
@@ -132,16 +136,26 @@ extension ChatSession {
                     if freshURL != nil { throw NoikosError("Загрузка оригинала отменена.") }
                     throw ToolApprovalDenied()
                 }
-                budget.recordApproval()
+                budget.recordApproval(for: call.name)
             }
             if mutates {
                 self[response: row].activities[idx].writeState = .executing
                 try await checkpointWrite(row: row, completed: false)
             }
             try Task.checkCancellation()
+            var photo: FileEvidence?
             let result: String
             guard conversationToolsEnabled else { throw NoikosError("Инструменты выключены.") }
-            if let mcpCall {
+            if let preview {
+                result = try await applyChanges(preview)
+                self[response: row].recordFileResult(result, at: idx)
+                return result
+            } else if makesCreation {
+                let output = try ChatCreation.perform(call, previous: latestCreation)
+                if let value = output.creation { self[response: row].recordCreation(value) }
+                self[response: row].activities[idx].result = call.name == "read_chat_creation" ? "Исходник прочитан." : output.result
+                return output.result
+            } else if let mcpCall {
                 let receipt = try await hub.executeApproved(mcpCall)
                 result = conversationToolsEnabled ? receipt ?? Self.hiddenReceipt : Self.hiddenReceipt
             } else if let binding {
@@ -203,13 +217,18 @@ extension ChatSession {
                 let shown = "Карточка «" + artifact.title + "» показана в чате."
                 result = shown + " " + (artifact.initialResult ?? "Дальнейшие действия в ней видит только пользователь.")
                 self[response: row].recordCard(skill.instant ? "Открыта карточка «" + title + "»." : detail)
+            } else if voice == nil, conversationToolsEnabled, chatFolder != nil, ToolGroup.files.toolNames.contains(call.name) {
+                let occupied = max(usage, ContextMemory.estimatedTokens(preceding))
+                let free = ContextUsage(tokens: occupied, limit: limit).hardInputLimit - occupied
+                result = try await readFromFolder(call, resultBytes: min(limit, max(225, free - 128)) * 2) { photo = $0 }
             } else {
                 guard conversationToolSpecs(voice: voice).contains(where: { $0.name == call.name }) else {
                     throw NoikosError("Инструмент больше недоступен.")
                 }
                 let response = try await hub.execute(call, question: items[row - 1].text, allowedReadURLs: allowedReadURLs,
                                                      contextLimit: limit, freshReadApproved: freshURL != nil,
-                                                     preferences: toolPreferences, onRead: beganReading)
+                                                     preferences: toolPreferences, onRead: beganReading,
+                                                     onPhoto: { photo = $0 })
                 if !mutates { try Task.checkCancellation() }
                 if call.name == "kiwix_search" {
                     let match = try JSONDecoder().decode(KiwixResults.self, from: Data(response.utf8))
@@ -231,9 +250,14 @@ extension ChatSession {
                         if hub.hasArchives(in: toolPreferences) {
                             evidence = SearchEvidence(provider: evidence.provider + " + Kiwix", pages: evidence.pages,
                                                       articles: match?.results ?? [], unavailable: match?.unavailable ?? ["Kiwix"])
-                            let seen = Set(items[row].references.map(\.id))
-                            self[response: row].references += evidence.articles.filter { !seen.contains($0.id) }
                         }
+                    }
+                    if call.name == "web_search", let query = call.arguments["query"] as? String {
+                        evidence.rankLocalResults(query: query)
+                    }
+                    if !evidence.articles.isEmpty {
+                        let seen = Set(items[row].references.map(\.id))
+                        self[response: row].references += evidence.articles.filter { !seen.contains($0.id) }
                     }
                     self[response: row].activities[idx].search = evidence
                     result = ContextMemory.searchResult(evidence, limit: limit, preceding: preceding,
@@ -244,6 +268,9 @@ extension ChatSession {
                 } else {
                     result = response
                 }
+            }
+            if ToolGroup.files.toolNames.contains(call.name) {
+                self[response: row].recordFiles(photo.map { [$0] } ?? FileEvidence.fromResult(result, tool: call.name))
             }
             self[response: row].activities[idx].result = result
             if mutates { self[response: row].activities[idx].writeState = .completed }
@@ -256,6 +283,8 @@ extension ChatSession {
                 }
                 self[response: row].activities[idx].writeState =
                     error is ToolApprovalDenied || error is CancellationError ? .declined : .failed
+            } else if error is ToolApprovalDenied || error is CancellationError {
+                self[response: row].activities[idx].writeState = .declined
             }
             self[response: row].activities[idx].failed = true
             self[response: row].activities[idx].result = error.localizedDescription

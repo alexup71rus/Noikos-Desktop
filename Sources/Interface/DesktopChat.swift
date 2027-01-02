@@ -75,6 +75,13 @@ struct DesktopChat: View {
                 }
             }
             ToolbarItem { Spacer() }
+            // Live replaces the composer, so keep its shortcuts in reach.
+            if talking {
+                ToolbarItem { DesktopCardsMenu(library: workspace.skills, saved: workspace.skills.savedCards) }
+                #if canImport(NoikosSearchKit) && NOIKOS_DOCUMENT_INDEX
+                ToolbarItem { LocalSearchButton(hub: workspace.hub) }
+                #endif
+            }
             if !direct {
                 ToolbarItem {
                     RoleMenu(roles: workspace.roles, chat: workspace.chat)
@@ -129,7 +136,6 @@ private struct MainConversation: View {
 
     var body: some View {
         let empty = direct || !chat.hasTranscript && !chat.loadingHistory
-        let onboarding = !chat.hasConversationModel && empty && !talking
         VStack(spacing: 0) {
             if chat.loadingHistory && !chat.hasTranscript && !direct {
                 ProgressView("Загрузка переписки…")
@@ -152,7 +158,7 @@ private struct MainConversation: View {
                     Text("Noikos").font(.system(size: 28, weight: .semibold)).padding(.top, 12)
                     HStack(spacing: 10) {
                         Button("Скачать модель") { app.openSettings(.models, source: .recommended) }.buttonStyle(.borderedProminent).tint(.actionFill)
-                        Button("На Mac") { app.openSettings(.models, source: .local) }
+                        Button("Выбрать GGUF…") { app.openSettings(.models, source: .local) }
                         Button("Подключить API") { app.openSettings(.models, source: .cloud) }
                     }.controlSize(.large).padding(.top, 16)
                     if offerDirect {
@@ -169,9 +175,7 @@ private struct MainConversation: View {
                     ApprovalBar(approval: approval, chat: chat)
                 }
                 Notice(workspace: workspace, chat: chat)
-                if !onboarding || !chat.draft.isEmpty || !chat.attachments.isEmpty {
-                    Composer(workspace: workspace, chat: chat, models: models, voice: app.voice, dialogue: app.dialogue)
-                }
+                Composer(workspace: workspace, chat: chat, models: models, voice: app.voice, dialogue: app.dialogue)
             }
             .frame(maxWidth: 716)
             .padding(.horizontal, 28).padding(.bottom, empty ? 0 : 20)
@@ -348,7 +352,11 @@ private struct ApprovalBar: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 9) {
             Label(approval.title, systemImage: "hand.raised").font(.headline)
-            if !approval.detail.isEmpty {
+            if !approval.files.isEmpty {
+                ScrollView { ReviewFiles(approval: approval) }
+                    .frame(height: min(164, 34 + CGFloat(approval.files.count) * 47))
+                    .scrollBounceBehavior(.basedOnSize)
+            } else if !approval.detail.isEmpty {
                 ScrollView {
                     Text(approval.detail).font(.system(size: 12)).textSelection(.enabled)
                         .fixedSize(horizontal: false, vertical: true).frame(maxWidth: .infinity, alignment: .leading)
@@ -357,7 +365,7 @@ private struct ApprovalBar: View {
             HStack {
                 Spacer()
                 Button("Отклонить") { chat.answer(false) }
-                Button("Разрешить один раз") { chat.answer(true) }
+                Button(approval.actionTitle) { chat.answer(true) }
                     .buttonStyle(.borderedProminent).tint(.actionFill).accessibilityIdentifier("AllowOnce")
             }
         }
@@ -382,5 +390,103 @@ private struct Notice: View {
             }
             .padding(.horizontal, 10).frame(minHeight: 28)
         }
+    }
+}
+
+struct DesktopCardsMenu: View {
+    @EnvironmentObject private var app: ApplicationController
+    @ObservedObject var library: SkillLibrary
+    @ObservedObject var saved: ChatCreationLibrary
+    @State private var hovering = false
+    @State private var removing: ChatCreation?
+    @State private var choosingCards = false
+
+    var body: some View {
+        Menu {
+            if !saved.cards.isEmpty {
+                Section("Мои карточки") {
+                    ForEach(saved.cards) { item in
+                        Button(item.title, systemImage: "square.and.pencil") {
+                            app.openSavedCard(item.id)
+                        }
+                    }
+                }
+                Divider()
+            }
+            ForEach(library.visibleCards) { card in
+                Button(card.title, systemImage: card.icon) { app.openCard(card.id) }
+            }
+            Divider()
+            Button("Изменить список…", systemImage: "slider.horizontal.3") { choosingCards = true }
+        } label: {
+            Image(systemName: "square.grid.2x2")
+                .font(.system(size: 15, weight: .medium))
+                .frame(width: 32, height: 32)
+                .background(.primary.opacity(hovering ? 0.085 : 0), in: Circle())
+                .contentShape(Rectangle())
+        }
+        .menuIndicator(.hidden)
+        .menuStyle(.button)
+        .buttonStyle(.plain)
+        .onHover { hovering = $0 }
+        .help("Карточки")
+        .accessibilityLabel("Карточки")
+        .accessibilityIdentifier("openCards")
+        .popover(isPresented: $choosingCards) {
+            VStack(alignment: .leading, spacing: 10) {
+                HStack {
+                    Text("Карточки").font(.headline)
+                    Spacer()
+                    Button("Готово") { choosingCards = false }
+                        .buttonStyle(.borderless)
+                        .keyboardShortcut(.defaultAction)
+                }
+                Divider()
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 9) {
+                        ForEach(library.standaloneCards) { card in
+                            Toggle(isOn: Binding(
+                                get: { library.canOpenCard(card.id) },
+                                set: { library.setCardVisible($0, for: card.id) }
+                            )) {
+                                HStack(spacing: 9) {
+                                    Image(systemName: card.icon).frame(width: 19).foregroundStyle(.secondary)
+                                        .accessibilityHidden(true)
+                                    Text(card.title)
+                                    Spacer(minLength: 4)
+                                }
+                            }
+                            .toggleStyle(.switch).controlSize(.small)
+                            .accessibilityLabel(card.title)
+                            .accessibilityIdentifier("cardVisible." + card.id)
+                        }
+                        if !saved.cards.isEmpty {
+                            Divider()
+                            ForEach(saved.cards) { item in
+                                HStack {
+                                    Text(item.title).lineLimit(2)
+                                    Spacer()
+                                    Button("Убрать «\(item.title)»", systemImage: "minus.circle") {
+                                        removing = item
+                                    }
+                                    .buttonStyle(.plain)
+                                    .labelStyle(.iconOnly).foregroundStyle(.secondary)
+                                }
+                            }
+                        }
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .frame(height: min(390, CGFloat(library.standaloneCards.count + saved.cards.count) * 30 + 8))
+                .scrollBounceBehavior(.basedOnSize)
+            }
+            .padding(16).frame(width: 290)
+        }
+        .alert("Убрать из карточек?", isPresented: Binding(
+            get: { removing != nil }, set: { if !$0 { removing = nil } }
+        ), presenting: removing) { item in
+            Button("Убрать", role: .destructive) { app.removeSavedCard(item) }
+            Button("Отмена", role: .cancel) {}
+        } message: { item in Text("«\(item.title)» исчезнет из списка. История чата сохранится.") }
     }
 }

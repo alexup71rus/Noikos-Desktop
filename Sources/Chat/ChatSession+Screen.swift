@@ -40,10 +40,12 @@ extension ChatSession {
         let hasPriorScreenHistory = items[historyStart..<(index - 1)].contains {
             $0.removed != true && $0.screenInspection == true
         }
-        if !followUp && !hasPriorScreenHistory && allowTools && conversationToolsEnabled {
+        let preceding = screenPreceding(row: index, followUp: followUp)
+        if !followUp && !hasPriorScreenHistory && allowTools && conversationToolsEnabled,
+           !ScreenRequestControl.needsConsentCheck(question, after: preceding) {
             return .conversation
         }
-        let prompt = ScreenRequestControl.verificationPrompt(question, followUp: followUp)
+        let prompt = ScreenRequestControl.verificationPrompt(question, followUp: followUp, preceding: preceding)
         let response = try await screenDecision(prompt)
         // This utterance already used its isolated check. A tool proposal or
         // repair in ordinary conversation cannot reopen screen inspection.
@@ -53,7 +55,35 @@ extension ChatSession {
         return try await answerScreenQuestion(control, index: index)
     }
 
+    /// A short confirmation only makes sense next to the offer it answers.
+    /// The preceding exchange disambiguates the object of the request. Only
+    /// the current utterance can authorize a capture.
+    private func screenPreceding(row: Int, followUp: Bool) -> [Turn] {
+        let user = items[row - 1]
+        var preceding: [Turn] = []
+        if row - 3 >= max(contextStart, memory.start) {
+            let question = items[row - 3], answer = items[row - 2]
+            if question.user, !answer.user, question.removed != true, answer.removed != true,
+               question.unavailable != true, answer.unavailable != true,
+               answer.problem == nil, !answer.failedToolResponse, answer.interruption == nil,
+               !answer.isLegacyScreenEvent, followUp || answer.screenInspection != true,
+               !question.text.isEmpty, !answer.text.isEmpty {
+                preceding = [
+                    Turn(role: "user", text: ScreenDialogueHistory.fit(question.text, bytes: 480)),
+                    Turn(role: "assistant", text: ScreenDialogueHistory.fit(answer.text, bytes: 720))
+                ]
+            }
+        }
+        // A spoken comment is newer than the last dialogue pair. Do not
+        // attribute it to the person replying or pass a stale offer instead.
+        if let latest = user.spokenContext.last {
+            preceding = [Turn(role: "assistant", text: latest)]
+        }
+        return preceding
+    }
+
     private func screenDecision(_ messages: [Turn]) async throws -> String? {
+        guard !messages.isEmpty else { return "NONE" }
         // A cold local load may take longer than the entire intent budget.
         // Start the clock at prefill, or at dispatch for a remote request.
         let (ready, signal) = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingNewest(1))
@@ -86,7 +116,8 @@ extension ChatSession {
         guard isCurrent(), !ScreenRequestControl.excludesCapture(items[row - 1].text) else { return false }
         // A follow-up already had its isolated check. A tool proposal cannot retry it.
         guard control.previous == nil else { return false }
-        let prompt = ScreenRequestControl.verificationPrompt(items[row - 1].text)
+        let prompt = ScreenRequestControl.verificationPrompt(items[row - 1].text,
+                                                             preceding: screenPreceding(row: row, followUp: false))
         let verification = try await screenDecision(prompt)
         return isCurrent() && verification.map(ScreenRequestControl.requestsLook) == true
     }
@@ -133,13 +164,14 @@ extension ChatSession {
                 let request = ScreenRequestPrompt(items: items[start..<(index - 1)], jpeg: jpeg, role: conversationRole.instructions,
                                                   language: control.language,
                                                   question: items[index - 1].contextualized(items[index - 1].text), recognizedText: text,
-                                                  windowContext: windowContext, alongside: control.alongside)
+                                                  windowContext: windowContext, alongside: control.alongside,
+                                                  summary: memory.start >= contextStart ? memory.summary : "", contextLimit: contextLimit)
                 // Don't expose the stream until the pinned target and its access
                 // have been rechecked, including when the output budget runs out.
                 let partial = OSAllocatedUnfairLock(initialState: "")
                 do {
                     return try await ephemeralReply(messages: request.turns, limit: look.outputLimit,
-                                                    imageProfile: control.imagePurpose, localTemperature: look.localTemperature,
+                                                    screenHistory: request.history, imageProfile: control.imagePurpose, localTemperature: look.localTemperature,
                                                     onText: { part in partial.withLock { $0 += part } })
                 } catch LocalEngineError.outputLimitReached {
                     truncated = true
@@ -196,30 +228,38 @@ extension ChatSession {
         return .handled
     }
 
-    // Nothing from this request goes through the transcript, tool loop or checkpoint writer.
-    func screenComment(jpeg: Data, prompt: String, language: String, recent: [String],
+    // The active chat supplies the same role, provider, summary and text turns.
+    // The current frame and the decision to stay silent remain transient.
+    func screenComment(jpeg: Data, prompt: String, language: String,
                        recognizedText: [String]) async throws -> String? {
-        let start = currentScope == Self.historyScope(for: conversationRemote)
-            ? min(items.count, max(contextStart, memory.start)) : items.count
+        let sameScope = currentScope == Self.historyScope(for: conversationRemote)
+        let start = sameScope ? min(items.count, max(contextStart, memory.start)) : items.count
+        let recap = sameScope && memory.start >= contextStart ? memory.summary : ""
         let request = ScreenCommentPrompt(items: items[start...], jpeg: jpeg, role: conversationRole.instructions,
-                                          prompt: prompt, language: language, recent: recent,
-                                          recognizedText: recognizedText)
-        let reply = try await ephemeralReply(messages: request.turns, limit: ScreenRequestDefaults.current.comments.outputLimit,
-                                             imageProfile: .comment, localTemperature: 0.65)
-        return ScreenCommentPrompt.spokenText(reply, recent: recent)
+                                          prompt: prompt, language: language, recent: pendingCommentLines,
+                                          recognizedText: recognizedText, summary: recap, contextLimit: contextLimit,
+                                          family: conversationRemote == nil ? conversationModel?.family : nil)
+        let messages = request.turns
+        // A small model can echo the last user sentence as its observation.
+        // Compare locally, without adding the exchange to the prompt twice.
+        let lastExchange = messages.dropFirst().dropLast().suffix(2).compactMap {
+            $0.text.utf8.count <= 1_024 ? $0.text : nil
+        }
+        let reply = try await ephemeralReply(messages: messages, limit: ScreenRequestDefaults.current.comments.outputLimit,
+                                             screenHistory: request.history, imageProfile: .comment, localTemperature: 0.65)
+        return ScreenCommentPrompt.spokenText(reply, recent: recentScreenRemarks + lastExchange)
     }
 
     private func ephemeralReply(messages: [Turn], limit: Int,
                                 decisionReady: (@Sendable () -> Void)? = nil,
+                                screenHistory: ScreenDialogueHistory? = nil,
                                 imageProfile: ScreenSnapshot.Purpose? = nil, localTemperature: Float? = nil,
                                 onText: @escaping @Sendable (String) -> Void = { _ in }) async throws -> Reply {
         try Task.checkCancellation()
         let image = messages.contains { !$0.images.isEmpty }
         guard !image || (conversationCapabilities.vision && screenTransportAllowed) else { throw CancellationError() }
-        let defaults = ScreenRequestDefaults.current
-        let ceiling = imageProfile == .comment ? defaults.comments.contextLimit :
-            (image ? defaults.look.contextLimit : ScreenRequestControl.decisionLimit)
-        var options = LocalOptions(contextLimit: min(contextLimit, ceiling), contextUse: decisionReady == nil ? .oneShot : .decision,
+        let window = image ? contextLimit : min(contextLimit, ScreenRequestControl.decisionLimit)
+        var options = LocalOptions(contextLimit: window, contextUse: decisionReady == nil ? .oneShot : .decision,
                                    temperature: decisionReady == nil ? localTemperature : 0, maxOutputTokens: limit)
         let reply: Reply
         if var profile = conversationRemote {
@@ -232,6 +272,7 @@ extension ChatSession {
             options.adapter = try conversationAdapter(for: model)
             options.compute = conversationCompute(for: model)
             if image {
+                options.screenHistory = screenHistory
                 if let imageProfile { options.imagePixelLimit = imageProfile.profile.maximumPixelSize }
                 guard let projector = model.projectorURL else { throw LocalEngineError.missingProjector }
                 options.projector = projector

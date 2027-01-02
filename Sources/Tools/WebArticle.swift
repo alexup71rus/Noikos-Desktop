@@ -1,12 +1,16 @@
 import Foundation
 import CryptoKit
 import Darwin
+#if canImport(NoikosSearchKit) && NOIKOS_DOCUMENT_INDEX
+import NoikosSearchKit
+#endif
 
 struct WebArticle: Sendable {
     let url: URL
     let title: String
     let text: String
     var savedDate: String?
+    var images: [String]?
     static let maxBytes = 4 * 1024 * 1024
 
     static func budget(_ limit: Int) -> Int { min(18_000, max(1_600, limit * 5 / 4)) }
@@ -57,6 +61,7 @@ struct WebArticle: Sendable {
         let shortened = start > text.startIndex || end < text.endIndex
         var row: [String: Any] = ["url": url.absoluteString, "title": title, "snippet": snippet]
         row["savedDate"] = savedDate
+        row["images"] = images
         if !fresh {
             let origin = text.distance(from: text.startIndex, to: start)
             row["startOffset"] = origin
@@ -107,7 +112,8 @@ struct WebArticle: Sendable {
         let shortened = text.utf8.count > bytes
         let snippet = shortened ? Self.excerpts(text, bytes: bytes) : text
         let source = offline ? SearchProvider.noikos.rawValue : "Страница"
-        var result = ["url": url.absoluteString, "title": title, "snippet": snippet]
+        var result: [String: Any] = ["url": url.absoluteString, "title": title, "snippet": snippet]
+        result["images"] = images
         result["savedDate"] = savedDate
         return try toolJSON(["provider": shortened ? source + " · выдержки" : source, "results": [result]])
     }
@@ -205,7 +211,14 @@ struct WebArticle: Sendable {
             if mime == "text/plain" { page = (host, input.trimmingCharacters(in: .whitespacesAndNewlines)) }
             else { page = try ArticleText.extract(input) }
             guard !page.text.isEmpty else { throw NoikosError("Нет доступного текста. Вставьте статью в чат.") }
-            return Self(url: target, title: page.title.isEmpty ? host : String(page.title.prefix(240)), text: page.text)
+            let images: [String]?
+#if canImport(NoikosSearchKit) && NOIKOS_DOCUMENT_INDEX
+            images = mime == "text/plain" ? nil : NoikosSearchCore.articleImages(html: input, origin: target)
+#else
+            images = nil
+#endif
+            return Self(url: target, title: page.title.isEmpty ? host : String(page.title.prefix(240)),
+                        text: page.text, images: images)
         }
         throw NoikosError("Слишком много перенаправлений при чтении страницы.")
     }

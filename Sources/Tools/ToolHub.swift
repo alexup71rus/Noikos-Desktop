@@ -40,7 +40,7 @@ enum CoreToolSpecs {
     static let files: [ToolSpec] = [
         .object("library_list", "Без path — подключённые файлы и папки, с path из списка — содержимое папки.",
                 optional: ["path", "offset"], typed: ["offset": "integer"]),
-        .object("library_read", "Прочитать файл по path из списка или поиска. Продолжение с next_offset.",
+        .object("library_read", "Файл по path из списка или поиска. Продолжение с next_offset." + ReadOnlyLibrary.photoHint,
                 ["path"], optional: ["offset"], typed: ["offset": "integer"]),
         .object("library_search", "Поиск по имени и тексту в подключённых источниках. Продолжение с next_cursor.",
                 ["query"], optional: ["path", "cursor"])
@@ -299,7 +299,8 @@ final class ToolHub: ObservableObject {
 
     func execute(_ call: ToolCall, question: String? = nil, allowedReadURLs: Set<URL> = [],
                  contextLimit: Int = ContextWindow.fallback, freshReadApproved: Bool = false,
-                 preferences: ChatPreferences? = nil, onRead: () -> Void = {}) async throws -> String {
+                 preferences: ChatPreferences? = nil, onRead: () -> Void = {},
+                 onPhoto: ((FileEvidence) -> Void)? = nil) async throws -> String {
         let settings = preferences ?? chatPreferences
         guard specs(preferences: settings).contains(where: { $0.name == call.name }) else {
             throw NoikosError("Инструмент недоступен.")
@@ -384,7 +385,7 @@ final class ToolHub: ObservableObject {
             let result = try await documents.execute(name: call.name, path: args["path"] as? String ?? "",
                                                      query: query,
                                                      offset: args["offset"] as? Int ?? 0, cursor: args["cursor"] as? String ?? "",
-                                                     allowedSources: settings.documentSources)
+                                                     allowedSources: settings.documentSources, onPhoto: onPhoto)
             guard preferences != nil || libraryEnabled else { throw NoikosError("Поиск по документам выключен.") }
             return result
         case "mcp_list":

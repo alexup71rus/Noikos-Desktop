@@ -29,10 +29,17 @@ extension ApplicationController {
         let menu = NSMenu()
         menu.addItem(action("Открыть Noikos", #selector(showMain), ""))
         menu.addItem(action(.newChat))
-        let local = workspace.skills.enabledSkills.filter { workspace.skills.canOpenCard($0.id) }
-            .sorted { $0.title.localizedStandardCompare($1.title) == .orderedAscending }
-        if !local.isEmpty {
+        let local = workspace.skills.visibleCards
+        let saved = workspace.skills.savedCards.cards
+        if !local.isEmpty || !saved.isEmpty {
             let cards = NSMenu(title: "Карточки")
+            for card in saved {
+                let item = action(card.title, #selector(openSavedCardItem(_:)), "")
+                item.image = NSImage(systemSymbolName: "square.and.pencil", accessibilityDescription: nil)
+                item.representedObject = card.id
+                cards.addItem(item)
+            }
+            if !saved.isEmpty && !local.isEmpty { cards.addItem(.separator()) }
             for skill in local {
                 let item = action(skill.title, #selector(openLocalCard(_:)), "")
                 item.image = NSImage(systemSymbolName: skill.icon, accessibilityDescription: nil)
@@ -51,6 +58,11 @@ extension ApplicationController {
         menu.addItem(mobileRepositoryItem())
         menu.addItem(action(.quit))
         return menu
+    }
+
+    @objc private func openSavedCardItem(_ sender: NSMenuItem) {
+        guard let id = sender.representedObject as? UUID else { return }
+        openSavedCard(id)
     }
 
     @objc private func openLocalCard(_ sender: NSMenuItem) {

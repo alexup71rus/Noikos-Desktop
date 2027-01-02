@@ -31,7 +31,7 @@ struct SourcesPreferences: View {
                             catch { problem = error.localizedDescription }
                         })) {
                             Label {
-                                Text(source.isLocal ? "Папка Noikos" : source.name)
+                                Text(verbatim: source.displayName)
                                     .lineLimit(1).truncationMode(.middle)
                             } icon: {
                                 Image(systemName: source.kind == .folder ? "folder" : "doc.text")

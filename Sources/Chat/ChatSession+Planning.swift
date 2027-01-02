@@ -114,6 +114,7 @@ extension ChatSession {
             if voice.skills { tools += withConversationSkills { skills.specs(excluding: excludedSkillIDs(voice: voice)) } }
         } else {
             tools += withConversationSkills { skills.specs(excluding: runtime.directIDs) }
+            tools += creationTools
             if pendingSkillDraft == nil {
                 tools.append(SkillDraft.creationTool)
             }
@@ -131,7 +132,7 @@ extension ChatSession {
         if tools.contains(where: { $0.name == "mcp_call" }) {
             // A skill can become active after the model has already seen its tool menu.
             let skillToolNames = skills.skills.flatMap { [$0.artifactTool].compactMap { $0 } + $0.tools.map(\.name) }
-            let reserved = Set(tools.map(\.name)).union(skillToolNames)
+            let reserved = Set(tools.map(\.name)).union(skillToolNames).union(ToolSpec.workspaceActions)
             let typed = hub.typedMCPTools.filter { !reserved.contains($0.name) }
             let needsGenericCall = hub.discovered.values.joined().contains { entry in
                 entry.typed.map { reserved.contains($0.name) } ?? true
@@ -152,8 +153,8 @@ extension ChatSession {
         let bindings = withConversationSkills { runtime.bindings }.filter {
             $0.declaration.server.map(conversationMCPApproved) ?? true
         }.filter { preferences.mcpEnabled || $0.destination == nil }
-        guard let voice else { return core + bindings.map(\.spec) }
-        return core.filter { voice.permitsRead($0.name) } +
+        guard let voice else { return folderTools(core) + bindings.map(\.spec) }
+        return core.filter { voice.permitsRead($0.name) && (chatFolder == nil || !ToolGroup.files.includes($0)) } +
             bindings.filter { voice.permits($0, runtime: runtime) }.map(\.spec)
     }
 }

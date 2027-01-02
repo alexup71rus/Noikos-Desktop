@@ -80,6 +80,7 @@ extension ChatSession {
                                    adapter: request.adapter, compute: request.compute, residentOnly: true)
         var candidate = original
         var current = [Turn]()
+        var estimated = false
         let (measured, _, prompt, _) = try await withFittingContext(
             request, system: system, current: &current, tools: tools, candidate: &candidate, betweenTurns: true
         ) { prompt, earlyLimit, measurement -> ContextUsage in
@@ -88,9 +89,12 @@ extension ChatSession {
             if prompt.contains(where: { !$0.images.isEmpty }) {
                 // Never re-run a photo encoder in the background. Use the actual
                 // completed round when available and keep the normal on-send check.
-                let estimate = ContextMemory.estimatedTokens(prompt, tools: tools)
-                count = ContextUsage(tokens: trigger == .answered && !compactingHistory ? usage : estimate, limit: request.limit)
+                let useReported = trigger == .answered && !compactingHistory && usage > 0
+                estimated = !useReported || usageIsEstimate
+                let tokens = useReported ? usage : ContextMemory.estimatedTokens(prompt, tools: tools)
+                count = ContextUsage(tokens: tokens, limit: request.limit)
             } else {
+                estimated = false
                 count = try await local.prepareHistory(file: model.localURL, family: model.family, messages: prompt,
                                                        tools: tools, thinking: request.thinking, options: options, prefill: false)
             }
@@ -105,7 +109,9 @@ extension ChatSession {
         guard memory == original else { throw CancellationError() }
         clearCompactionInterruption()
         let changed = candidate != original
-        if measured.tokens != usage { recordUsage(measured.tokens) }
+        if measured.tokens != usage || estimated != usageIsEstimate {
+            recordUsage(measured.tokens, estimated: estimated)
+        }
         if changed {
             // The new boundary and recap are complete. Commit before the slower
             // prefill, so interrupting it cannot lose a successful compaction.
@@ -171,9 +177,11 @@ extension ChatSession {
                                                replayTools: !tools.isEmpty, activeSkills: Set(active.keys),
                                                preserveCardCatalog: preserveCatalog, contextLimit: window,
                                                includingLatest: betweenTurns)
-            return includeInterruption ? turns : turns.filter {
+            let visible = includeInterruption ? turns : turns.filter {
                 items[$0.0 | 1].interruption?.continuationNotice == nil
             }
+            return withCreationReceipt(visible, request: request, tools: tools,
+                                       end: items.count - (betweenTurns ? 0 : 2))
         }
         while true {
             try Task.checkCancellation()
@@ -186,7 +194,7 @@ extension ChatSession {
             var measurement: ContextUsage?
             do {
                 if request.remote != nil {
-                    recordUsage(ContextMemory.estimatedTokens(prompt, tools: tools))
+                    recordUsage(ContextMemory.estimatedTokens(prompt, tools: tools), estimated: true)
                     let estimated = ContextUsage(tokens: usage, limit: window)
                     if earlyLimit ? estimated.reachedCompactionThreshold : usage > estimated.hardInputLimit {
                         measurement = estimated

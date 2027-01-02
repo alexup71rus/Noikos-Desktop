@@ -36,7 +36,8 @@ enum PublicTools {
         guard let title = item["title"] as? String, let text = item["text"] as? String else {
             throw NoikosError("Не удалось прочитать сохранённую страницу.")
         }
-        return WebArticle(url: url, title: title, text: text, savedDate: savedDate(item["updated_at"]))
+        return WebArticle(url: url, title: title, text: text, savedDate: savedDate(item["updated_at"]),
+                          images: item["images"] as? [String])
     }
 
     private static func savedDate(_ timestamp: Any?) -> String? {
@@ -48,6 +49,7 @@ enum PublicTools {
                        database: URL = indexURL) async throws -> String {
         let results: [[String: String]]
         var domainFilter: String?
+        var pictures: [String: [String]] = [:]
         switch provider {
         case .noikos:
             let response = try await localSearch(database, request: ["op": "search", "query": query, "limit": searchResultLimit])
@@ -58,6 +60,9 @@ enum PublicTools {
                       var result = searchResult(url: address, title: item["title"], snippet: item["snippet"]) else { return nil }
                 result["savedDate"] = savedDate(item["updated_at"])
                 result["match"] = item["match"] as? String
+                if let images = item["images"] as? [String], let url = result["url"] {
+                    pictures[url] = images
+                }
                 return result
             }
         case .duckDuckGo:
@@ -88,9 +93,14 @@ enum PublicTools {
                                              headers: ["X-Subscription-Token": braveKey])
             let web = response["web"] as? [String: Any]
             let rows = web?["results"] as? [[String: Any]] ?? []
-            results = rows.compactMap {
-                searchResult(url: $0["url"], title: $0["title"], snippet: $0["description"],
-                             passages: $0["extra_snippets"])
+            results = rows.compactMap { row in
+                let result = searchResult(url: row["url"], title: row["title"], snippet: row["description"],
+                                          passages: row["extra_snippets"])
+                if let url = result?["url"], let thumbnail = row["thumbnail"] as? [String: Any],
+                   let address = thumbnail["original"] as? String ?? thumbnail["src"] as? String {
+                    pictures[url] = [address]
+                }
+                return result
             }
         case .wikipedia:
             let cyrillic = containsCyrillic(query)
@@ -99,7 +109,16 @@ enum PublicTools {
         }
         var seen = Set<String>()
         let unique = results.filter { item in item["url"].map { seen.insert($0).inserted } ?? false }
-        var payload: [String: Any] = ["provider": provider.rawValue, "query": query, "results": Array(unique.prefix(searchResultLimit))]
+        let rows: [[String: Any]] = unique.prefix(searchResultLimit).map { result in
+            var row: [String: Any] = result
+#if canImport(NoikosSearchKit) && NOIKOS_DOCUMENT_INDEX
+            if let url = result["url"], let urls = pictures[url] {
+                row["images"] = NoikosSearchCore.filteredImages(urls)
+            }
+#endif
+            return row
+        }
+        var payload: [String: Any] = ["provider": provider.rawValue, "query": query, "results": rows]
         payload["domain_filter"] = domainFilter
         return try toolJSON(payload)
     }

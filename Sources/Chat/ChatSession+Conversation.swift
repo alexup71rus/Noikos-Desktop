@@ -59,7 +59,18 @@ extension ChatSession {
             hub.exposeCachedLocalTools(allowed: toolPreferences.manualMCPRoutes)
         }
         let deferTools = request.remote.map(OpenAIResponses.supportsAdditionalTools) ?? (request.model?.family == .lfm3)
+        var folderLookup: FolderLookup?
         var messages = [items[index - 1].turn(vision: request.capabilities.vision)]
+        if voice == nil, request.model?.family != .joyCaption, chatFolder != nil, pinnedSkill == nil,
+           pinnedGroup == nil || pinnedGroup == .files {
+            self[response: index].status = "Ищу в папке…"
+            let evidence = try await lookupFolder(question: items[index - 1].text, limit: request.limit,
+                                                    historyStart: max(contextStart, memory.start))
+            self[response: index].status = nil
+            self[response: index].fileEvidence = evidence.files
+            self[response: index].fileSearchNote = evidence.note
+            folderLookup = evidence
+        }
         let usesJoyCaption = request.model?.family == .joyCaption
         let runtime = Self.runtimeDescription(profile: request.remote, localID: request.model?.id ?? "",
                                               limit: request.limit, vision: request.capabilities.vision)
@@ -81,6 +92,7 @@ extension ChatSession {
         // the chain finishes, including retries of malformed calls.
         var pendingMemory = memory
 
+        var initialTurns = messages.count
         var firstRound = true
         while true {
             try Task.checkCancellation()
@@ -91,6 +103,7 @@ extension ChatSession {
                 tools.removeAll { $0.name == "web_read" }
             }
             if didReadPage { tools.removeAll { $0.name != "web_read" } }
+            request.prepareCreationTools(&tools, current: messages)
             if searchProvider == .noikos, let readerIndex = tools.firstIndex(where: { $0.name == "web_read" }) {
                 let allowFresh = toolPreferences.noikosAllowsFreshRead && hub.noikosAllowsFreshRead && !internetRestricted && voice == nil
                 tools[readerIndex] = CoreToolSpecs.savedWebRead(allowFresh: allowFresh)
@@ -106,10 +119,14 @@ extension ChatSession {
                 previousRenderer: previousRenderer, atLimit: voiceToolLimitReached
             )
             var generation = initialGeneration
+            if firstRound, let folderLookup {
+                messages = folderLookup.turns(for: messages[0], request: request, tools: tools)
+                initialTurns = messages.count
+            }
             let usedIDs = Set(messages.compactMap(\.callID))
             let (answer, generatedWith) = try await nextReply(
                 request, system: system, messages: &messages, tools: tools,
-                allowEmpty: !items[index].artifacts.isEmpty, completed: previousCalls,
+                allowEmpty: items[index].hasOutput, completed: previousCalls,
                 usedIDs: usedIDs, repairs: &repairs, pendingMemory: &pendingMemory, generation: &generation,
                 screenControl: screenControl
             )
@@ -134,7 +151,7 @@ extension ChatSession {
             generationByStep.append(generation)
             guard !answer.calls.isEmpty else {
                 // Commit the exact evidence the model saw. The display keeps the full sources.
-                self[response: index].toolTurns = messages.dropFirst().map { turn in
+                self[response: index].toolTurns = messages.dropFirst(initialTurns).map { turn in
                     var turn = turn
                     turn.reasoning = ""
                     turn.responseItems = nil
