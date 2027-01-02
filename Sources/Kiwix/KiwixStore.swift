@@ -48,7 +48,9 @@ final class KiwixStore: NSObject, ObservableObject {
     var busy: Bool { !status.isEmpty }
     var canPause: Bool { task != nil && transfer?.phase == .running }
     var canContinue: Bool { transfer?.phase == .paused }
-    var canCancel: Bool { job != nil && transfer?.phase != .pausing && operation?.isCancelled != true }
+    var canCancel: Bool {
+        job != nil && transfer?.phase != .pausing && operation?.isCancelled != true && usbOperation?.isCancelled != true
+    }
     var canResume: Bool { canContinue && transfer?.resumeData != nil }
     var transferNote: String? {
         guard canContinue else { return nil }
@@ -94,6 +96,7 @@ final class KiwixStore: NSObject, ObservableObject {
         }
     }
     private var operation: Task<Void, Never>?
+    private var usbOperation: Task<String?, Error>?
     private var task: URLSessionDownloadTask?
     private(set) var job: UUID?
     private lazy var session: URLSession = {
@@ -416,6 +419,11 @@ final class KiwixStore: NSObject, ObservableObject {
     func cancel(ifCurrent expectedJob: UUID? = nil) {
         guard canCancel, expectedJob == nil || expectedJob == job else { return }
         error = nil
+        if let usbOperation {
+            status = "Отменяю…"
+            usbOperation.cancel()
+            return
+        }
         if let operation {
             status = "Отменяю…"
             progress = nil
@@ -448,6 +456,7 @@ final class KiwixStore: NSObject, ObservableObject {
         job = nil
         task = nil
         operation = nil
+        usbOperation = nil
         transfer = nil
         progress = nil
         status = ""
@@ -616,105 +625,159 @@ extension KiwixStore {
         usbError = nil
     }
 
+    private static let usbIdentical = "На Mac и iPhone одинаковые архивы."
+    private static let usbCancelled = "Синхронизация остановлена. Готовые копии сохранены."
+
     func compareUSB(phone: any KiwixUSBTransport = KiwixCable()) {
         guard !busy else { return }
         guard archiveIndexReadable else { error = "Файл индекса Kiwix недоступен."; return }
-        runUSB("Сверяю архивы с iPhone…") {
-            let remote = try await phone.manifest()
-            var local = [KiwixUSB.Entry]()
-            var sources = [UUID: KiwixUSB.FileStamp]()
-            for archive in self.archives {
-                self.currentTitle = archive.source
-                self.status = "Проверяю архивы на Mac…"
-                let url = self.location(archive.id)
-                let stamp = try KiwixUSB.FileStamp(url, size: archive.size)
-                let digest = try await KiwixUSB.digest(url, size: archive.size)
-                guard try KiwixUSB.FileStamp(url, size: archive.size) == stamp else {
-                    throw NoikosError("Архив на Mac изменился во время проверки. Повторите сверку.")
-                }
-                sources[archive.id] = stamp
-                local.append(.init(archive: archive, sha256: digest))
-            }
-            try Task.checkCancellation()
-            let plan = try KiwixUSB.Plan(phone: phone, mac: local, remote: remote, sources: sources)
-            if plan.count == 0 {
-                self.usbMessage = "На Mac и iPhone одинаковые архивы."
-            } else {
-                if plan.downloadBytes > 0 { try self.prepare(bytes: plan.downloadBytes) }
-                self.usbPlan = plan
-            }
+        runUSB("Сверяю архивы с iPhone…") { report in
+            let (plan, _) = try await self.makeUSBPlan(phone: phone, report: report)
+            guard plan.count > 0 else { return Self.usbIdentical }
+            self.usbPlan = plan
+            return nil
         }
     }
 
     func confirmUSB() {
         guard !busy, let plan = usbPlan else { return }
-        runUSB("Проверяю подключение…") {
+        runUSB("Проверяю подключение…") { report in
             let remote = try await plan.phone.manifest()
-            // Never expand a confirmed plan if the phone changed while the
-            // preview was open. Recheck space and the original source files.
-            let ids = Set(remote.entries.map(\.sha256))
+            try Task.checkCancellation()
+            // An open preview authorizes only the original plan.
+            let hashes = Set(remote.entries.map(\.sha256))
             guard plan.downloads.allSatisfy({ entry in
-                remote.entries.contains { $0.archive.id == entry.archive.id && $0.sha256 == entry.sha256 }
-            }), plan.uploads.allSatisfy({ !ids.contains($0.sha256) }) else {
+                remote.entries.contains {
+                    $0.archive.id == entry.archive.id && $0.archive.size == entry.archive.size && $0.sha256 == entry.sha256
+                }
+            }), plan.uploads.allSatisfy({ !hashes.contains($0.sha256) }) else {
                 throw NoikosError("Архивы на iPhone изменились. Повторите сверку.")
             }
-            var completed = 0
-            for entry in plan.downloads {
-                try Task.checkCancellation()
-                self.currentTitle = entry.archive.source
-                self.status = "На Mac · \(completed + 1) из \(plan.count)"
-                try self.prepare(bytes: entry.archive.size)
-                let id = UUID()
-                let url = self.staging(id)
-                defer { self.removeUnfinishedFile(url) }
-                try await plan.phone.receive(entry, to: url)
-                self.status = "Проверяю копию на Mac…"
-                let info = try await KiwixUSB.verify(url, entry: entry)
-                try Task.checkCancellation()
-                try self.installUSB(entry.archive, info: info, id: id, from: url)
-                completed += 1
-            }
-            var available = remote.availableBytes
-            for entry in plan.uploads {
-                try Task.checkCancellation()
-                guard available >= entry.archive.size else { throw NoikosError("На iPhone недостаточно места.") }
-                self.currentTitle = entry.archive.source
-                self.status = "На iPhone · \(completed + 1) из \(plan.count)"
-                let url = self.location(entry.archive.id)
-                guard try KiwixUSB.FileStamp(url, size: entry.archive.size) == plan.sources[entry.archive.id] else {
-                    throw NoikosError("Архив на Mac изменился. Повторите сверку.")
-                }
-                do {
-                    try await plan.phone.send(entry, from: url)
-                } catch where Task.isCancelled {
-                    // Once the request reached the phone it owns the final verification.
-                    self.usbMessage = "Передача остановлена. iPhone может закончить проверку уже полученного архива. Повторите сверку, чтобы увидеть результат."
-                    return
-                }
-                available -= entry.archive.size
-                completed += 1
-            }
-            self.usbMessage = "Готово. " + plan.summary
+            return try await self.applyUSBPlan(plan, available: remote.availableBytes, report: report)
         }
     }
 
-    private func runUSB(_ title: String, work: @escaping @MainActor () async throws -> Void) {
+    func syncUSB(phone: any KiwixUSBTransport, report: @escaping @MainActor (String) -> Void) async throws -> String {
+        try Task.checkCancellation()
+        guard !busy else { throw NoikosError("Дождитесь завершения текущей операции Kiwix и повторите синхронизацию.") }
+        guard archiveIndexReadable else { throw NoikosError("Файл индекса Kiwix недоступен.") }
+        let sync = runUSB("Сверяю архивы с iPhone…", report: report) { report in
+            let (plan, remote) = try await self.makeUSBPlan(phone: phone, report: report)
+            guard plan.count > 0 else { return Self.usbIdentical }
+            return try await self.applyUSBPlan(plan, available: remote.availableBytes, report: report)
+        }
+        return try await withTaskCancellationHandler {
+            try await sync.value ?? Self.usbIdentical
+        } onCancel: {
+            sync.cancel()
+        }
+    }
+
+    private func makeUSBPlan(
+        phone: any KiwixUSBTransport, report: @MainActor (String) -> Void
+    ) async throws -> (KiwixUSB.Plan, KiwixUSB.Reply) {
+        try Task.checkCancellation()
+        let remote = try await phone.manifest()
+        var local = [KiwixUSB.Entry]()
+        var sources = [UUID: KiwixUSB.FileStamp]()
+        for archive in archives {
+            currentTitle = archive.source
+            report("Проверяю архивы на Mac…")
+            let url = location(archive.id)
+            let stamp = try KiwixUSB.FileStamp(url, size: archive.size)
+            let digest = try await KiwixUSB.digest(url, size: archive.size)
+            guard try KiwixUSB.FileStamp(url, size: archive.size) == stamp else {
+                throw NoikosError("Архив на Mac изменился во время проверки. Повторите сверку.")
+            }
+            sources[archive.id] = stamp
+            local.append(.init(archive: archive, sha256: digest))
+        }
+        try Task.checkCancellation()
+        let plan = try KiwixUSB.Plan(phone: phone, mac: local, remote: remote, sources: sources)
+        if plan.downloadBytes > 0 { try prepare(bytes: plan.downloadBytes) }
+        return (plan, remote)
+    }
+
+    private func applyUSBPlan(
+        _ plan: KiwixUSB.Plan, available: Int64, report: @MainActor (String) -> Void
+    ) async throws -> String {
+        var completed = 0
+        for entry in plan.downloads {
+            try Task.checkCancellation()
+            currentTitle = entry.archive.source
+            report("На Mac · \(completed + 1) из \(plan.count)")
+            try Task.checkCancellation()
+            try prepare(bytes: entry.archive.size)
+            let id = UUID()
+            let url = staging(id)
+            defer { removeUnfinishedFile(url) }
+            try await plan.phone.receive(entry, to: url)
+            try Task.checkCancellation()
+            report("Проверяю копию на Mac…")
+            let info = try await KiwixUSB.verify(url, entry: entry)
+            try Task.checkCancellation()
+            try installUSB(entry.archive, info: info, id: id, from: url)
+            completed += 1
+        }
+        var available = available
+        for entry in plan.uploads {
+            try Task.checkCancellation()
+            guard available >= entry.archive.size else { throw NoikosError("На iPhone недостаточно места.") }
+            currentTitle = entry.archive.source
+            report("На iPhone · \(completed + 1) из \(plan.count)")
+            try Task.checkCancellation()
+            let url = location(entry.archive.id)
+            guard try KiwixUSB.FileStamp(url, size: entry.archive.size) == plan.sources[entry.archive.id] else {
+                throw NoikosError("Архив на Mac изменился. Повторите сверку.")
+            }
+            do {
+                try await plan.phone.send(entry, from: url)
+                try Task.checkCancellation()
+            } catch where Task.isCancelled || error is CancellationError {
+                // Once the request reached the phone it owns the final verification.
+                usbMessage = "Передача остановлена. iPhone может закончить проверку уже полученного архива. Повторите сверку, чтобы увидеть результат."
+                throw CancellationError()
+            }
+            available -= entry.archive.size
+            completed += 1
+        }
+        return "Готово. " + plan.summary
+    }
+
+    @discardableResult
+    private func runUSB(
+        _ title: String, report: @escaping @MainActor (String) -> Void = { _ in },
+        work: @escaping @MainActor (@MainActor (String) -> Void) async throws -> String?
+    ) -> Task<String?, Error> {
         dismissUSBPlan()
         error = nil
         job = UUID()
         syncingUSB = true
         status = title
-        operation = Task {
+        let sync = Task {
             defer {
                 syncingUSB = false
                 finish()
             }
-            do { try await work() }
-            catch {
-                if Task.isCancelled { usbMessage = "Синхронизация остановлена. Готовые копии сохранены." }
-                else { usbError = error.localizedDescription }
+            do {
+                report(title)
+                let summary = try await work { message in
+                    self.status = message
+                    report(self.currentTitle.isEmpty ? message : message + " · " + self.currentTitle)
+                }
+                usbMessage = summary
+                return summary
+            } catch {
+                if Task.isCancelled || error is CancellationError {
+                    if usbMessage == nil { usbMessage = Self.usbCancelled }
+                    throw CancellationError()
+                }
+                usbError = error.localizedDescription
+                throw error
             }
         }
+        usbOperation = sync
+        return sync
     }
 
     // An edition missing on one side is an addition, even if a different

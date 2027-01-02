@@ -69,7 +69,7 @@ extension ChatSession {
                !answer.isLegacyScreenEvent, followUp || answer.screenInspection != true,
                !question.text.isEmpty, !answer.text.isEmpty {
                 preceding = [
-                    Turn(role: "user", text: ScreenDialogueHistory.fit(question.text, bytes: 480)),
+                    Turn(role: "user", text: ScreenDialogueHistory.fit(question.historyText, bytes: 480)),
                     Turn(role: "assistant", text: ScreenDialogueHistory.fit(answer.text, bytes: 720))
                 ]
             }
@@ -250,7 +250,7 @@ extension ChatSession {
         return ScreenCommentPrompt.spokenText(reply, recent: recentScreenRemarks + lastExchange)
     }
 
-    private func ephemeralReply(messages: [Turn], limit: Int,
+    func ephemeralReply(messages: [Turn], limit: Int,
                                 decisionReady: (@Sendable () -> Void)? = nil,
                                 screenHistory: ScreenDialogueHistory? = nil,
                                 imageProfile: ScreenSnapshot.Purpose? = nil, localTemperature: Float? = nil,

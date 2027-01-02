@@ -532,6 +532,23 @@ final class ChatSession: ObservableObject {
         } catch { throw ActionCheckpointFailure(completed: completed) }
     }
 
+    func recordReminder(_ event: ReminderStore.Event, text: String) async throws {
+        let row = items.count
+        var signal = ChatItem(user: true, text: event.record.title)
+        signal.reminderSignal = event.date
+        signal.reminderID = event.record.id
+        signal.context = signal.historyText
+        signal.utcOffset = TimeZone.current.secondsFromGMT(for: signal.createdAt)
+        if let remarks = remarksForQuestion {
+            signal.screenRemarks = remarks
+            needsTranscriptProjection = true
+        }
+        spokenComments = nil
+        items += [signal, ChatItem(user: false, text: text)]
+        commentAdded.send()
+        try await checkpointWrite(row: row, completed: true)
+    }
+
     // Keep insertion, removal and history indexing private to the session. A running
     // turn can update its response without making the whole transcript writable.
     subscript(response index: Int) -> ChatItem {

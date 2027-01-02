@@ -226,6 +226,9 @@ extension ChatSession {
                 } catch {
                     try Task.checkCancellation()
                     var failure = ["error": error.localizedDescription]
+                    if call.name == "reminder_add" || call.name == "reminder_edit" {
+                        failure["next_step"] = "Запись не сохранена. Исправь параметры по просьбе пользователя и повтори. Для повтора передай due_at в формате HH:mm. Если данных мало, уточни. Не сообщай об успехе."
+                    }
                     if call.name == "web_read" {
                         failure["tool"] = call.name
                         if call.arguments["fresh"] as? Bool == true {

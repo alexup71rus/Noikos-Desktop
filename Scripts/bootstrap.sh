@@ -35,6 +35,8 @@ done
 /usr/bin/patch -s -f -F 0 "$stage/Shared/ChatReplay.swift" < Scripts/ChatReplay.patch
 # Keep the cards in sync with iOS while the common engine stays on its pinned revision.
 /usr/bin/patch -s -f -F 0 -p1 -d "$stage/Noikos/Skills/Bundled" < Scripts/SkillCards.patch
+# Keep the reminder menu and native bindings consistent with the bundled skill.
+/usr/bin/patch -s -f -F 0 -p1 -d "$stage" < Scripts/Reminders.patch
 mkdir -p Vendor/Noikos Sources/Shared Bridge/Generated Bridge/include
 # ditto merges directories, so previously shipped games would otherwise survive rebuilds.
 rm -rf "$stage/Noikos/Skills/Bundled/"{astronomy,beacons,game,loom,quiz,trip}

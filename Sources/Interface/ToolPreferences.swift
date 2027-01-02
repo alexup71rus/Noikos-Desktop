@@ -54,7 +54,7 @@ struct ToolsPreferences: View {
                 if chat.configuration != nil { Text("Новые чаты") }
             }
             Section {
-                Toggle("Память", isOn: $hub.factsEnabled)
+                Toggle("Личные факты", isOn: $hub.factsEnabled)
                 Toggle("Документы", isOn: $hub.libraryEnabled)
                 Toggle("Знания Kiwix", isOn: $hub.kiwixEnabled)
                 Toggle("Серверы MCP", isOn: $hub.mcpEnabled)
@@ -184,8 +184,16 @@ private struct SecretEditor: View {
 
 struct FactsPreferences: View {
     @ObservedObject var hub: ToolHub
+    @ObservedObject private var reminders: ReminderStore
+
+    init(hub: ToolHub) {
+        self.hub = hub
+        self.reminders = hub.reminders
+    }
+
+    @State private var reminderDraft: ReminderDraft?
     @State private var value = ""
-    @State private var editing: UUID?
+    @State private var editing: PersonalFact?
     @State private var removing: PersonalFact?
     @State private var problem: String?
     @FocusState private var writing: Bool
@@ -220,7 +228,11 @@ struct FactsPreferences: View {
                 Spacer()
                 if editing != nil { Button("Отмена") { clear() } }
                 Button("Сохранить") {
-                    do { try hub.saveFact(id: editing, text: value); clear() }
+                    do {
+                        try hub.checkFact(editing)
+                        try hub.saveFact(id: editing?.id, text: value)
+                        clear()
+                    }
                     catch { problem = error.localizedDescription }
                 }
                 .disabled(value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || value.count > 400)
@@ -232,8 +244,42 @@ struct FactsPreferences: View {
     }
 
     var body: some View {
-        ScrollViewReader { reader in
-            facts(reader)
+        VStack(spacing: 0) {
+            HStack(spacing: 12) {
+                Picker("Память", selection: $reminders.showsReminders) {
+                    Text("Факты").tag(false)
+                    Text("Напоминания").tag(true)
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+                .frame(width: 220)
+                .accessibilityIdentifier("memory.section")
+
+                Spacer()
+
+                if reminders.showsReminders {
+                    Button {
+                        reminderDraft = ReminderDraft()
+                    } label: {
+                        Label("Добавить", systemImage: "plus")
+                    }
+                    .help("Добавить напоминание")
+                    .accessibilityIdentifier("reminders.add")
+                }
+            }
+            .padding(.horizontal, 20)
+            .padding(.vertical, 10)
+
+            if reminders.showsReminders {
+                ReminderPreferences(store: hub.reminders) { reminderDraft = ReminderDraft(editing: $0) }
+            } else {
+                ScrollViewReader { reader in
+                    facts(reader)
+                }
+            }
+        }
+        .sheet(item: $reminderDraft) { draft in
+            ReminderEditor(store: hub.reminders, draft: draft)
         }
     }
 
@@ -258,10 +304,13 @@ struct FactsPreferences: View {
                         Spacer()
                         RoundButton("pencil", "Изменить") {
                             problem = nil
-                            editing = fact.id
+                            editing = fact
                             value = fact.text
                             reader.scrollTo("fact-editor", anchor: .center)
                             writing = true
+                        }
+                        RoundButton("bell", "Напомнить об этом…") {
+                            reminderDraft = ReminderDraft(title: fact.text)
                         }
                         RemoveButton("Удалить факт") { removing = fact }
                     }
@@ -274,8 +323,9 @@ struct FactsPreferences: View {
             Button("Отмена", role: .cancel) {}
             Button("Удалить", role: .destructive) {
                 do {
+                    try hub.checkFact(fact)
                     try hub.deleteFact(fact.id)
-                    if fact.id == editing { clear() }
+                    if fact.id == editing?.id { clear() }
                 } catch { problem = error.localizedDescription }
             }
         } message: { fact in Text(fact.text) }

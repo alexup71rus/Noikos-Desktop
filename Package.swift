@@ -11,8 +11,10 @@ let searchEnabled = FileManager.default.fileExists(atPath: search + "/NoikosSear
 // build can survive switching back to the currently published search kit.
 let searchHeader = try? String(contentsOfFile: search + "/noikos_search.h", encoding: .utf8)
 let hasDocuments = searchEnabled && searchHeader?.contains("noikos_document_index_run(") == true
+let hasSearchUSB = searchEnabled && searchHeader?.contains("#define NOIKOS_SEARCH_USB_SYNC 1") == true
 let searchSwift: [SwiftSetting] = (searchEnabled ? [.unsafeFlags(["-I", search])] : []) +
-    (hasDocuments ? [.define("NOIKOS_DOCUMENT_INDEX")] : [])
+    (hasDocuments ? [.define("NOIKOS_DOCUMENT_INDEX")] : []) +
+    (hasSearchUSB ? [.define("NOIKOS_SEARCH_USB_SYNC")] : [])
 let searchLink: [LinkerSetting] = searchEnabled
     ? [.unsafeFlags(["-L", search, "-lNoikosSearchKit", "-lnoikos_search"]), .linkedLibrary("sqlite3")] : []
 let package = Package(

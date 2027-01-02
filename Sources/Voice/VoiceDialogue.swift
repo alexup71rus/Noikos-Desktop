@@ -676,6 +676,13 @@ final class VoiceDialogue: ObservableObject {
         return true
     }
 
+    // Local playback is independent of the microphone and the Live provider.
+    // Share the interruptible audio path so a conversation always has priority.
+    func speakReminder(_ text: String) {
+        guard !active, !previewing, !speakingScreenComment, !text.isEmpty else { return }
+        speak(text, kind: .screenComment)
+    }
+
     func stopScreenComment() {
         guard let screenSpeech else { return }
         speechID = UUID()

@@ -185,6 +185,10 @@ struct ChatItem: Identifiable, Codable {
     var artifacts: [Artifact] = []
     var creations: [ChatCreation]?
     var fileReceipts: [String]?
+    var reminderReceipts: [ReminderReceipt]?
+    var reminderProblem: String?
+    var reminderSignal: Date?
+    var reminderID: UUID?
     var fileEvidence: [FileEvidence]?
     var fileSearchNote: String?
     var sources: [SearchPage] = []
@@ -339,7 +343,7 @@ extension ChatItem {
         }.joined()
         // The composer localizes generated photo prompts. Keep the model's
         // native request in the initial turn and all follow-ups.
-        let prompt = user && automaticPhotoRequest == true && !context.isEmpty ? context : text
+        let prompt = user && automaticPhotoRequest == true && !context.isEmpty ? context : historyText
         return Turn(role: user ? "user" : "assistant", text: contextualized(prompt) + data, images: sendImages ? files.compactMap(\.jpeg) : [],
                     sentAt: user ? createdAt : nil, utcOffset: user ? utcOffset : nil)
     }

@@ -1,0 +1,162 @@
+--- a/Shared/NativeSkillTools.swift
++++ b/Shared/NativeSkillTools.swift
+@@ -32,24 +32,42 @@
+         title: "Курс валюты · Банк России", network: true, privateRead: false, mutates: false
+     )
+
++    private static let target: [String: Any] = ["type": "string", "enum": ["noikos", "apple"]]
++
++    private static func reminder(_ new: Bool) -> ToolSpec {
++        let string = ["type": "string"]
++        var fields: [String: Any] = [
++            "title": ["type": "string", "description": "Полный текст уведомления"],
++            "notes": string,
++            "due_at": ["type": "string", "description": "HH:mm для повтора или ближайшего времени. YYYY-MM-DDTHH:mm для даты, включая завтра."],
++            "after_minutes": ["type": "integer", "minimum": 1, "maximum": 525600,
++                              "description": "Только через N минут, вместо due_at"] as [String: Any],
++            "repeat": ["type": "string", "enum": ["none", "daily", "weekdays", "weekly", "monthly", "yearly"]] as [String: Any],
++            "comment": ["type": "string", "description": "Твоя короткая реплика к сигналу. Подсказка или шутка, без повтора title"]
++        ]
++        if new { fields["target"] = target }
++        else { fields["id"] = string; fields["completed"] = ["type": "boolean"]; fields["paused"] = ["type": "boolean"] }
++        return ToolSpec(name: new ? "reminder_add" : "reminder_edit",
++            summary: new
++                ? "Создать напоминание. Для повтора передай due_at и repeat. Для системных или на телефоне target=apple. Без явного места пропусти target."
++                : "Изменить напоминание по id. Пустой due_at снимает срок.",
++            schema: ["type": "object", "additionalProperties": false, "required": [new ? "title" : "id"], "properties": fields],
++            needsMessageTimes: true)
++    }
++
+     static let reminderList = Self(
+         owner: "reminders",
+-        spec: .object("reminder_list", "Показать напоминания Noikos."),
++        spec: ToolSpec(name: "reminder_list", summary: "Напоминания. target=apple — созданные через Noikos в Apple.",
++                       schema: ["type": "object", "additionalProperties": false, "properties": [
++                        "target": target, "query": ["type": "string"],
++                        "offset": ["type": "integer", "minimum": 0, "maximum": 100000] as [String: Any]
++                       ]]),
+         title: "Список напоминаний", network: false, privateRead: true, mutates: false
+     )
+-    static let reminderAdd = Self(
+-        owner: "reminders",
+-        spec: .object("reminder_add", "Создать напоминание. Срок в ISO 8601 с часовым поясом.",
+-            ["title"], optional: ["due_at", "notes"], needsMessageTimes: true),
+-        title: "Создать напоминание", network: false, privateRead: false, mutates: true
+-    )
+-    static let reminderEdit = Self(
+-        owner: "reminders",
+-        spec: .object("reminder_edit", "Изменить напоминание Noikos по ID. Пустой срок убирает дату.",
+-            ["id"], optional: ["title", "due_at", "notes", "completed"], typed: ["completed": "boolean"],
+-            needsMessageTimes: true),
+-        title: "Изменить напоминание", network: false, privateRead: true, mutates: true
+-    )
++    static let reminderAdd = Self(owner: "reminders", spec: reminder(true), title: "Создать напоминание",
++                                  network: false, privateRead: false, mutates: true)
++    static let reminderEdit = Self(owner: "reminders", spec: reminder(false), title: "Изменить напоминание",
++                                   network: false, privateRead: true, mutates: true)
+ }
+
+ #if !NOIKOS_STUDIO
+@@ -59,16 +77,16 @@
+
+     private struct Provider {
+         let definition: NativeSkillDefinition
+-        let run: @MainActor (NativeSkillTools, [String: Any]) async throws -> SkillToolOutput
++        let run: @MainActor (NativeSkillTools, [String: Any], UUID?) async throws -> SkillToolOutput
+     }
+
+     private nonisolated static let providers: [String: Provider] = {
+         let entries = [
+-            Provider(definition: WeatherSkillTool.definition) { try await $0.weather($1) },
+-            Provider(definition: CurrencySkillTool.definition) { try await $0.currency($1) },
+-            Provider(definition: ReminderSkillTools.listDefinition) { tools, _ in try await tools.reminders.list() },
+-            Provider(definition: ReminderSkillTools.addDefinition) { try await $0.reminders.save(isNew: true, args: $1) },
+-            Provider(definition: ReminderSkillTools.editDefinition) { try await $0.reminders.save(isNew: false, args: $1) }
++            Provider(definition: WeatherSkillTool.definition) { tools, args, _ in try await tools.weather(args) },
++            Provider(definition: CurrencySkillTool.definition) { tools, args, _ in try await tools.currency(args) },
++            Provider(definition: ReminderSkillTools.listDefinition) { tools, args, _ in try await tools.reminders.list(args: args) },
++            Provider(definition: ReminderSkillTools.addDefinition) { try await $0.reminders.save(isNew: true, args: $1, chatID: $2) },
++            Provider(definition: ReminderSkillTools.editDefinition) { try await $0.reminders.save(isNew: false, args: $1, chatID: $2) }
+         ]
+         return Dictionary(uniqueKeysWithValues: entries.map { ($0.definition.spec.name, $0) })
+     }()
+@@ -77,7 +95,7 @@
+
+     private let weather: Operation
+     private let currency: Operation
+-    private let reminders: ReminderSkillTools
++    let reminders: ReminderSkillTools
+
+     init(defaults: UserDefaults, weather: @escaping Operation = WeatherSkillTool.run,
+          currency: @escaping Operation = CurrencySkillTool.run) {
+@@ -86,13 +104,13 @@
+         self.reminders = ReminderSkillTools(defaults: defaults)
+     }
+
+-    func run(_ call: ToolCall) async throws -> SkillToolOutput {
++    func run(_ call: ToolCall, chatID: UUID? = nil) async throws -> SkillToolOutput {
+         guard let provider = Self.providers[call.name] else {
+             throw NoikosError("Инструмент навыка недоступен.")
+         }
+         try SkillSchema.validate(call.arguments, against: provider.definition.spec.schema, path: call.name)
+         try Task.checkCancellation()
+-        return try await provider.run(self, call.arguments)
++        return try await provider.run(self, call.arguments, chatID)
+     }
+
+     nonisolated static func requiredText(_ value: Any?, field: String) throws -> String {
+--- a/Shared/SkillRuntime.swift
++++ b/Shared/SkillRuntime.swift
+@@ -5,6 +5,7 @@
+     var data: [String: Any]? = nil
+     var source: URL? = nil
+     var detail: String? = nil
++    var reminder: ReminderReceipt? = nil
+
+     static func mcp(_ response: String) throws -> Self {
+         guard let result = try JSONSerialization.jsonObject(with: Data(response.utf8)) as? [String: Any] else {
+@@ -39,13 +40,13 @@
+         return "\(server.name) · \(server.url.host ?? "") → \(remote)"
+     }
+
+-    @MainActor func invoke(_ call: ToolCall, hub: ToolHub) async throws -> SkillToolOutput {
++    @MainActor func invoke(_ call: ToolCall, hub: ToolHub, chatID: UUID? = nil) async throws -> SkillToolOutput {
+         try SkillSchema.validate(call.arguments, against: spec.schema, path: call.name)
+         if let server = declaration.server, let remote = declaration.remoteName {
+             let response = try await hub.callSkillMCP(server, tool: remote, arguments: call.arguments)
+             return try .mcp(response)
+         }
+-        return try await hub.nativeSkills.run(call)
++        return try await hub.nativeSkills.run(call, chatID: chatID)
+     }
+ }
+
+--- a/Noikos/Skills/Bundled/reminders/manifest.json
++++ b/Noikos/Skills/Bundled/reminders/manifest.json
+@@ -1,9 +1,9 @@
+ {
+   "title": "Напоминания",
+-  "description": "Показать, создать или изменить напоминания Noikos в приложении «Напоминания»",
++  "description": "Разовые и повторяющиеся напоминания в Noikos и Apple",
+   "tools": [
+     {"native": "reminder_list"},
+-    {"native": "reminder_add"},
++    {"native": "reminder_add", "expose": "direct"},
+     {"native": "reminder_edit"}
+   ]
+ }
+--- a/Noikos/Skills/Bundled/reminders/skill.md
++++ b/Noikos/Skills/Bundled/reminders/skill.md
+@@ -1,10 +1,5 @@
+ # Напоминания
+
+-Для просмотра напоминаний Noikos вызови reminder_list. Для нового напоминания
+-вызови reminder_add и передай title. Если указан срок, передай due_at в формате
+-ISO 8601 с часовым поясом. Дополнительный текст можно передать в notes.
++Для нового напоминания вызови reminder_add. title — текст уведомления, notes — что полезно помнить, comment — короткая естественная реплика помощника к сигналу. Укажи due_at с часовым поясом (ISO 8601) или время ЧЧ:ММ. Для интервала в минутах используй after_minutes. Для повторов укажи repeat. Если пользователь не назвал приложение, пропусти target. Для системных «Напоминаний», Apple или по просьбе «на телефоне» укажи target=apple. Для Noikos укажи target=noikos.
+
+-Для изменения существующего напоминания получи его id через reminder_list и
+-вызови reminder_edit с полями, которые нужно изменить. Чтобы отметить напоминание
+-выполненным, передай completed со значением true. Пустая строка в due_at
+-снимает срок. Если срок указан неоднозначно, уточни его у пользователя.
++Для просмотра используй reminder_list, для изменений — reminder_edit с полученным id и только изменяемыми полями. completed отмечает выполнение, paused приостанавливает Noikos, пустой due_at снимает срок. Если время неоднозначно, уточни. Сообщай об успехе только по результату сохранения.

@@ -24,6 +24,7 @@ final class DesktopWorkspace: ObservableObject {
     }
 
     let roles: AssistantRoles
+    private(set) lazy var deviceSync = DeviceSync(hub: hub, roles: roles, defaults: defaults)
     let models: ModelCatalog
     let skills: SkillLibrary
     let hub: ToolHub
@@ -40,7 +41,10 @@ final class DesktopWorkspace: ObservableObject {
     @Published private(set) var conversations: [Conversation]
     @Published private(set) var hasUnlistedChats = false
     @Published private(set) var tab: Tab
-    @Published private(set) var switching = false
+    let reminderConversation = ReminderConversation()
+    @Published private(set) var switching = false {
+        didSet { reminderConversation.bind(switching ? nil : chat) }
+    }
     @Published private(set) var reading = false
     @Published private(set) var generating = false
     @Published private(set) var changingMessage = false
@@ -133,6 +137,7 @@ final class DesktopWorkspace: ObservableObject {
     }
 
     private func observeChat() {
+        if !switching { reminderConversation.bind(chat) }
         observations.removeAll()
         historyMaintenance.observe(self)
         chat.$historyPreview.dropFirst().filter { $0 == nil }.sink { [weak self] _ in
@@ -205,6 +210,7 @@ final class DesktopWorkspace: ObservableObject {
     }
 
     private func forgetChat(_ id: UUID) {
+        chat.hub.reminders.detach(chatID: id)
         ChatFolder.remove(id, in: defaults, documents: chat.hub.documents)
         artifactStateStore.removeChat(id)
     }

@@ -13,6 +13,7 @@ enum PreferencesPage: String, CaseIterable, Identifiable {
     case facts = "Память"
     case documents = "Документы"
     case kiwix = "Знания"
+    case sync = "Синхронизация"
     case mcp = "Серверы MCP"
     case server = "Локальный сервер"
     case about = "О программе"
@@ -33,6 +34,7 @@ enum PreferencesPage: String, CaseIterable, Identifiable {
         case .facts: "brain.head.profile"
         case .documents: "folder"
         case .kiwix: "books.vertical"
+        case .sync: "arrow.triangle.2.circlepath"
         case .about: "info.circle"
         }
     }
@@ -75,6 +77,7 @@ struct DesktopPreferences: View {
                     case .facts: FactsPreferences(hub: workspace.hub)
                     case .documents: SourcesPreferences(hub: workspace.hub, sources: workspace.hub.documents)
                     case .kiwix: KnowledgePreferences(hub: workspace.hub, store: workspace.hub.kiwix)
+                    case .sync: SyncPreferences(sync: workspace.deviceSync, database: workspace.hub.searchDatabase)
                     case .about: AboutPreferences()
                     }
                 }

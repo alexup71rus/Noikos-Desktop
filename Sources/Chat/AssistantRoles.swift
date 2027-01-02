@@ -143,6 +143,23 @@ final class AssistantRoles: ObservableObject {
         if selection == id { select(nil) }
     }
 
+    func synchronizedRoles() throws -> USBProfile {
+        if let stored = defaults.data(forKey: "roles.entries"),
+           (try? JSONDecoder().decode([AssistantRole].self, from: stored)) == nil {
+            throw NoikosError("Не удалось открыть сохранённые роли на Mac.")
+        }
+        return .roles(entries, defaultID: defaultID, stock: Set(entries.filter { $0 == $0.original }.map(\.id)))
+    }
+
+    func applySynchronizedRoles(_ incoming: [AssistantRole], defaultID id: String) throws {
+        let ids = Set(incoming.map(\.id))
+        guard ids.contains(id), ids.count == incoming.count, entries.allSatisfy({ ids.contains($0.id) }) else {
+            throw NoikosError("Не удалось объединить роли без потерь.")
+        }
+        if entries != incoming { try persist(incoming) }
+        if defaultID != id { setDefault(id) }
+    }
+
     private func persist(_ updated: [AssistantRole]) throws {
         // Unedited roles inherit updates to the bundled presets. Existing saved
         // snapshots and user edits still win when restoring an older installation.

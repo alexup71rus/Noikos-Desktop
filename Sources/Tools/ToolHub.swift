@@ -61,7 +61,7 @@ enum CoreToolSpecs {
     }
 }
 
-struct PersonalFact: Codable, Identifiable {
+struct PersonalFact: Codable, Identifiable, Equatable, Sendable {
     var id = UUID()
     var text: String
 }
@@ -122,7 +122,7 @@ final class ToolHub: ObservableObject {
     private let webRead: WebRead
     private let webSearch: WebSearch
     let skillMCPCall: SkillMCPCall
-    static let factLimit = 30
+    static let factLimit = 100
     @Published private(set) var facts: [PersonalFact]
     let mcp: MCPManager
     var discovered = [String: [MCPCommand]]()
@@ -137,6 +137,7 @@ final class ToolHub: ObservableObject {
     private(set) var genericSkillServers: Set<SkillServer> = []
     @Published private(set) var approvedSkillURLs: Set<String>
     let nativeSkills: NativeSkillTools
+    var reminders: ReminderStore { nativeSkills.reminders.store }
     let documents: DocumentSources
     let kiwix: KiwixStore
     @Published var kiwixEnabled: Bool { didSet { defaults.set(kiwixEnabled, forKey: "tools.kiwix.enabled") } }
@@ -439,6 +440,34 @@ final class ToolHub: ObservableObject {
     func deleteFact(_ id: UUID) throws {
         guard facts.contains(where: { $0.id == id }) else { throw NoikosError("Факт не найден.") }
         try persistFacts(facts.filter { $0.id != id })
+    }
+
+    // A settings editor can stay open while a USB transfer updates this fact.
+    func checkFact(_ original: PersonalFact?) throws {
+        if let original, !facts.contains(original) {
+            throw NoikosError("Факт изменился. Откройте его заново, чтобы увидеть новую версию.")
+        }
+    }
+
+    func synchronizedFacts() throws -> [PersonalFact] {
+        if let stored = defaults.data(forKey: "tools.facts"),
+           (try? JSONDecoder().decode([PersonalFact].self, from: stored)) != facts {
+            throw NoikosError("Память изменилась или не открылась. Перезапустите Noikos и повторите обмен.")
+        }
+        return facts
+    }
+
+    // One write for the whole merge. Never evict older entries to make room.
+    func applySynchronizedFacts(_ incoming: [PersonalFact]) throws {
+        guard incoming.count <= Self.factLimit else {
+            throw NoikosError("Вместе больше \(Self.factLimit) фактов. Освободите место в памяти и повторите обмен.")
+        }
+        guard Set(incoming.map(\.id)).count == incoming.count,
+              incoming.allSatisfy({ (1...400).contains($0.text.count) && !$0.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }),
+              facts.allSatisfy({ old in incoming.contains { $0.id == old.id || $0.text.localizedCaseInsensitiveCompare(old.text) == .orderedSame } }) else {
+            throw NoikosError("Не удалось объединить факты без потерь.")
+        }
+        if incoming != facts { try persistFacts(incoming) }
     }
 
     private func persistFacts(_ changes: [PersonalFact]) throws {

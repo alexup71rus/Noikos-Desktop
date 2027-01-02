@@ -98,6 +98,7 @@ extension ChatSession {
         }
         do {
             let freshURL = try hub.freshWebReadURL(call, question: items[row - 1].text, allowedURLs: allowedReadURLs, preferences: toolPreferences)
+            let reminder = binding?.owner == "reminders" ? try hub.nativeSkills.reminders.proposal(call) : nil
             let preview = writesFolder ? try await previewChanges(call) : nil
             let privateRead = remote && readsPersonalData
             let outbound = !localSearch && (binding?.network ?? ToolGroup.web.toolNames.contains(call.name))
@@ -123,7 +124,7 @@ extension ChatSession {
                 }
                 self[response: row].interruption = .approvalNotGranted
                 saveChat(changedFrom: row)
-                let info = preview == nil ? call.approvalDetail(fallback: detail) : (chatFolder?.name ?? "")
+                let info = reminder?.detail ?? (preview == nil ? call.approvalDetail(fallback: detail) : (chatFolder?.name ?? ""))
                 let approved = await requestApproval(title: title, detail: explanation + info,
                                                      files: preview?.files ?? [],
                                                      continuesSearch: continuationNotice != nil && !mutates && freshURL == nil && !outbound)
@@ -161,7 +162,11 @@ extension ChatSession {
             } else if let binding {
                 guard (binding.destination == nil || permission == hub.permissionRevision), withConversationSkills({ runtime.isCurrent(binding) }) else { throw NoikosError("Инструмент навыка отключён.") }
                 beganReading()
-                let output = try await binding.invoke(call, hub: hub)
+                let output = try await binding.invoke(reminder?.call ?? call, hub: hub, chatID: folderSessionID)
+                if let receipt = output.reminder {
+                    self[response: row].reminderProblem = nil
+                    self[response: row].reminderReceipts = (self[response: row].reminderReceipts ?? []) + [receipt]
+                }
                 // A returned receipt survives cancellation. Re-check permission before presenting it.
                 if !mutates { try Task.checkCancellation() }
                 if conversationToolsEnabled, (binding.destination == nil || permission == hub.permissionRevision), withConversationSkills({ runtime.isCurrent(binding) }) {
@@ -288,6 +293,10 @@ extension ChatSession {
             }
             self[response: row].activities[idx].failed = true
             self[response: row].activities[idx].result = error.localizedDescription
+            if (call.name == "reminder_add" || call.name == "reminder_edit"),
+               !(error is ToolApprovalDenied || error is CancellationError) {
+                self[response: row].reminderProblem = error.localizedDescription
+            }
             throw error
         }
     }

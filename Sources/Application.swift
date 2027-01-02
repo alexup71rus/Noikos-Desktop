@@ -95,6 +95,33 @@ final class ApplicationController: NSObject, NSApplicationDelegate, ObservableOb
         dialogue.screenViewing.connect(to: workspace, dialogue: dialogue)
     }
 
+    func applicationWillFinishLaunching(_ notification: Notification) {
+        ReminderNotificationDelegate.install()
+    }
+
+    private func startReminders() {
+        let store = workspace.hub.reminders
+        store.onOpen = { [weak self] id in
+            Task { @MainActor in
+                guard let self else { return }
+                if let id {
+                    await self.workspace.select(id)
+                    if self.workspace.tab.id == id { self.showMain(); return }
+                }
+                self.workspace.hub.reminders.showsReminders = true
+                self.openSettings(.facts)
+            }
+        }
+        workspace.reminderConversation.speak = { [weak self] text in
+            self?.dialogue.speakReminder(text)
+        }
+        store.connectNotifications()
+        NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.didWakeNotification)
+            .receive(on: DispatchQueue.main)
+            .sink { [weak store] _ in store?.notifications?.checkDue() }
+            .store(in: &observations)
+    }
+
     func applicationDidFinishLaunching(_ notification: Notification) {
         let launchedAtLogin = GeneralSettings.launchedAtLogin(NSAppleEventManager.shared().currentAppleEvent)
         generalSettings.$appearance.removeDuplicates().sink { appearance in
@@ -157,6 +184,7 @@ final class ApplicationController: NSObject, NSApplicationDelegate, ObservableOb
         // The initial tab emission ends any previous dialogue, including its timer.
         observeCompanion()
         companion.restore()
+        startReminders()
         let volumes = NSWorkspace.shared.notificationCenter
         volumes.publisher(for: NSWorkspace.didMountNotification)
             .merge(with: volumes.publisher(for: NSWorkspace.didUnmountNotification))
@@ -434,7 +462,10 @@ final class ApplicationController: NSObject, NSApplicationDelegate, ObservableOb
         if settingsWindow.level != level { settingsWindow.level = level }
     }
 
-    func applicationDidBecomeActive(_ notification: Notification) { updateSettingsLevel() }
+    func applicationDidBecomeActive(_ notification: Notification) {
+        updateSettingsLevel()
+        workspace.hub.reminders.notifications?.refresh()
+    }
     func applicationWillResignActive(_ notification: Notification) { settingsWindow?.level = .normal }
     func windowDidDeminiaturize(_ notification: Notification) { updateSettingsLevel() }
 
@@ -623,7 +654,9 @@ final class ApplicationController: NSObject, NSApplicationDelegate, ObservableOb
         dialogue.end()
         voice.stop()
         workspace.chat.stop()
+        workspace.deviceSync.cancel()
         Task {
+            await workspace.deviceSync.waitUntilFinished()
             do {
                 try await workspace.chat.saveForTermination()
             } catch {

@@ -182,6 +182,28 @@ private actor DelayedVoiceEngine: ChatInference {
 
 @MainActor
 final class VoiceDialogueTests: XCTestCase {
+    func testReminderUsesSelectedOutputWithoutStartingMicrophoneOrVoiceMode() async throws {
+        let data = try ChatFixture()
+        defer { data.close() }
+        let mic = TestMicrophone(), speaker = TestSpeaker()
+        let call = VoiceDialogue(input: mic, output: speaker, defaults: data.defaults)
+        defer { call.end() }
+        call.enabled = false
+        let choice = SpeechChoice(language: "ru", voiceID: "test-voice", speakerID: 1, speed: 1)
+        call.choice = choice
+        speaker.hold = true
+        call.speakReminder("Как насчёт прогулки?")
+        call.speakReminder("Не перебивать")
+        try await data.wait { call.speechLevels.value != nil }
+        XCTAssertEqual(speaker.replies, ["Как насчёт прогулки?"])
+        XCTAssertEqual(speaker.choices, [choice])
+        XCTAssertFalse(call.active)
+        XCTAssertFalse(call.enabled)
+        speaker.hold = false
+        try await data.wait { !call.speakingScreenComment }
+        XCTAssertNil(call.speechLevels.value)
+    }
+
     func testScreenCommentSpeaksWithSelectedVoiceAndKeepsDialogueIdle() async throws {
         let data = try ChatFixture()
         defer { data.close() }

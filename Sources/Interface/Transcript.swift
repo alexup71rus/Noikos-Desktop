@@ -75,11 +75,13 @@ struct Transcript: View {
     private func row(_ item: ChatItem, scrollToAnswer: @escaping (UUID) -> Void,
                      scrollToEnd: @escaping () -> Void) -> some View {
         let arriving = !reduceMotion && incomingMessages.contains(item.id)
-        let pop = Animation.spring(duration: 0.46, bounce: 0.32).delay(item.user ? 0 : 0.09)
+        let userMessage = item.user && item.reminderSignal == nil
+        let pop = Animation.spring(duration: 0.46, bounce: 0.32).delay(userMessage ? 0 : 0.09)
         let last = chat.items.last?.id == item.id
         let writing = last && chat.busy
         return MessageRow(item: item, chatID: workspace.tab.id, qrPhoto: qrPhoto(for: item),
-                   searchDatabase: chat.hub.searchDatabase, responding: writing && chat.approval == nil,
+                   searchDatabase: chat.hub.searchDatabase, reminders: chat.hub.reminders,
+                   responding: writing && chat.approval == nil,
                    awaitingApproval: last && chat.approval != nil, quick: quick,
                    locked: workspace.blocked || talking, finished: !writing,
                    answerLayout: { layout in
@@ -92,10 +94,10 @@ struct Transcript: View {
             .opacity(arriving ? 0 : 1)
             // Scaling an assistant row from its bottom moves the start of a long response
             // hundreds of points while it appears.
-            .scaleEffect(arriving ? 0.78 : 1, anchor: item.user ? .bottomTrailing : .topLeading)
-            .offset(y: arriving && item.user ? 38 : 0)
+            .scaleEffect(arriving ? 0.78 : 1, anchor: userMessage ? .bottomTrailing : .topLeading)
+            .offset(y: arriving && userMessage ? 38 : 0)
             .animation(reduceMotion ? nil : pop, value: arriving)
-            .frame(maxWidth: 706, alignment: item.user ? .trailing : .leading)
+            .frame(maxWidth: 706, alignment: userMessage ? .trailing : .leading)
             .frame(maxWidth: .infinity)
             .onAppear {
                 if incomingMessages.contains(item.id) { incomingMessages.remove(item.id) }
@@ -296,6 +298,7 @@ private struct MessageRow: View {
     let chatID: UUID
     let qrPhoto: Data?
     let searchDatabase: URL
+    let reminders: ReminderStore
     let responding: Bool
     let awaitingApproval: Bool
     let quick: Bool
@@ -308,6 +311,14 @@ private struct MessageRow: View {
     @State private var copied = false
 
     var body: some View {
+        if item.user, let time = item.reminderSignal {
+            ReminderSignalView(title: item.text, time: time)
+        } else {
+            message
+        }
+    }
+
+    private var message: some View {
         VStack(alignment: item.user ? .trailing : .leading, spacing: 9) {
             if item.unavailable == true && (item.user || item.text.isEmpty) {
                 HStack {
@@ -396,6 +407,14 @@ private struct MessageRow: View {
                     }
                     .overlay { textMenu }
                     .padding(.trailing, quick ? 12 : 0)
+                }
+                if let failure = item.reminderProblem {
+                    Label("Напоминание не сохранено. " + failure, systemImage: "bell.slash")
+                        .font(.callout).foregroundStyle(Color.errorText)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                if let receipts = item.reminderReceipts {
+                    ChatReminderReceipts(receipts: receipts, store: reminders)
                 }
                 if let outputs = item.creations {
                     ForEach(outputs, id: \.revision) { value in

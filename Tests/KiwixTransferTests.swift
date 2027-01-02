@@ -337,6 +337,102 @@ final class KiwixTransferTests: XCTestCase {
         XCTAssertEqual(uploaded, data)
     }
 
+    func testUSBOneClickCopiesBothDirectionsFromOneManifest() async throws {
+        let fixture = try Fixture()
+        defer { fixture.close() }
+        let source = fixture.directory.appending(path: "Example.zim")
+        let local = try Self.syntheticZIM()
+        try local.write(to: source)
+        let store = fixture.open()
+        store.importArchive(source)
+        try await waitForIdle(store)
+        let original = try XCTUnwrap(store.archives.first)
+
+        // The ZIM header UUID can vary independently of the archive contents.
+        var remote = local
+        remote[8] ^= 0xff
+        try remote.write(to: source)
+        let archive = KiwixArchive(id: UUID(), book: nil, title: "Phone", size: Int64(remote.count),
+                                   indexed: false, enabled: false)
+        let sha = try await KiwixUSB.digest(source, size: archive.size)
+        let phone = Phone(entries: [.init(archive: archive, sha256: sha)], content: remote)
+        var reports = [String]()
+
+        let summary = try await store.syncUSB(phone: phone) { reports.append($0) }
+
+        let manifests = await phone.manifests
+        let sent = await phone.content
+        XCTAssertEqual(manifests, 1)
+        XCTAssertEqual(sent, local)
+        XCTAssertTrue(summary.contains("На Mac · 1 шт."))
+        XCTAssertTrue(summary.contains("На iPhone · 1 шт."))
+        XCTAssertTrue(reports.contains { $0.hasPrefix("На Mac · 1 из 2") })
+        XCTAssertTrue(reports.contains { $0.hasPrefix("На iPhone · 2 из 2") })
+        XCTAssertNil(store.usbPlan)
+        XCTAssertFalse(store.busy)
+        let added = try XCTUnwrap(fixture.open().archives.first { $0.id != original.id })
+        XCTAssertEqual(try Data(contentsOf: fixture.archiveURL(added.id)), remote)
+    }
+
+    func testUSBOneClickCancelCleansDownloadAndRejectsConcurrentSync() async throws {
+        let fixture = try Fixture()
+        defer { fixture.close() }
+        let data = try Self.syntheticZIM()
+        let archive = KiwixArchive(id: UUID(), book: nil, title: "Phone", size: Int64(data.count),
+                                   indexed: false, enabled: true)
+        let entry = KiwixUSB.Entry(archive: archive, sha256: String(repeating: "a", count: 64))
+        let phone = Phone(entries: [entry], content: data, pauseCopy: true)
+        let store = fixture.open()
+        let sync = Task { try await store.syncUSB(phone: phone) { _ in } }
+        defer { sync.cancel() }
+        try await waitForCopy(phone)
+        XCTAssertTrue(store.canCancel)
+        do {
+            _ = try await store.syncUSB(phone: phone) { _ in }
+            XCTFail("Started a second USB synchronization")
+        } catch let error as NoikosError {
+            XCTAssertTrue(error.localizedDescription.contains("текущей операции Kiwix"))
+        }
+
+        sync.cancel()
+        do {
+            _ = try await sync.value
+            XCTFail("A cancelled download succeeded")
+        } catch is CancellationError {}
+        XCTAssertFalse(store.busy)
+        XCTAssertNil(store.usbError)
+        XCTAssertTrue(store.archives.isEmpty)
+        XCTAssertTrue(try FileManager.default.contentsOfDirectory(atPath: fixture.directory.path).isEmpty)
+        let manifests = await phone.manifests
+        XCTAssertEqual(manifests, 1)
+    }
+
+    func testUSBOneClickCancelFromStoreStopsUpload() async throws {
+        let fixture = try Fixture()
+        defer { fixture.close() }
+        let source = fixture.directory.appending(path: "Example.zim")
+        try Self.syntheticZIM().write(to: source)
+        let store = fixture.open()
+        store.importArchive(source)
+        try await waitForIdle(store)
+        let phone = Phone(entries: [], content: Data(), pauseCopy: true)
+        let sync = Task { try await store.syncUSB(phone: phone) { _ in } }
+        defer { sync.cancel() }
+        try await waitForCopy(phone)
+
+        store.cancel()
+        do {
+            _ = try await sync.value
+            XCTFail("A cancelled upload succeeded")
+        } catch is CancellationError {}
+        XCTAssertFalse(store.busy)
+        XCTAssertNil(store.usbError)
+        XCTAssertTrue(store.usbMessage?.contains("iPhone может закончить проверку") == true)
+        XCTAssertEqual(store.archives.count, 1)
+        let entries = await phone.entries
+        XCTAssertTrue(entries.isEmpty)
+    }
+
     func testUSBDoesNotSendMacArchiveReplacedAfterPreview() async throws {
         let fixture = try Fixture()
         defer { fixture.close() }
@@ -417,24 +513,40 @@ final class KiwixTransferTests: XCTestCase {
     private actor Phone: KiwixUSBTransport {
         var entries: [KiwixUSB.Entry]
         var content: Data
+        private let pauseCopy: Bool
         var copies = 0
+        var manifests = 0
 
-        init(entries: [KiwixUSB.Entry], content: Data) {
+        init(entries: [KiwixUSB.Entry], content: Data, pauseCopy: Bool = false) {
             self.entries = entries
             self.content = content
+            self.pauseCopy = pauseCopy
         }
 
-        func manifest() -> KiwixUSB.Reply { .init(id: UUID(), entries: entries, availableBytes: .max) }
+        func manifest() -> KiwixUSB.Reply {
+            manifests += 1
+            return .init(id: UUID(), entries: entries, availableBytes: .max)
+        }
 
-        func receive(_ entry: KiwixUSB.Entry, to url: URL) throws {
+        func receive(_ entry: KiwixUSB.Entry, to url: URL) async throws {
             copies += 1
             try content.write(to: url)
+            if pauseCopy { try await Task.sleep(for: .seconds(10)) }
         }
 
-        func send(_ entry: KiwixUSB.Entry, from url: URL) throws {
+        func send(_ entry: KiwixUSB.Entry, from url: URL) async throws {
             copies += 1
+            if pauseCopy { try await Task.sleep(for: .seconds(10)) }
             content = try Data(contentsOf: url)
             entries.append(entry)
+        }
+    }
+
+    private func waitForCopy(_ phone: Phone) async throws {
+        let deadline = ContinuousClock.now.advanced(by: .seconds(6))
+        while await phone.copies == 0 {
+            guard ContinuousClock.now < deadline else { throw NoikosError("Kiwix did not begin copying") }
+            try await Task.sleep(for: .milliseconds(20))
         }
     }
 

@@ -125,7 +125,11 @@ struct RolePreferences: View {
                presenting: removal) { item in
             Button("Отмена", role: .cancel) {}
             Button("Удалить", role: .destructive) {
-                do { try roles.remove(item.id); error = nil }
+                do {
+                    guard roles.entries.contains(item) else { throw NoikosError("Роль изменилась. Выберите её заново.") }
+                    try roles.remove(item.id)
+                    error = nil
+                }
                 catch { self.error = error.localizedDescription }
             }
         } message: { item in
@@ -148,7 +152,15 @@ private struct RoleEditor: View {
     @State private var filePanel = FilePanelHost()
     @Environment(\.dismiss) private var dismiss
     @ObservedObject var roles: AssistantRoles
-    @State var draft: AssistantRole
+    @State private var draft: AssistantRole
+    @State private var initial: AssistantRole?
+
+    init(roles: AssistantRoles, draft: AssistantRole) {
+        self.roles = roles
+        _draft = State(initialValue: draft)
+        _initial = State(initialValue: roles.entries.first { $0.id == draft.id })
+    }
+
     @State private var makeDefault = false
     @State private var error: String?
 
@@ -188,6 +200,9 @@ private struct RoleEditor: View {
 
     private func requestSave() {
         do {
+            guard roles.entries.first(where: { $0.id == draft.id }) == initial else {
+                throw NoikosError("Роль изменилась. Откройте её заново, чтобы увидеть новую версию.")
+            }
             try roles.save(draft)
             if makeDefault { roles.setDefault(draft.id) }
             dismiss()

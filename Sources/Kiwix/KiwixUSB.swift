@@ -107,10 +107,13 @@ protocol KiwixUSBTransport: Sendable {
 actor KiwixCable: KiwixUSBTransport {
     private static let root = "Library/Application Support/Kiwix/"
     private static let inbox = root + "USB/"
+    private static let profileInbox = "Library/Caches/NoikosProfileUSB/"
+    private static let openNoikos = "Обновите Noikos на iPhone и держите приложение открытым во время синхронизации."
     private static let reconnect = "Подключите разблокированный iPhone кабелем и откройте на нём Noikos."
     private static let setup = "Для синхронизации установите Xcode и подключите к нему iPhone."
     private var device: UUID?
     private var bundleID: String?
+    private var verifiedInbox = false
 
     static func wiredPhone(_ data: Data) throws -> UUID {
         let json = try JSONSerialization.jsonObject(with: data) as? [String: Any]
@@ -129,7 +132,7 @@ actor KiwixCable: KiwixUSBTransport {
         return phone
     }
 
-    private func checkCable() async throws -> UUID {
+    func checkCable() async throws -> UUID {
         let data = try await Self.run(["list", "devices"], json: true, failure: Self.setup)
         let phone = try Self.wiredPhone(data)
         guard device == nil || device == phone else { throw NoikosError("Подключён другой iPhone. Повторите сверку.") }
@@ -158,12 +161,18 @@ actor KiwixCable: KiwixUSBTransport {
                                        "--require-container-access", "--filter", "name == 'Noikos'"],
                                       json: true, failure: Self.reconnect)
         let id = try Self.noikosID(apps)
+        bundleID = id
+        return id
+    }
+
+    private func verifyInbox(_ phone: UUID) async throws {
+        guard !verifiedInbox else { return }
+        let id = try await container(phone)
         _ = try await Self.run(["device", "info", "files", "--device", phone.uuidString,
                                 "--domain-type", "appDataContainer", "--domain-identifier", id,
                                 "--subdirectory", Self.inbox, "--no-recurse"],
-                               failure: "Обновите Noikos на iPhone и откройте его перед синхронизацией.")
-        bundleID = id
-        return id
+                               failure: Self.openNoikos)
+        verifiedInbox = true
     }
 
     private func copy(phone: UUID, toPhone: Bool, local: URL, remote: String, archive: Bool = false) async throws {
@@ -173,8 +182,17 @@ actor KiwixCable: KiwixUSBTransport {
                                 "--domain-type", "appDataContainer", "--domain-identifier", id,
                                 "--source", paths[0], "--destination", paths[1]],
                                timeout: archive ? 14400 : 20,
-                               failure: archive ? "Передача прервана. Проверьте кабель и свободное место." :
-                                   "Откройте обновлённый Noikos на iPhone. Для обмена нужна сборка из Xcode.")
+                               failure: archive ? "Передача прервана. Проверьте кабель и свободное место." : Self.openNoikos)
+    }
+
+    func copyProfile(_ local: URL, toPhone: Bool) async throws {
+        let name = local.lastPathComponent
+        guard local.isFileURL, !name.isEmpty, name != ".", name != "..", !name.contains("/") else {
+            throw NoikosError("Некорректное имя файла синхронизации.")
+        }
+        let phone = try await checkCable()
+        try await copy(phone: phone, toPhone: toPhone, local: local, remote: Self.profileInbox + name)
+        _ = try await checkCable()
     }
 
     func manifest() async throws -> KiwixUSB.Reply {
@@ -191,6 +209,7 @@ actor KiwixCable: KiwixUSBTransport {
     func send(_ entry: KiwixUSB.Entry, from url: URL) async throws {
         let request = KiwixUSB.Request(id: UUID(), upload: entry)
         let phone = try await checkCable()
+        try await verifyInbox(phone)
         try await copy(phone: phone, toPhone: true, local: url,
                        remote: Self.inbox + request.id.uuidString + ".upload", archive: true)
         let reply = try await exchange(request)
@@ -201,6 +220,7 @@ actor KiwixCable: KiwixUSBTransport {
 
     private func exchange(_ request: KiwixUSB.Request) async throws -> KiwixUSB.Reply {
         let phone = try await checkCable()
+        try await verifyInbox(phone)
         let fm = FileManager.default
         let scratch = fm.temporaryDirectory.appending(path: "Noikos-Kiwix-" + request.id.uuidString, directoryHint: .isDirectory)
         try fm.createDirectory(at: scratch, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])

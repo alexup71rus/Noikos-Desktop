@@ -81,7 +81,8 @@ extension ChatSession {
 
 extension ChatItem {
     var hasOutput: Bool {
-        !artifacts.isEmpty || creations?.isEmpty == false || fileEvidence?.contains(where: { $0.photo != nil }) == true
+        !artifacts.isEmpty || creations?.isEmpty == false || reminderReceipts?.isEmpty == false ||
+            fileEvidence?.contains(where: { $0.photo != nil }) == true
     }
 
     var ranOutWhileThinking: Bool {
