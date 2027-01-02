@@ -1,51 +1,60 @@
-[Noikos Desktop](../README.md)
+[Руководство](README.md) / Для разработчиков
 
-# Сборка для Mac
+<a name="сборка-для-mac"></a>
 
-Готовые сборки находятся в [GitHub Releases](https://github.com/alexup71rus/Noikos-Desktop/releases/latest). Для запуска готового приложения Xcode и Rust не нужны.
+# Сборка Noikos Desktop
+
+Готовый ZIP для **Apple Silicon и macOS 15 или новее** доступен в [GitHub Releases](https://github.com/alexup71rus/Noikos-Desktop/releases/latest). Xcode и Rust нужны при сборке из исходников. Xcode также нужен для [обмена данными с iPhone по USB](tools-and-agents.md#синхронизация-mac-и-iphone). Для озвучки через комплектный Piper на Apple Silicon нужна Rosetta 2.
 
 ## Из исходников
 
-Подготовьте Mac с Apple Silicon и macOS 15 или новее, Xcode с macOS SDK 26 или новее, Git и Rust через rustup с Cargo (edition 2024). Для встроенного Piper нужна Rosetta 2. При первой сборке скрипт загружает зависимости и общие файлы Noikos. Скачивать проект для iPhone отдельно не нужно.
+Подготовьте Mac с Apple Silicon, Git, Xcode с SDK macOS 26 или новее и Rust через rustup с Cargo и поддержкой edition 2024. Версия macOS на машине сборки должна поддерживать выбранный Xcode. В GitHub Actions используется Xcode 27.3. Для сборки установите Rosetta 2, поскольку скрипт подготовки проверяет запуск Piper.
+
+Из каталога, где планируете держать оба репозитория, выполните команды ниже. Ревизия движка поиска совпадает с версией в CI.
 
 ```sh
 git clone https://github.com/alexup71rus/Noikos-Search.git NoikosSearch
 git -C NoikosSearch checkout 96ee5d615e3912494033204fc5af2c584b90fd40
-git clone https://github.com/alexup71rus/Noikos-Desktop.git
-cd Noikos-Desktop
+git clone https://github.com/alexup71rus/Noikos-Desktop.git NoikosDesktop
+cd NoikosDesktop
 ./build.sh
 open "dist/Noikos Desktop.app"
 ```
 
-Сборка проверяет подпись приложения и встроенные ресурсы. По умолчанию используется локальная подпись ad hoc. Чтобы выбрать собственный сертификат, передайте `SIGN_IDENTITY` или запишите его 40-значный отпечаток из `security find-identity -v -p codesigning` в `.local/signing-identity`. Файл остаётся на вашем Mac.
+Первая сборка обращается к сети за зависимостями и [общими исходниками Noikos для iPhone](configuration.md#общие-исходники). Скрипт собирает Swift-пакет, упаковывает ресурсы и библиотеки, проверяет подпись и запускает `NoikosDesktop --validate-defaults`. [Скрипт упаковки](../Scripts/package.sh)
 
 | Задача | Команда |
 | --- | --- |
-| Собрать и запустить | `make run` |
-| Установить собранное приложение в `~/Applications` | `./Scripts/install.sh` |
-| Обновить системную копию в `/Applications` | `./Scripts/install.sh --system` |
-| Открыть только в строке меню | `open -g "$HOME/Applications/Noikos Desktop.app" --args --background` |
-| Запустить отладочную версию с отдельными данными | `make debug` |
-| Выполнить локальные тесты | `make test` |
+| Собрать и запустить приложение | `make run` |
+| Собрать Debug и открыть его | `make debug` |
+| Запустить тесты с подготовкой зависимостей | `make test` |
+| Установить уже собранное приложение в `~/Applications` | `./Scripts/install.sh` |
+| Обновить экземпляр в `/Applications` | `./Scripts/install.sh --system` |
+| Собрать и установить в `~/Applications` | `make install` |
+| Запустить установленное приложение без открытия окна | `open -g "$HOME/Applications/Noikos Desktop.app" --args --background` |
 
-Перед установкой закройте запущенную копию Noikos Desktop. [Общие исходники, настройки и дополнительные проверки](configuration.md)
+`make debug` создаёт `.build/Noikos Desktop Debug.app` с отдельным идентификатором и [отдельной папкой данных по умолчанию](models-and-storage.md#папка-данных-и-переносимость). Перед установкой через [Scripts/install.sh](../Scripts/install.sh) завершите работающую копию Noikos Desktop. Скрипт проверяет подпись и идентификатор пакета перед заменой.
 
-## Встроенный Noikos Search
+По умолчанию используется подпись ad hoc. Для своей подписи передайте `SIGN_IDENTITY` или сохраните 40-значный отпечаток действующего сертификата в `.local/signing-identity`. Список доступных сертификатов показывает `security find-identity -v -p codesigning`. Скрипт читает локальный файл только для Release при пустой переменной `SIGN_IDENTITY`.
 
-GitHub Actions собирает приложение с [Noikos Search](https://github.com/alexup71rus/Noikos-Search) и проверяет автономный поиск. Команды выше используют ту же версию движка.
+<a name="встроенный-noikos-search"></a>
 
-Скрипт ищет движок в соседней папке `NoikosSearch`. Для другой папки задайте её абсолютный путь в `NOIKOS_SEARCH_ROOT`. После обновления движка повторите `./build.sh`, чтобы пересобрать библиотеки в `Vendor/NoikosSearch`. В чистой сборке без исходников поисковика остаются обычные провайдеры.
+## Noikos Search в составе сборки
 
-## Сборки на GitHub
+[Scripts/bootstrap.sh](../Scripts/bootstrap.sh) ищет исходники в соседней папке `NoikosSearch`. Для другой папки задайте абсолютный путь в `NOIKOS_SEARCH_ROOT`. Скрипт собирает библиотеки в `Vendor/NoikosSearch/macosx` для локального Swift и macOS SDK. После смены Xcode или ревизии движка запустите `./build.sh` снова с нужным исходным каталогом.
 
-[GitHub Actions](https://github.com/alexup71rus/Noikos-Desktop/actions/workflows/desktop.yml) собирает приложение при изменении `main`, при проверке pull request, по тегу `v*` или вручную через **Run workflow**. На [стандартном Mac с Apple Silicon](https://docs.github.com/en/actions/reference/runners/github-hosted-runners) выполняются сборка, выборочные проверки чата, поиска, голоса и персонажа, затем повторная проверка распакованного архива. Полный набор тестов запускайте на Mac с графическим сеансом, Metal и русским системным голосом Milena.
+[Package.swift](../Package.swift) включает Noikos Search при наличии модуля Swift в `Vendor/NoikosSearch/macosx`. Отдельные возможности зависят от заголовка этой сборки. `NOIKOS_DOCUMENT_INDEX` включается, когда доступна функция индекса документов. `NOIKOS_SEARCH_USB_SYNC` включается, когда библиотека объявляет соответствующий флаг синхронизации, и открывает обмен поиском и новостями по USB и Wi-Fi.
 
-В **Artifacts** 14 дней доступны архив приложения и его контрольная сумма. Обычная сборка ветки не создаёт публичный релиз.
+В чистом checkout без Noikos Search работают обычные провайдеры веб-поиска и Kiwix. Если уже собранные библиотеки остались в `Vendor/NoikosSearch`, отсутствие исходников рядом не отключает их. Пустое состояние проще проверить в отдельном чистом checkout. [Поиск и локальные источники](tools-and-agents.md)
 
-## Выпуск версии
+<a name="сборки-на-github"></a><a name="выпуск-версии"></a>
 
-1. В [Resources/Info.plist](../Resources/Info.plist) обновите версию приложения и номер сборки. Проверьте `make test` и `./build.sh`.
-2. В корне проекта выполните `./Scripts/archive.sh`. В `dist` появятся ZIP и файл `.sha256`. Для проверки запустите `shasum -a 256 -c ИМЯ_АРХИВА.zip.sha256` из папки с обоими файлами.
-3. После проверки опубликуйте тег вида `v1.2.42` на нужном коммите. Числа должны совпасть с `CFBundleShortVersionString`. После успешной сборки [workflow](../.github/workflows/desktop.yml) публикует ZIP и контрольную сумму в GitHub Releases. Для загрузки всегда используйте [ссылку на последний релиз](https://github.com/alexup71rus/Noikos-Desktop/releases/latest).
+## Сборка и выпуск на GitHub
 
-У сборки из GitHub Actions подпись ad hoc. Сертификат разработчика и нотариальное заверение Apple в этом процессе не используются.
+[Workflow desktop.yml](../.github/workflows/desktop.yml) запускается для изменений в `main`, pull request в `main`, тегов `v*` и вручную через **Run workflow**. Он проверяет архитектуру Apple Silicon, собирает приложение с Noikos Search, прогоняет выборочные неинтерактивные тесты и проверяет ZIP после распаковки. Архив и файл SHA-256 хранятся в **Artifacts** 14 дней. Публикация релиза запускается по отправке тега `v*`.
+
+1. Обновите `CFBundleShortVersionString` и `CFBundleVersion` в [Resources/Info.plist](../Resources/Info.plist). Выполните `make test` и `./build.sh`.
+2. Выполните `./Scripts/archive.sh` из корня проекта. Скрипт создаёт в `dist/` файлы `Noikos-Desktop-<версия>-macOS-arm64.zip` и `Noikos-Desktop-<версия>-macOS-arm64.zip.sha256`. Он проверяет архитектуру, подпись и ресурсы распакованного приложения. Для повторной проверки контрольной суммы выполните `shasum -a 256 -c ИМЯ_АРХИВА.zip.sha256` в папке с обоими файлами.
+3. Опубликуйте тег вида `v1.2.63` на нужном коммите. Workflow сверяет тег с `CFBundleShortVersionString` и публикует ZIP и его контрольную сумму после успешных проверок.
+
+Релизы GitHub подписываются ad hoc и выходят без нотариального заверения Apple. [Scripts/archive.sh](../Scripts/archive.sh) · [Тесты на Mac](configuration.md#проверки)
