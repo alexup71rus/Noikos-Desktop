@@ -33,8 +33,8 @@
 **Голос и персонаж.** Выберите голос и скорость речи, настройте клавишу для записи. Кота Нойкоса можно поселить на рабочем столе или заменить своей моделью Live2D.
 
 <p align="center">
-  <a href="Screenshots/Voice.png"><img src="Screenshots/Voice.png" width="49%" alt="Микрофон, озвучка, просмотр экрана и голосовое управление"></a>
-  <a href="Screenshots/Companion.png"><img src="Screenshots/Companion.png" width="49%" alt="Кот Нойкос, выбор персонажа, анимации и субтитры"></a>
+  <a href="Screenshots/Voice.png"><img src="Screenshots/Voice.png" width="49%" alt="Распознавание речи через TinyASR, выбор голоса и клавиши для записи"></a>
+  <a href="Screenshots/Companion.png"><img src="Screenshots/Companion.png" width="49%" alt="Кот Нойкос, выбор модели персонажа, анимации и субтитры"></a>
 </p>
 
 ## Что попробовать
