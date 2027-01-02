@@ -87,6 +87,15 @@ extension ChatSession {
         return (system, guidance, generation)
     }
 
+    var recentReminder: ReminderReceipt? {
+        guard let receipt = hub.nativeSkills.reminders.recentCreation(
+            in: items, since: contextStart, answering: busy, chatID: folderSessionID
+        ), skills.isBundled("reminders"),
+           let add = withConversationSkills({ runtime.binding("reminder_add") }),
+           add.owner == "reminders", add.declaration.native else { return nil }
+        return receipt
+    }
+
     func toolCatalog(_ plan: ChatToolPlan) throws -> [ToolSpec] {
         let authored = active.values.first(where: \.isAuthored)
         guard plan.allowTools && conversationToolsEnabled else {
@@ -110,7 +119,7 @@ extension ChatSession {
         } else if plan.pinnedSkill != nil {
             throw NoikosError("Выбранный навык больше недоступен.")
         } else if let voice = plan.voice {
-            // Voice exposes reads and the bundled reminder creation tool.
+            // Voice exposes reads and the bundled reminder actions.
             if voice.skills { tools += withConversationSkills { skills.specs(excluding: excludedSkillIDs(voice: voice)) } }
         } else {
             tools += withConversationSkills { skills.specs(excluding: runtime.directIDs) }
@@ -129,10 +138,14 @@ extension ChatSession {
                 tools.append(tool)
             }
         }
+        if tools.contains(where: { $0.name == "reminder_add" }), recentReminder != nil {
+            tools.append(ReminderSkillTools.undoSpec)
+        }
         if tools.contains(where: { $0.name == "mcp_call" }) {
             // A skill can become active after the model has already seen its tool menu.
             let skillToolNames = skills.skills.flatMap { [$0.artifactTool].compactMap { $0 } + $0.tools.map(\.name) }
             let reserved = Set(tools.map(\.name)).union(skillToolNames).union(ToolSpec.workspaceActions)
+                .union([ReminderSkillTools.undoName])
             let typed = hub.typedMCPTools.filter { !reserved.contains($0.name) }
             let needsGenericCall = hub.discovered.values.joined().contains { entry in
                 entry.typed.map { reserved.contains($0.name) } ?? true

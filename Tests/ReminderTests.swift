@@ -412,3 +412,233 @@ extension ReminderTests {
         XCTAssertNil(chat.liveReminderHandler())
     }
 }
+
+extension ReminderTests {
+    @MainActor func testUndoUsesOneActualReceiptSurvivesReloadAndPropagatesDeletion() async throws {
+        let suite = "Reminders." + UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let tools = ReminderSkillTools(defaults: defaults)
+        let chat = UUID()
+        let args: [String: Any] = ["title": "Одинаково", "after_minutes": 10, "target": "noikos"]
+        let first = try await tools.save(isNew: true, args: args, chatID: chat)
+        let second = try await tools.save(isNew: true, args: args, chatID: chat)
+        let before = try tools.store.synchronizedRecords()
+        let receipt = try XCTUnwrap(second.reminder)
+        let id = try XCTUnwrap(UUID(uuidString: receipt.id))
+        XCTAssertEqual(receipt.operation, .created)
+        var reply = ChatItem(user: false)
+        reply.reminderReceipts = [try XCTUnwrap(first.reminder), receipt]
+        let request = ChatItem(user: true, text: "Два напоминания")
+        let data = try JSONEncoder().encode([request, reply])
+        var pairs = try JSONDecoder().decode([ChatItem].self, from: data)
+        let restored = ReminderSkillTools(defaults: defaults)
+        func latest() -> ReminderReceipt? {
+            restored.recentCreation(in: pairs, since: 0, answering: false, chatID: chat)
+        }
+        XCTAssertEqual(latest(), receipt)
+        XCTAssertNil(restored.recentCreation(in: pairs, since: 2, answering: false, chatID: chat))
+        XCTAssertNil(restored.recentCreation(in: pairs, since: 0, answering: false, chatID: UUID()))
+        XCTAssertThrowsError(try restored.undo(receipt, chatID: UUID()))
+        XCTAssertEqual(restored.store.items.count, 2)
+        restored.store.collectDue(at: try XCTUnwrap(restored.store.find(id).due))
+        let cancelled = try restored.undo(XCTUnwrap(latest()), chatID: chat)
+        XCTAssertEqual(cancelled.reminder?.operation, .undone)
+        XCTAssertEqual(cancelled.reminder?.id, receipt.id)
+        XCTAssertTrue(cancelled.text.contains(#""undone":true"#))
+        XCTAssertNil(restored.store.chatID(for: id))
+        XCTAssertNil(latest())
+        XCTAssertThrowsError(try restored.undo(receipt, chatID: chat))
+        var undoReply = ChatItem(user: false)
+        undoReply.reminderReceipts = [try XCTUnwrap(cancelled.reminder)]
+        pairs += [ChatItem(user: true), undoReply]
+        XCTAssertNil(latest())
+        let after = try ReminderSkillTools(defaults: defaults).store.synchronizedRecords()
+        let merged = try ReminderStore.merge(before, after)
+        XCTAssertEqual(merged.filter(\.deleted).map(\.id), [id])
+        XCTAssertEqual(merged.filter { !$0.deleted }.map(\.id.uuidString), [first.reminder?.id])
+    }
+
+    @MainActor func testUndoCountsUserQuestionsOnlyAndNeverFallsThroughToOlderWrites() async throws {
+        let suite = "Reminders." + UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let tools = ReminderSkillTools(defaults: defaults)
+        let args: [String: Any] = ["title": "Зарядка", "after_minutes": 30, "target": "noikos"]
+        let first = try await tools.save(isNew: true, args: args)
+        let second = try await tools.save(isNew: true, args: args)
+        var reply = ChatItem(user: false)
+        let question = ChatItem(user: true)
+        reply.reminderReceipts = [try XCTUnwrap(first.reminder)]
+        var pairs = [question, reply]
+        let receipt = try XCTUnwrap(second.reminder)
+        let id = try XCTUnwrap(UUID(uuidString: receipt.id))
+        reply.reminderReceipts = [receipt]
+        pairs += [question, reply]
+        let empty = ChatItem(user: false)
+        func latest() -> ReminderReceipt? {
+            tools.recentCreation(in: pairs + [question, empty], since: 0, answering: true, chatID: nil)
+        }
+        XCTAssertNil(tools.recentCreation(in: pairs, since: 0, answering: true, chatID: nil))
+        var signal = question
+        signal.reminderSignal = Date()
+        pairs += [signal, empty]
+        for _ in 1...4 { pairs += [question, empty] }
+        XCTAssertEqual(latest(), receipt)
+        pairs += [question, empty]
+        XCTAssertNil(latest())
+        pairs.removeLast(12)
+        try tools.store.snooze(id, minutes: 25)
+        XCTAssertNil(latest())
+        XCTAssertThrowsError(try tools.undo(receipt, chatID: nil))
+        let edited = try await tools.save(isNew: false, args: ["id": receipt.id, "title": "Позже"])
+        XCTAssertEqual(edited.reminder?.operation, .edited)
+        XCTAssertThrowsError(try tools.undo(XCTUnwrap(edited.reminder), chatID: nil))
+        try tools.store.remove(id)
+        XCTAssertNil(latest())
+        XCTAssertEqual(tools.store.items.count, 1)
+    }
+
+    @MainActor func testLegacyUndoRequiresCompletedAddInsteadOfTextOrEdit() async throws {
+        let suite = "Reminders." + UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let tools = ReminderSkillTools(defaults: defaults)
+        let output = try await tools.save(isNew: true, args: ["title": "Перерыв", "target": "noikos"])
+        var old = try XCTUnwrap(output.reminder)
+        old.operation = nil
+        old.modifiedAt = nil
+        var reply = ChatItem(user: false, text: "reminder_add")
+        reply.reminderReceipts = [old]
+        func latest() -> ReminderReceipt? {
+            tools.recentCreation(in: [ChatItem(user: true), reply], since: 0, answering: false, chatID: nil)
+        }
+        XCTAssertNil(latest())
+        for name in ["reminder_edit", "reminder_add"] {
+            let call = ToolCall(name: name, arguments: [:])
+            reply.toolTurns = [Turn(role: "assistant", text: "", calls: [call]),
+                               Turn(role: "tool", text: output.text, callID: call.id)]
+            XCTAssertEqual(latest()?.id, name == "reminder_add" ? old.id : nil)
+        }
+    }
+}
+
+extension ReminderTests {
+    @MainActor func testVoiceUndoRemovesOnlyTheLastReminderAndDisappearsAfterUse() async throws {
+        let bundle = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+            .appending(path: "Vendor/Noikos/Skills/Bundled")
+        let fixture = try ChatFixture(bundle: bundle)
+        defer { fixture.close() }
+        try await fixture.withModel()
+        let add: ScriptedEngine.Step = { _, _ in
+            Reply(text: "", calls: [.init(name: "reminder_add", arguments: [
+                "title": "Позвонить", "after_minutes": 5, "target": "noikos"
+            ])])
+        }
+        let done: ScriptedEngine.Step = { _, tools in
+            XCTAssertFalse(tools.contains { $0.name == "reminder_undo" })
+            return Reply(text: "Записано.")
+        }
+        let engine = ScriptedEngine([add, done, add, done,
+            { _, tools in
+                let spec = try XCTUnwrap(tools.first { $0.name == "reminder_undo" })
+                XCTAssertEqual(spec.schema["additionalProperties"] as? Bool, false)
+                XCTAssertEqual((spec.schema["properties"] as? [String: Any])?.count, 0)
+                return Reply(text: "", calls: [.init(name: spec.name, arguments: [:])])
+            },
+            { messages, tools in
+                XCTAssertFalse(tools.contains { $0.name == "reminder_undo" })
+                XCTAssertTrue(messages.contains { $0.role == "assistant" && $0.text.contains("Отменено только напоминание") })
+                return Reply(text: "Другое напоминание осталось.")
+            }
+        ])
+        let chat = fixture.session(engine)
+        defer { chat.stop() }
+        chat.bindFolder(to: UUID(), defaults: fixture.defaults)
+        for text in ["Напомни позвонить", "И ещё одно", "Слушай, последнее уже ни к чему", "Что осталось?"] {
+            chat.send(spokenText: text, voiceSources: VoiceSources())
+            try await fixture.wait { !chat.busy || chat.approval != nil }
+            XCTAssertNil(chat.approval)
+            XCTAssertNil(chat.error)
+        }
+        let undoReply = try XCTUnwrap(chat.items.dropLast(2).last)
+        XCTAssertEqual(undoReply.text, "Отменено только напоминание «Позвонить».")
+        XCTAssertTrue(undoReply.toolTurns.last?.text.contains(#""undone":true"#) == true)
+        let receipts = chat.items.flatMap { $0.reminderReceipts ?? [] }
+        XCTAssertEqual(receipts.map(\.operation), [.created, .created, .undone])
+        XCTAssertEqual(receipts.first?.id, fixture.hub.reminders.items.first?.id.uuidString)
+        XCTAssertEqual(receipts.last?.id, receipts.dropFirst().first?.id)
+        XCTAssertEqual(fixture.hub.reminders.items.count, 1)
+        XCTAssertNil(chat.recentReminder)
+    }
+
+    @MainActor func testUndoRevalidatesAfterApprovalAndNeverDeletesAnEditedReminder() async throws {
+        let bundle = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+            .appending(path: "Vendor/Noikos/Skills/Bundled")
+        let fixture = try ChatFixture(bundle: bundle)
+        defer { fixture.close() }
+        try await fixture.withModel()
+        let engine = ScriptedEngine([
+            { _, tools in
+                XCTAssertFalse(tools.contains { $0.name == "reminder_undo" })
+                return Reply(text: "", calls: [.init(name: "reminder_add", arguments: ["title": "Встреча", "after_minutes": 5])])
+            },
+            { _, _ in Reply(text: "Готово.") },
+            { _, tools in
+                XCTAssertTrue(tools.contains { $0.name == "reminder_undo" })
+                return Reply(text: "", calls: [.init(name: "reminder_undo", arguments: [:])])
+            },
+            { messages, _ in
+                XCTAssertTrue(messages.contains { $0.role == "tool" && $0.text.contains("error") })
+                return Reply(text: "Уже изменилось.")
+            }
+        ])
+        let chat = fixture.session(engine)
+        defer { chat.stop() }
+        chat.send(spokenText: "Напомни о встрече", voiceSources: VoiceSources())
+        try await fixture.wait { !chat.busy || chat.approval != nil }
+        let record = try XCTUnwrap(fixture.hub.reminders.items.first)
+        chat.draft = "Давай без этого"
+        chat.send()
+        try await fixture.wait { chat.approval != nil || !chat.busy }
+        let approval = try XCTUnwrap(chat.approval)
+        XCTAssertTrue(approval.detail.contains("Встреча"))
+        XCTAssertTrue(approval.detail.contains("Noikos"))
+        try fixture.hub.reminders.snooze(record.id, minutes: 45)
+        chat.answer(true)
+        try await fixture.wait { !chat.busy }
+        XCTAssertEqual(fixture.hub.reminders.items.first?.id, record.id)
+        XCTAssertNotNil(chat.items.last?.reminderProblem)
+        XCTAssertNil(chat.items.last?.reminderReceipts)
+        XCTAssertNil(chat.recentReminder)
+    }
+
+    @MainActor func testLiveUndoOnlyUsesTheReceiptFromThisConnectionOnce() async throws {
+        let bundle = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+            .appending(path: "Vendor/Noikos/Skills/Bundled")
+        let fixture = try ChatFixture(bundle: bundle)
+        defer { fixture.close() }
+        let chat = fixture.session(ScriptedEngine([]))
+        let scope = LiveReminderReceipt()
+        let create = try XCTUnwrap(chat.liveReminderHandler(in: scope))
+        let undo = try XCTUnwrap(chat.liveReminderUndoHandler(in: scope))
+        let other = try XCTUnwrap(chat.liveReminderUndoHandler(in: LiveReminderReceipt()))
+        let args = #"{"title":"Чай","target":"noikos","after_minutes":5}"#
+        _ = await create("1", args)
+        let first = try XCTUnwrap(fixture.hub.reminders.items.first)
+        _ = await create("2", args)
+        let unavailable = await other()
+        XCTAssertTrue(unavailable.contains("error"))
+        XCTAssertEqual(fixture.hub.reminders.items.count, 2)
+        let cancelled = await undo()
+        XCTAssertTrue(cancelled.contains(#""undone":true"#))
+        let repeated = await undo()
+        XCTAssertTrue(repeated.contains("error"))
+        XCTAssertEqual(fixture.hub.reminders.items, [first])
+        _ = await create("3", args)
+        chat.toolsEnabled = false
+        let disabled = await undo()
+        XCTAssertTrue(disabled.contains("error"))
+        XCTAssertEqual(fixture.hub.reminders.items.count, 2)
+    }
+}

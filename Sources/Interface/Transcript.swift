@@ -409,7 +409,7 @@ private struct MessageRow: View {
                     .padding(.trailing, quick ? 12 : 0)
                 }
                 if let failure = item.reminderProblem {
-                    Label("Напоминание не сохранено. " + failure, systemImage: "bell.slash")
+                    Label(failure, systemImage: "bell.slash")
                         .font(.callout).foregroundStyle(Color.errorText)
                         .fixedSize(horizontal: false, vertical: true)
                 }

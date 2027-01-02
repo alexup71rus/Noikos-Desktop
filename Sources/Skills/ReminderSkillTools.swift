@@ -7,8 +7,13 @@ struct ReminderReceipt: Codable, Equatable, Sendable {
     let when: String
     let target: ReminderDestination
     let id: String
+    enum Operation: String, Codable, Sendable { case created, edited, undone }
+    // Older chats only recorded the display values and the actual identifier.
+    var operation: Operation?
+    var modifiedAt: Date?
 
     var destination: String { target == .apple ? "Apple · Напоминания" : "Noikos" }
+    var undoConfirmation: String? { operation == .undone ? "Отменено только напоминание «\(title)»." : nil }
 
     init(_ item: NoikosReminder, target: ReminderDestination, id: String, now: Date = Date()) {
         self.title = item.title
@@ -41,6 +46,15 @@ final class ReminderSkillTools {
     nonisolated static let listDefinition = NativeSkillDefinition.reminderList
     nonisolated static let addDefinition = NativeSkillDefinition.reminderAdd
     nonisolated static let editDefinition = NativeSkillDefinition.reminderEdit
+
+    nonisolated static let undoWindow = 5
+    nonisolated static let undoName = "reminder_undo"
+    nonisolated static var undoSpec: ToolSpec {
+        ToolSpec(name: undoName,
+                 summary: "Отменить последнее напоминание, созданное в этом разговоре за \(undoWindow) реплик. Вызывай только если пользователь просит удалить именно его. Если просит удалить несколько или все, объясни ограничение без вызова.",
+                 schema: ["type": "object", "properties": [String: Any](), "required": [String](),
+                          "additionalProperties": false], isTemporary: true)
+    }
 
     private let defaults: UserDefaults
     private lazy var apple = EKEventStore()
@@ -256,11 +270,97 @@ final class ReminderSkillTools {
             item = try store.find(draft.id)
             id = item.id.uuidString
         }
-        let receipt = ReminderReceipt(item, target: target, id: id)
+        var receipt = ReminderReceipt(item, target: target, id: id)
+        receipt.operation = isNew ? .created : .edited
+        receipt.modifiedAt = target == .noikos ? item.modifiedAt : apple.calendarItem(withIdentifier: id)?.lastModifiedDate
         var data = result(item, id: id, target: target)
         data["next_step"] = "Кратко подтверди место сохранения и срок: \(receipt.destination), \(receipt.when)."
         if target == .noikos && store.notificationsDenied { data["notifications"] = "Отключены в системе" }
         return SkillToolOutput(text: try toolJSON(data), detail: receipt.when, reminder: receipt)
+    }
+
+    // Inspect completed pairs only. A later write (including a cancellation)
+    // is a boundary, even if its record no longer exists. Never pop a stack.
+    func recentCreation(in items: [ChatItem], since start: Int, answering: Bool, chatID: UUID?) -> ReminderReceipt? {
+        var end = items.count
+        if answering {
+            guard end >= 2, items[end - 1].reminderReceipts?.isEmpty != false else { return nil }
+            end -= 2
+        }
+        var remaining = Self.undoWindow
+        while end >= start + 2, remaining > 0 {
+            let question = items[end - 2], reply = items[end - 1]
+            end -= 2
+            guard question.user, !reply.user, question.unavailable != true, reply.unavailable != true,
+                  !reply.hasUnconfirmedWrite else { return nil }
+            #if os(macOS)
+            guard question.removed != true, reply.removed != true else { return nil }
+            if question.isLegacyScreenEvent || reply.isLegacyScreenEvent { continue }
+            #endif
+            if question.reminderSignal != nil { continue }
+            remaining -= 1
+            guard var receipt = reply.reminderReceipts?.last else { continue }
+            if receipt.operation == nil {
+                // In pre-undo chats require evidence of the completed native add.
+                let writes = reply.completedWriteIDs
+                let last = reply.toolTurns.lazy.flatMap(\.calls).last {
+                    writes.contains($0.id) && ($0.name == "reminder_add" || $0.name == "reminder_edit")
+                }
+                guard last?.name == "reminder_add" else { return nil }
+                receipt.operation = .created
+            }
+            guard receipt.operation == .created else { return nil }
+            switch receipt.target {
+            case .noikos:
+                guard (try? undoItem(receipt, chatID: chatID)) != nil else { return nil }
+            case .apple:
+                guard appleIDs.contains(receipt.id) else { return nil }
+            }
+            return receipt
+        }
+        return nil
+    }
+
+    private func undoItem(_ receipt: ReminderReceipt, chatID: UUID?) throws -> UUID {
+        guard let id = UUID(uuidString: receipt.id), store.chatID(for: id) == chatID else {
+            throw NoikosError("В этом чате нет недавнего напоминания для отмены.")
+        }
+        let item = try store.find(id)
+        try checkVersion(receipt, item: item, modifiedAt: item.modifiedAt)
+        return id
+    }
+
+    private func checkVersion(_ receipt: ReminderReceipt, item: NoikosReminder, modifiedAt: Date?) throws {
+        let sameVersion = receipt.modifiedAt.map { $0 == modifiedAt }
+            ?? (ReminderReceipt(item, target: receipt.target, id: receipt.id).when == receipt.when)
+        guard item.title == receipt.title, sameVersion else {
+            throw NoikosError("Напоминание уже изменилось. Откройте его в списке напоминаний.")
+        }
+    }
+
+    /// The caller supplies the original, in-app receipt. Model arguments never select a record.
+    func undo(_ receipt: ReminderReceipt, chatID: UUID?) throws -> SkillToolOutput {
+        try Task.checkCancellation()
+        guard receipt.operation == .created else { throw NoikosError("Отменить можно только создание напоминания.") }
+        let result = try toolJSON([
+            "undone": true, "count": 1, "title": receipt.title, "target": receipt.target.rawValue,
+            "next_step": "Отменено одно последнее напоминание. Остальные не изменились."
+        ])
+        switch receipt.target {
+        case .noikos:
+            try store.remove(undoItem(receipt, chatID: chatID))
+        case .apple:
+            guard EKEventStore.authorizationStatus(for: .reminder) == .fullAccess else {
+                throw NoikosError("Разрешите Noikos доступ к «Напоминаниям» в настройках системы.")
+            }
+            let event = try existingApple(["id": receipt.id])
+            try checkVersion(receipt, item: appleItem(event), modifiedAt: event.lastModifiedDate)
+            try apple.remove(event, commit: true)
+            defaults.set(appleIDs.filter { $0 != receipt.id }, forKey: "tools.reminders.ids")
+        }
+        var cancelled = receipt
+        cancelled.operation = .undone
+        return SkillToolOutput(text: result, detail: "Отменено", reminder: cancelled)
     }
 
     private func ensureAppleAccess() async throws {

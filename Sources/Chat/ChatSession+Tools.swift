@@ -80,24 +80,25 @@ extension ChatSession {
                  continuationNotice: String?, budget: inout ToolCallBudget) async throws -> String {
         let row = items.count - 1
         let idx = items[row].activities.count
+        let isUndo = call.name == ReminderSkillTools.undoName
         let binding = withConversationSkills { runtime.binding(call.name) }
         let toolPreferences = conversationToolPreferences
         let renderer = active.values.first(where: { $0.renderer?.name == call.name })
         let permission = hub.permissionRevision
-        let mcpCall = binding == nil && renderer == nil && !ToolSpec.workspaceActions.contains(call.name) ? try hub.proposal(for: call) : nil
+        let mcpCall = !isUndo && binding == nil && renderer == nil && !ToolSpec.workspaceActions.contains(call.name) ? try hub.proposal(for: call) : nil
         let writesFolder = FolderChanges.handles(call.name)
         let makesCreation = ChatCreation.handles(call.name)
         let detail = writesFolder || makesCreation ? "" : Self.json(mcpCall?.arguments ?? call.arguments)
         let mcpTitle = mcpCall.map { $0.command.route.server + " · " + $0.command.name }
         let localSearch = toolPreferences.searchProvider == .noikos && ToolGroup.web.toolNames.contains(call.name)
         let searchTitle = includeKiwix ? "Noikos Search + Kiwix" : "Noikos Search"
-        let title = localSearch ? searchTitle : mcpTitle ?? binding?.title ?? conversationSkills.first { $0.artifactTool == call.name }?.title ?? ToolActivity.label(call.name)
+        let title = isUndo ? "Отменить последнее напоминание" : localSearch ? searchTitle : mcpTitle ?? binding?.title ?? conversationSkills.first { $0.artifactTool == call.name }?.title ?? ToolActivity.label(call.name)
         self[response: row].status = nil
         let readsPersonalData = localSearch || call.name == "read_chat_creation" || mcpCall != nil || binding?.destination != nil ||
             (binding?.privateRead ?? (call.name.hasPrefix("library_") || ["fact_search", "kiwix_search"].contains(call.name)))
         let hasPrivateContext = !items[row - 1].attachments.isEmpty || items[row].fileEvidence?.isEmpty == false ||
             items[row].activities.contains { $0.privateRead && !$0.failed }
-        let mutates = writesFolder || mcpCall != nil || binding?.destination != nil ||
+        let mutates = isUndo || writesFolder || mcpCall != nil || binding?.destination != nil ||
             (binding?.mutates ?? ["fact_add", "fact_delete", "fact_update", "mcp_call"].contains(call.name))
         self[response: row].activities.append(.init(name: title, detail: detail, privateRead: readsPersonalData,
                                                    writeState: mutates ? .awaitingApproval : nil, callID: call.id))
@@ -115,16 +116,20 @@ extension ChatSession {
         do {
             let freshURL = try hub.freshWebReadURL(call, question: items[row - 1].text, allowedURLs: allowedReadURLs, preferences: toolPreferences)
             let reminder = binding?.owner == "reminders" ? try hub.nativeSkills.reminders.proposal(call) : nil
+            let undo = isUndo ? recentReminder : nil
+            if isUndo && (undo == nil || !call.arguments.isEmpty) {
+                throw NoikosError("Можно отменить только последнее недавнее напоминание из этого чата, без параметров.")
+            }
             let preview = writesFolder ? try await previewChanges(call) : nil
             let privateRead = remote && readsPersonalData
             let outbound = !localSearch && (binding?.network ?? ToolGroup.web.toolNames.contains(call.name))
             let searchProvider = toolPreferences.searchProvider
             let voiceWeather = voice?.weather == true && active.values.allSatisfy { skills.isBundled($0.id) } &&
                 binding.map { hub.isBuiltInWeather($0, skills: skills) } == true
-            // Only a spoken request to the bundled add tool can write hands-free.
-            // Never elevate edits, other skills, or actions based on external content.
-            let handsFree = voice?.reminders == true && reminder != nil && call.name == "reminder_add"
-                && binding?.declaration.native == true && skills.isBundled("reminders") && !hasPrivateContext
+            // Spoken creation and its one-shot undo need no second interaction.
+            let spokenAdd = call.name == "reminder_add" && reminder != nil
+                && binding?.declaration.native == true && skills.isBundled("reminders")
+            let handsFree = voice?.reminders == true && (spokenAdd || undo != nil) && !hasPrivateContext
                 && onlyReminderSetup(beforeCurrentCallIn: items[row])
             if (mutates && !handsFree) || freshURL != nil || (outbound && hasPrivateContext && !voiceWeather) || continuationNotice != nil {
                 // The voice workflow has no approval surface.
@@ -145,7 +150,8 @@ extension ChatSession {
                 }
                 self[response: row].interruption = .approvalNotGranted
                 saveChat(changedFrom: row)
-                let info = reminder?.detail ?? (preview == nil ? call.approvalDetail(fallback: detail) : (chatFolder?.name ?? ""))
+                let info = undo.map { [$0.title, $0.when, $0.destination].joined(separator: "\n") }
+                    ?? reminder?.detail ?? (preview == nil ? call.approvalDetail(fallback: detail) : (chatFolder?.name ?? ""))
                 let approved = await requestApproval(title: title, detail: explanation + info,
                                                      files: preview?.files ?? [],
                                                      continuesSearch: continuationNotice != nil && !mutates && freshURL == nil && !outbound)
@@ -168,7 +174,14 @@ extension ChatSession {
             var photo: FileEvidence?
             let result: String
             guard conversationToolsEnabled else { throw NoikosError("Инструменты выключены.") }
-            if let preview {
+            if let undo {
+                guard recentReminder == undo else { throw NoikosError("Напоминание изменилось или больше недоступно.") }
+                let output = try hub.nativeSkills.reminders.undo(undo, chatID: folderSessionID)
+                self[response: row].reminderProblem = nil
+                self[response: row].reminderReceipts = output.reminder.map { [$0] }
+                self[response: row].activities[idx].resolvedPlace = output.detail
+                result = output.text
+            } else if let preview {
                 result = try await applyChanges(preview)
                 self[response: row].recordFileResult(result, at: idx)
                 return result
@@ -314,9 +327,10 @@ extension ChatSession {
             }
             self[response: row].activities[idx].failed = true
             self[response: row].activities[idx].result = error.localizedDescription
-            if (call.name == "reminder_add" || call.name == "reminder_edit"),
+            if (isUndo || call.name == "reminder_add" || call.name == "reminder_edit"),
                !(error is ToolApprovalDenied || error is CancellationError) {
-                self[response: row].reminderProblem = error.localizedDescription
+                let failure = isUndo ? "Напоминание не отменено. " : "Напоминание не сохранено. "
+                self[response: row].reminderProblem = failure + error.localizedDescription
             }
             throw error
         }

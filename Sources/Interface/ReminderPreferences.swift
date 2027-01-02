@@ -453,7 +453,7 @@ struct ChatReminderReceipts: View {
         guard store.notificationsDenied else { return false }
         let now = Date()
         return receipts.contains { receipt in
-            guard receipt.target == .noikos, let id = UUID(uuidString: receipt.id) else { return false }
+            guard receipt.operation != .undone, receipt.target == .noikos, let id = UUID(uuidString: receipt.id) else { return false }
             return store.items.first { $0.id == id }?.nextFire(after: now) != nil
         }
     }
@@ -462,7 +462,7 @@ struct ChatReminderReceipts: View {
         VStack(alignment: .leading, spacing: 6) {
             ForEach(receipts.indices, id: \.self) { index in
                 let receipt = receipts[index]
-                if receipt.target == .noikos, let id = UUID(uuidString: receipt.id),
+                if receipt.operation != .undone, receipt.target == .noikos, let id = UUID(uuidString: receipt.id),
                    store.items.contains(where: { $0.id == id }) {
                     Button {
                         if let current = store.items.first(where: { $0.id == id }) {
@@ -494,6 +494,7 @@ struct ChatReminderReceipts: View {
 struct ReminderReceiptCard: View {
     let receipt: ReminderReceipt
     var opensEditor = false
+    private var status: String { receipt.operation == .undone ? "Отменено" : receipt.when }
     @ScaledMetric(relativeTo: .caption) private var iconSize: CGFloat = 26
 
     private var accent: Color {
@@ -506,21 +507,21 @@ struct ReminderReceiptCard: View {
 
     var body: some View {
         HStack(alignment: .center, spacing: 9) {
-            Image(systemName: "bell.badge")
+            Image(systemName: receipt.operation == .undone ? "bell.slash" : "bell.badge")
                 .font(.caption.weight(.semibold))
                 .foregroundStyle(accent)
                 .frame(width: iconSize, height: iconSize)
                 .background(accent.opacity(0.10), in: .rect(cornerRadius: 7))
-                .accessibilityLabel("Сохранённое напоминание")
+                .accessibilityLabel(receipt.operation == .undone ? "Напоминание отменено" : "Сохранённое напоминание")
             VStack(alignment: .leading, spacing: 3) {
                 Text(verbatim: receipt.title)
                     .font(.subheadline.weight(.medium))
                     .foregroundStyle(.primary)
                 ViewThatFits(in: .horizontal) {
-                    Text(verbatim: receipt.when + " · " + receipt.destination)
+                    Text(verbatim: status + " · " + receipt.destination)
                         .fixedSize(horizontal: true, vertical: false)
                     VStack(alignment: .leading, spacing: 2) {
-                        Text(verbatim: receipt.when)
+                        Text(verbatim: status)
                         Text(verbatim: receipt.destination)
                     }
                 }

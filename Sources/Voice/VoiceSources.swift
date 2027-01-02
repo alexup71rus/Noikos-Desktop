@@ -73,10 +73,15 @@ struct VoiceSources: Codable, Equatable {
     }
 }
 
+// One instance per GPT Live connection. Never pass the chat history or a
+// model-supplied identifier to the live cancellation callback.
+@MainActor
+final class LiveReminderReceipt {
+    var saved: (receipt: ReminderReceipt, chatID: UUID?)?
+}
+
 extension ChatSession {
-    // GPT Live uses its own model. Hand it only the same bundled add tool as
-    // spoken chat, never the chat's provider, history, folders or other skills.
-    func liveReminderHandler() -> (@MainActor @Sendable (String, String) async -> String)? {
+    func liveReminderHandler(in scope: LiveReminderReceipt? = nil) -> (@MainActor @Sendable (String, String) async -> String)? {
         guard liveReminderBinding != nil else { return nil }
         return { [weak self] id, json in
             do {
@@ -86,10 +91,28 @@ extension ChatSession {
                     return #"{"error":"Напоминание недоступно."}"#
                 }
                 let call = ToolCall(id: id, name: binding.spec.name, arguments: arguments)
-                let output = try await binding.invoke(call, hub: self.hub, chatID: self.items.isEmpty ? nil : self.folderSessionID)
+                let chatID = self.items.isEmpty ? nil : self.folderSessionID
+                let output = try await binding.invoke(call, hub: self.hub, chatID: chatID)
+                scope?.saved = output.reminder.map { ($0, chatID) }
                 return output.text
             } catch {
                 return (try? toolJSON(["error": error.localizedDescription])) ?? #"{"error":"Не удалось создать напоминание."}"#
+            }
+        }
+    }
+
+    func liveReminderUndoHandler(in scope: LiveReminderReceipt) -> (@MainActor @Sendable () async -> String)? {
+        guard liveReminderBinding != nil else { return nil }
+        return { [weak self] in
+            guard let self, self.liveReminderBinding != nil, let saved = scope.saved,
+                  saved.chatID == nil || saved.chatID == self.folderSessionID else {
+                return #"{"error":"В этом разговоре нет напоминания для отмены."}"#
+            }
+            scope.saved = nil
+            do {
+                return try self.hub.nativeSkills.reminders.undo(saved.receipt, chatID: saved.chatID).text
+            } catch {
+                return (try? toolJSON(["error": error.localizedDescription])) ?? #"{"error":"Не удалось отменить напоминание."}"#
             }
         }
     }

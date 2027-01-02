@@ -12,6 +12,7 @@ enum LiveConversationEvent {
 protocol LiveConversation: AnyObject {
     var microphoneUID: String { get set }
     var addReminder: (@MainActor @Sendable (String, String) async -> String)? { get set }
+    var undoReminder: (@MainActor @Sendable () async -> String)? { get set }
     func start(key: String, voice: String, language: String, role: String, onEvent: @escaping (LiveConversationEvent) -> Void) async throws
     func startPushToTalk(key: String, voice: String, language: String, role: String, onEvent: @escaping (LiveConversationEvent) -> Void) async throws
     func finishInput()
@@ -24,6 +25,11 @@ extension LiveConversation {
         get { nil }
         set {}
     }
+
+    var undoReminder: (@MainActor @Sendable () async -> String)? {
+        get { nil }
+        set {}
+    }
 }
 
 /// Live handles the conversation and sends tool requests through its delegation.
@@ -31,6 +37,7 @@ extension LiveConversation {
 final class GPTLiveConversation: LiveConversation {
     var microphoneUID = ""
     var addReminder: (@MainActor @Sendable (String, String) async -> String)?
+    var undoReminder: (@MainActor @Sendable () async -> String)?
     private let makeSocket: @MainActor () -> any GPTLiveSocketSession
     private let makeAudio: @MainActor () -> any GPTLiveAudioSession
     private var socket: (any GPTLiveSocketSession)?
@@ -62,6 +69,7 @@ final class GPTLiveConversation: LiveConversation {
         try Task.checkCancellation()
         let socket = makeSocket()
         socket.addReminder = addReminder
+        socket.undoReminder = undoReminder
         let audio = makeAudio()
         audio.microphoneUID = microphoneUID
         self.socket = socket

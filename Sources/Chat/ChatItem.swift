@@ -234,7 +234,7 @@ struct ChatItem: Identifiable, Codable {
             return Set(activities.filter { $0.writeState == .completed }.compactMap(\.callID))
         }
         // Legacy rows only identify writes through a known write tool and its result.
-        let names = ["fact_add", "fact_update", "fact_delete", "reminder_add", "reminder_edit", "mcp_call"]
+        let names = ["fact_add", "fact_update", "fact_delete", "reminder_add", "reminder_edit", ReminderSkillTools.undoName, "mcp_call"]
         let proposed = Set(toolTurns.flatMap(\.calls).filter { names.contains($0.name) }.map(\.id))
         return Set(toolTurns.compactMap { turn in
             guard turn.role == "tool", let id = turn.callID, proposed.contains(id), !turn.text.isEmpty else { return nil }

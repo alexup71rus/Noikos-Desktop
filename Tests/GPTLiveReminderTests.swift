@@ -33,7 +33,17 @@ final class GPTLiveReminderTests: XCTestCase {
         let disabledTools = try XCTUnwrap(disabledResponses["tools"] as? [[String: Any]])
         XCTAssertEqual(disabledTools.compactMap { $0["name"] as? String }, ["inspect_current_screen"])
 
-        let preview = try self.session(reminder: true, purpose: .voicePreview)
+        let withUndo = try self.session(reminder: true, undo: true)
+        let undoDelegation = try XCTUnwrap(withUndo["delegation"] as? [String: Any])
+        let undoResponses = try XCTUnwrap(undoDelegation["responses"] as? [String: Any])
+        let undoTools = try XCTUnwrap(undoResponses["tools"] as? [[String: Any]])
+        let undo = try XCTUnwrap(undoTools.last)
+        XCTAssertEqual(undo["name"] as? String, ReminderSkillTools.undoSpec.name)
+        XCTAssertEqual(undo["strict"] as? Bool, true)
+        XCTAssertEqual(try JSONSerialization.data(withJSONObject: XCTUnwrap(undo["parameters"]), options: .sortedKeys),
+                       try JSONSerialization.data(withJSONObject: ReminderSkillTools.undoSpec.schema, options: .sortedKeys))
+
+        let preview = try self.session(reminder: true, undo: true, purpose: .voicePreview)
         XCTAssertEqual(preview["instructions"] as? String, "Voice")
         XCTAssertEqual(preview["delegation"] as? [String: String], ["type": "client"])
     }
@@ -46,7 +56,7 @@ final class GPTLiveReminderTests: XCTestCase {
         let round = try stream.complete()
         XCTAssertTrue(stream.progress.permitsReminder(for: round))
         XCTAssertEqual(round.reminder?.id, "call1")
-        XCTAssertEqual(round.reminder?.arguments, Stream.arguments)
+        XCTAssertEqual(round.reminder?.action, .add(arguments: Stream.arguments))
         XCTAssertNil(round.target)
         let receipt = #"{"id":"fixture","target":"apple","title":"Позвонить"}"#
         let commands = round.commands(reminderResult: receipt)
@@ -143,9 +153,66 @@ final class GPTLiveReminderTests: XCTestCase {
         }
     }
 
-    private func session(reminder: Bool, purpose: GPTLiveSocket.Purpose = .conversation) throws -> [String: Any] {
+    func testUndoIsAvailableOnFifthUserTurnAndExpiresOnSixth() throws {
+        for turnsBeforeUndo in [4, 5] {
+            var stream = Stream(undoEnabled: true)
+            try stream.createdReminder()
+            for turn in 1...turnsBeforeUndo {
+                let start = 2_000 * turn
+                for delta in 0..<4 {
+                    try stream.input(start: start + 100 * delta, end: start + 100 * (delta + 1))
+                }
+                try stream.receive(#"{"type":"session.output_transcript.delta","delta":"Reply","end_ms":\#(start + 750)}"#)
+            }
+            let undo = try stream.undo(start: 2_000 * (turnsBeforeUndo + 1))
+            XCTAssertEqual(undo.reminder?.action, turnsBeforeUndo == 4 ? .undo : nil)
+            XCTAssertEqual(stream.progress.consumeReminderUndo(for: undo), turnsBeforeUndo == 4)
+        }
+    }
+
+    func testUndoRequiresSuccessfulCreationAndConsumesOnlyOneAuthorization() throws {
+        for result in [#"{"error":"denied","id":"fixture","target":"noikos"}"#, #"{"id":"fixture"}"#] {
+            var stream = Stream(undoEnabled: true)
+            try stream.createdReminder(result: result)
+            XCTAssertNil(try stream.undo(start: 2_000).reminder)
+        }
+        var freshSession = Stream(undoEnabled: true)
+        XCTAssertNil(try freshSession.undo(start: 2_000).reminder)
+
+        var stream = Stream(undoEnabled: true)
+        try stream.createdReminder()
+        let undo = try stream.undo(start: 2_000)
+        XCTAssertTrue(stream.progress.consumeReminderUndo(for: undo))
+        XCTAssertFalse(stream.progress.consumeReminderUndo(for: undo))
+        let result = #"{"status":"undone","target":"noikos"}"#
+        let item = try XCTUnwrap(undo.commands(reminderResult: result).first?["item"] as? [String: String])
+        XCTAssertEqual(item["output"], result)
+        try stream.finishRound(undo)
+        XCTAssertNil(try stream.undo(start: 4_000).reminder)
+    }
+
+    func testUndoRejectsArgumentsAndCancelledOrWebSourcedCalls() throws {
+        var stream = Stream(undoEnabled: true)
+        try stream.createdReminder()
+        let withArguments = try stream.undo(start: 2_000, arguments: #"{"id":"fixture"}"#)
+        XCTAssertNil(withArguments.reminder)
+        try stream.finishRound(withArguments)
+
+        let web = try stream.undo(start: 4_000, web: true)
+        XCTAssertNil(web.reminder)
+        try stream.finishRound(web)
+
+        let cancelled = try stream.undo(start: 6_000)
+        try stream.receive(#"{"type":"session.delegation.cancelled","delegation_id":"d6000"}"#)
+        XCTAssertFalse(stream.progress.consumeReminderUndo(for: cancelled))
+        let direct = try stream.undo(start: 8_000)
+        XCTAssertTrue(stream.progress.consumeReminderUndo(for: direct))
+    }
+
+    private func session(reminder: Bool, undo: Bool = false,
+                         purpose: GPTLiveSocket.Purpose = .conversation) throws -> [String: Any] {
         let start = GPTLiveSocket.sessionStart(voice: "marin", instructions: "Voice", purpose: purpose,
-                                               screenEnabled: true, reminderEnabled: reminder,
+                                               screenEnabled: true, reminderEnabled: reminder, undoEnabled: undo,
                                                now: Date(timeIntervalSince1970: 0),
                                                timeZone: try XCTUnwrap(TimeZone(identifier: "Europe/Moscow")))
         return try XCTUnwrap(start["session"] as? [String: Any])
@@ -155,8 +222,8 @@ final class GPTLiveReminderTests: XCTestCase {
         static let arguments = #"{"title":"Позвонить","after_minutes":20}"#
         var progress: GPTLiveToolProgress
 
-        init(screenEnabled: Bool = false, reminderEnabled: Bool = true) {
-            progress = GPTLiveToolProgress(screenEnabled: screenEnabled, reminderEnabled: reminderEnabled)
+        init(screenEnabled: Bool = false, reminderEnabled: Bool = true, undoEnabled: Bool = false) {
+            progress = GPTLiveToolProgress(screenEnabled: screenEnabled, reminderEnabled: reminderEnabled, undoEnabled: undoEnabled)
         }
 
         @discardableResult
@@ -177,22 +244,53 @@ final class GPTLiveReminderTests: XCTestCase {
             try wrapped(#"{"type":"\#(type)","response":{"id":"\#(response)"}}"#, delegation: delegation)
         }
 
+        mutating func input(start: Int, end: Int) throws {
+            try receive(#"{"type":"session.input_transcript.delta","delta":"Пользовательская реплика","start_ms":\#(start),"end_ms":\#(end)}"#)
+        }
+
         mutating func request(delegation: String = "d1", response: String = "r1", start: Int = 0, speech: Bool = true) throws {
             if speech {
-                try receive(#"{"type":"session.input_transcript.delta","delta":"Напомни позвонить через 20 минут","start_ms":\#(start),"end_ms":\#(start + 500)}"#)
+                try input(start: start, end: start + 500)
             }
             try receive(#"{"type":"session.delegation.created","offset_ms":\#(start + 750),"delegation":{"id":"\#(delegation)","target":"responses","response_id":"\#(response)"}}"#)
             try event("response.created", delegation: delegation, response: response)
         }
 
-        mutating func call(id: String = "call1", delegation: String = "d1", response: String = "r1") throws {
+        mutating func call(id: String = "call1", delegation: String = "d1", response: String = "r1",
+                           name: String = "reminder_add", arguments: String = Stream.arguments) throws {
             let payload: [String: Any] = [
                 "type": "response.output_item.done", "response_id": response,
-                "item": ["type": "function_call", "name": "reminder_add", "call_id": id,
-                         "status": "completed", "arguments": Self.arguments],
+                "item": ["type": "function_call", "name": name, "call_id": id,
+                         "status": "completed", "arguments": arguments],
             ]
             let event = String(decoding: try JSONSerialization.data(withJSONObject: payload), as: UTF8.self)
             try wrapped(event, delegation: delegation)
+        }
+
+        mutating func createdReminder(result: String = #"{"id":"fixture","target":"noikos"}"#) throws {
+            try request()
+            try call()
+            let add = try complete()
+            progress.recordReminderAddResult(result, for: add)
+            try finishRound(add)
+        }
+
+        mutating func undo(start: Int, arguments: String = "{}", web: Bool = false) throws -> GPTLiveToolProgress.Round {
+            let delegation = "d\(start)"
+            let response = "r\(start)"
+            try request(delegation: delegation, response: response, start: start)
+            if web {
+                try wrapped(#"{"type":"response.web_search_call.searching"}"#, delegation: delegation)
+            }
+            try call(id: "undo\(start)", delegation: delegation, response: response, name: "reminder_undo", arguments: arguments)
+            return try complete(delegation: delegation, response: response)
+        }
+
+        mutating func finishRound(_ round: GPTLiveToolProgress.Round) throws {
+            progress.sentResult(for: round)
+            let next = round.responseID + "_followup"
+            try event("response.created", delegation: round.delegationID, response: next)
+            try event("response.completed", delegation: round.delegationID, response: next)
         }
 
         mutating func complete(delegation: String = "d1", response: String = "r1") throws -> GPTLiveToolProgress.Round {

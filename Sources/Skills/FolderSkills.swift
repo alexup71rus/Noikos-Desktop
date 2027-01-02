@@ -56,7 +56,7 @@ struct FolderSkills {
     private static let templateLimit = 512 * 1024
     private static let cardHeightRange: ClosedRange<Double> = 180...720
     private static let reservedToolNames = Set(
-        [ToolSpec.activationName, SkillCatalogSpecs.listingName, SkillDraft.creationTool.name, ToolSpec.loaderName]
+        [ToolSpec.activationName, SkillCatalogSpecs.listingName, SkillDraft.creationTool.name, ToolSpec.loaderName, ReminderSkillTools.undoName]
             + ToolGroup.allCases.flatMap(\.toolNames)
     ).union(ToolSpec.workspaceActions)
 

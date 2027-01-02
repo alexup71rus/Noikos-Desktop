@@ -94,6 +94,7 @@ extension ChatSession {
 
         var initialTurns = messages.count
         var firstRound = true
+        var undoConfirmation: String?
         while true {
             try Task.checkCancellation()
             var tools = readingFinished || voiceToolLimitReached ? [] : try toolCatalog(plan)
@@ -124,12 +125,20 @@ extension ChatSession {
                 initialTurns = messages.count
             }
             let usedIDs = Set(messages.compactMap(\.callID))
-            let (answer, generatedWith) = try await nextReply(
-                request, system: system, messages: &messages, tools: tools,
-                allowEmpty: items[index].hasOutput, completed: previousCalls,
-                usedIDs: usedIDs, repairs: &repairs, pendingMemory: &pendingMemory, generation: &generation,
-                screenControl: screenControl
-            )
+            let answer: Reply
+            let generatedWith: [String]?
+            if let undoConfirmation {
+                self[response: index].text = undoConfirmation
+                answer = Reply(text: undoConfirmation)
+                generatedWith = nil
+            } else {
+                (answer, generatedWith) = try await nextReply(
+                    request, system: system, messages: &messages, tools: tools,
+                    allowEmpty: items[index].hasOutput, completed: previousCalls,
+                    usedIDs: usedIDs, repairs: &repairs, pendingMemory: &pendingMemory, generation: &generation,
+                    screenControl: screenControl
+                )
+            }
             try Task.checkCancellation()
             if generatedWith == nil { generation = ChatGeneration(.automatic) }
             let names = generatedWith ?? []
@@ -277,6 +286,10 @@ extension ChatSession {
                 toolRound[0].responseItems = answer.responseItems
             }
             messages.append(contentsOf: toolRound)
+            // Confirm a standalone cancellation from the receipt, without a second inference.
+            if answer.calls.count == 1, answer.calls.first?.name == ReminderSkillTools.undoName {
+                undoConfirmation = items[index].reminderReceipts?.last?.undoConfirmation
+            }
             if request.settings.autoCompact {
                 ContextMemory.balanceSearchChain(&messages, limit: request.limit)
             }

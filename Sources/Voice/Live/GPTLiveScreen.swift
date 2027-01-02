@@ -30,10 +30,15 @@ struct GPTLiveScreenInstructions: Decodable {
 /// Binds delegated actions to the current user turn. Screen inspection also
 /// uses the matched transcript for its separate consent check.
 struct GPTLiveToolProgress {
+    enum ReminderAction: Equatable {
+        case add(arguments: String)
+        case undo
+    }
+
     struct Call {
         enum Kind {
             case screen
-            case reminder(arguments: String)
+            case reminder(ReminderAction)
             case unavailable
         }
 
@@ -48,10 +53,10 @@ struct GPTLiveToolProgress {
         let currentUtterance: String?
         let target: ScreenSnapshot.Capture?
 
-        var reminder: (id: String, arguments: String)? {
+        var reminder: (id: String, action: ReminderAction)? {
             guard currentUtterance != nil, calls.count == 1, let call = calls.first,
-                  case .reminder(let arguments) = call.kind else { return nil }
-            return (call.id, arguments)
+                  case .reminder(let action) = call.kind else { return nil }
+            return (call.id, action)
         }
 
         func commands(jpeg: Data? = nil, reminderResult: String? = nil) -> [[String: Any]] {
@@ -109,11 +114,17 @@ struct GPTLiveToolProgress {
 
     private let screenEnabled: Bool
     private let reminderEnabled: Bool
+    private let undoEnabled: Bool
     private var seenReminderIDs = Set<String>()
+    private var reminderCreatedOnTurn: Int?
+    private var userTurn = 0
+    private var inputTurnOpen = false
+    private var lastUserEnd = 0
 
-    init(screenEnabled: Bool, reminderEnabled: Bool) {
+    init(screenEnabled: Bool, reminderEnabled: Bool, undoEnabled: Bool = false) {
         self.screenEnabled = screenEnabled
         self.reminderEnabled = reminderEnabled
+        self.undoEnabled = reminderEnabled && undoEnabled
     }
 
     private var input: Input?
@@ -135,6 +146,7 @@ struct GPTLiveToolProgress {
             receiveInput(notice, now: now)
         case "session.output_transcript.delta":
             if active.isEmpty, let end = notice.end_ms {
+                if end >= lastUserEnd { inputTurnOpen = false }
                 resetInput(through: end)
             }
         case "session.delegation.created":
@@ -171,6 +183,25 @@ struct GPTLiveToolProgress {
         permitsAction(for: round) && round.reminder != nil && active[round.delegationID]?.attemptedScreen == false
     }
 
+    mutating func recordReminderAddResult(_ output: String, for round: Round) {
+        guard undoEnabled, permitsReminder(for: round), case .add? = round.reminder?.action,
+              let receipt = try? JSONSerialization.jsonObject(with: Data(output.utf8)) as? [String: Any],
+              let id = receipt["id"] as? String, !id.isEmpty,
+              let target = receipt["target"] as? String, !target.isEmpty, receipt["error"] == nil else { return }
+        reminderCreatedOnTurn = userTurn
+    }
+
+    mutating func consumeReminderUndo(for round: Round) -> Bool {
+        guard canUndo, permitsReminder(for: round), round.reminder?.action == .undo else { return false }
+        reminderCreatedOnTurn = nil
+        return true
+    }
+
+    private var canUndo: Bool {
+        guard let reminderCreatedOnTurn else { return false }
+        return (1...ReminderSkillTools.undoWindow).contains(userTurn - reminderCreatedOnTurn)
+    }
+
     private func permitsAction(for round: Round) -> Bool {
         active.count == 1 && awaitsResult(for: round) && active[round.delegationID]?.utterance != nil
             && round.currentUtterance != nil
@@ -201,6 +232,14 @@ struct GPTLiveToolProgress {
             ambiguousInput = true
             invalidateUtterances()
             return
+        }
+        if end > max(lastUserEnd, transcriptFloor) {
+            // Fragmentation is independent of the next conversation turn.
+            if !inputTurnOpen {
+                userTurn += 1
+                inputTurnOpen = true
+            }
+            lastUserEnd = end
         }
         if !active.isEmpty {
             invalidateUtterances()
@@ -241,6 +280,7 @@ struct GPTLiveToolProgress {
         // is sent. Pin at release there, or on first delegation for open-mic Live.
         let target = !screenEnabled || utterance == nil ? nil : (heldTarget ?? display())
         invalidateUtterances()
+        inputTurnOpen = false
         resetInput(through: notice.offset_ms ?? 0)
         active[delegation.id] = Delegation(responseID: delegation.response_id, utterance: utterance, target: target)
     }
@@ -275,8 +315,9 @@ struct GPTLiveToolProgress {
                event.response_id == nil || event.response_id == responseID,
                let item = event.item, item.type == "function_call", let callID = item.call_id, !callID.isEmpty,
                delegation.callIDs.insert(callID).inserted {
-                let kind = reminderEnabled && item.name == ReminderSkillTools.addDefinition.spec.name
-                    && !seenReminderIDs.insert(callID).inserted ? .unavailable : callKind(item)
+                let isReminder = (reminderEnabled && item.name == ReminderSkillTools.addDefinition.spec.name)
+                    || (undoEnabled && item.name == ReminderSkillTools.undoName)
+                let kind = isReminder && !seenReminderIDs.insert(callID).inserted ? .unavailable : callKind(item)
                 delegation.calls.append(Call(id: callID, kind: kind))
             }
         case "response.completed":
@@ -297,11 +338,13 @@ struct GPTLiveToolProgress {
                     switch call.kind {
                     case .screen:
                         utterance = current
-                    case .reminder where !delegation.attemptedScreen
-                        && (event.response?.status == nil || event.response?.status == "completed")
-                        && output.allSatisfy({ $0.type != "function_call" || $0.call_id == call.id }):
-                        utterance = current
-                    case .reminder, .unavailable:
+                    case .reminder(let action):
+                        if !delegation.attemptedScreen, action != .undo || canUndo,
+                           event.response?.status == nil || event.response?.status == "completed",
+                           output.allSatisfy({ $0.type != "function_call" || $0.call_id == call.id }) {
+                            utterance = current
+                        }
+                    case .unavailable:
                         break
                     }
                 }
@@ -338,7 +381,10 @@ struct GPTLiveToolProgress {
             return .screen
         }
         if reminderEnabled, item.name == ReminderSkillTools.addDefinition.spec.name, item.status == "completed" {
-            return .reminder(arguments: raw)
+            return .reminder(.add(arguments: raw))
+        }
+        if undoEnabled, item.name == ReminderSkillTools.undoName, item.status == "completed", arguments.isEmpty {
+            return .reminder(.undo)
         }
         return .unavailable
     }

@@ -301,7 +301,9 @@ final class VoiceDialogue: ObservableObject {
 
     private func beginLive(in workspace: DesktopWorkspace) {
         live.microphoneUID = microphoneUID
-        live.addReminder = workspace.chat.liveReminderHandler()
+        let scope = LiveReminderReceipt()
+        live.addReminder = workspace.chat.liveReminderHandler(in: scope)
+        live.undoReminder = workspace.chat.liveReminderUndoHandler(in: scope)
         stage = .starting
         let id = cycle
         operation = Task { [weak self, live, liveLanguage, liveVoice, liveProviderID] in
@@ -897,6 +899,7 @@ final class VoiceDialogue: ObservableObject {
         resetCycle()
         live.stop()
         live.addReminder = nil
+        live.undoReminder = nil
         previewing = false
         stage = .off
         session = nil
